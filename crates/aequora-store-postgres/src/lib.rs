@@ -20,6 +20,7 @@ pub mod neon;
 pub mod observability;
 pub mod pool;
 pub mod retention;
+pub mod schedule_store;
 pub mod scope;
 pub mod side_effect_store;
 pub mod snapshot;
@@ -40,6 +41,7 @@ pub use retention::{PostgresRetentionDecision, PostgresRetentionLease};
 
 use aequora_adapter_sdk as adapter_sdk;
 use aequora_authority::executor::CurrentEntity;
+use aequora_authority::side_effects::SideEffectIntent;
 use aequora_authority::{
     AuthorityController, AuthorityPromotionPolicy, AuthorityRole, AuthorityRuntimeMode,
     AuthorityState, AuthorityTransitionManifest, ExternalEpochRegistry, PromotionClass,
@@ -476,7 +478,7 @@ CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
 ";
 
 /// Latest `PostgreSQL` schema revision understood by this Aequora release.
-pub const POSTGRES_SCHEMA_VERSION: u32 = 5;
+pub const POSTGRES_SCHEMA_VERSION: u32 = 6;
 
 /// Versioned role and capability declaration for the built-in `PostgreSQL` authority adapter.
 pub const POSTGRES_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
@@ -583,6 +585,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "durable_job_store",
         sql: job_store::MIGRATION_0005,
     },
+    PostgresMigration {
+        version: 6,
+        name: "durable_recurring_schedules",
+        sql: schedule_store::MIGRATION_0006,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
@@ -607,6 +614,7 @@ impl PostgresSchemaStatus {
 pub struct PostgresCommitHookOutcome {
     authoritative_payload: Vec<u8>,
     side_effect_intents: Vec<PostgresSideEffectIntent>,
+    typed_side_effect_intents: Vec<SideEffectIntent>,
 }
 
 /// Failure returned by an application-owned commit hook.
@@ -632,6 +640,7 @@ impl PostgresCommitHookOutcome {
         Self {
             authoritative_payload,
             side_effect_intents: Vec::new(),
+            typed_side_effect_intents: Vec::new(),
         }
     }
 
@@ -645,8 +654,12 @@ impl PostgresCommitHookOutcome {
         self
     }
 
-    fn into_parts(self) -> (Vec<u8>, Vec<PostgresSideEffectIntent>) {
-        (self.authoritative_payload, self.side_effect_intents)
+    /// Adds typed intents to the authoritative publication. Each intent must match the
+    /// committing tenant, operation ID, and correlation ID.
+    #[must_use]
+    pub fn with_typed_side_effect_intents(mut self, intents: Vec<SideEffectIntent>) -> Self {
+        self.typed_side_effect_intents = intents;
+        self
     }
 }
 
@@ -2581,20 +2594,25 @@ impl PostgresBackend for SqlxPostgresBackend {
                     transaction.commit().await.map_err(postgres_error)?;
                     return Ok(outcome);
                 }
-                let (authoritative_payload, side_effect_intents) =
-                    match self.commit_hook.apply(&mut transaction, &commit).await {
-                        Ok(outcome) => outcome.into_parts(),
-                        Err(PostgresCommitHookError::Rejected(rejection)) => {
-                            transaction.rollback().await.map_err(postgres_error)?;
-                            return Ok(CommitOutcome::Rejected(rejection));
-                        }
-                        Err(PostgresCommitHookError::Store(error)) => return Err(error),
-                    };
+                let outcome = match self.commit_hook.apply(&mut transaction, &commit).await {
+                    Ok(outcome) => outcome,
+                    Err(PostgresCommitHookError::Rejected(rejection)) => {
+                        transaction.rollback().await.map_err(postgres_error)?;
+                        return Ok(CommitOutcome::Rejected(rejection));
+                    }
+                    Err(PostgresCommitHookError::Store(error)) => return Err(error),
+                };
                 let acknowledgement = persist_commit_in_transaction(
                     &mut transaction,
                     &commit,
-                    &authoritative_payload,
-                    &side_effect_intents,
+                    &outcome.authoritative_payload,
+                    &outcome.side_effect_intents,
+                )
+                .await?;
+                side_effect_store::stage_commit_intents(
+                    &mut transaction,
+                    &commit,
+                    &outcome.typed_side_effect_intents,
                 )
                 .await?;
                 transaction.commit().await.map_err(postgres_error)?;

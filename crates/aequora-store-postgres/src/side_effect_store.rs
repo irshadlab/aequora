@@ -7,13 +7,16 @@ use aequora_authority::{
         SideEffectIntentId, SideEffectIntentWrite, SideEffectStore, SideEffectStoreError,
     },
 };
-use aequora_store::StoreErrorKind;
+use aequora_store::{CommitOperation, StoreError, StoreErrorKind};
 use aequora_types::{JobId, LineageRef, TenantId};
 use async_trait::async_trait;
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use std::sync::Arc;
 
 use crate::job_store::{PostgresJobStore, locked_lease, stored_job};
+
+/// Maximum number of typed intents published with one authority operation.
+pub const MAX_TYPED_INTENTS_PER_OPERATION: usize = 64;
 
 /// Uses an existing authority transaction to stage typed side-effect intents.
 pub struct PostgresSideEffectWriter<'a, 'c> {
@@ -31,44 +34,101 @@ impl<'a, 'c> PostgresSideEffectWriter<'a, 'c> {
 #[async_trait]
 impl SideEffectIntentWrite for PostgresSideEffectWriter<'_, '_> {
     async fn write_intent(&mut self, intent: SideEffectIntent) -> Result<(), SideEffectStoreError> {
-        intent.verify().map_err(SideEffectStoreError::Invalid)?;
-        // Transparent IDs can come from deserialization, so do not rely on constructors alone.
-        if intent.intent_id.as_uuid().is_nil()
-            || intent.kind.get() == 0
-            || intent.idempotency_key.as_str().is_empty()
-            || intent.idempotency_key.as_str().len()
-                > aequora_authority::side_effects::MAX_IDEMPOTENCY_KEY_BYTES
-        {
-            return Err(SideEffectStoreError::IntentConflict);
-        }
+        let encoded = encode_intent(&intent)?;
         self.jobs.lock_authority(self.tx).await.map_err(job_error)?;
-        let encoded = postcard::to_allocvec(&intent).map_err(|error| encoding_error(&error))?;
-        let key = blake3::hash(intent.idempotency_key.as_str().as_bytes());
-        let affected = sqlx::query(
-            "INSERT INTO aequora_runtime_side_effect_intents
-             (tenant_id,intent_id,operation_id,key_digest,intent) VALUES($1,$2,$3,$4,$5)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(intent.tenant_id.as_uuid())
-        .bind(intent.intent_id.as_uuid())
-        .bind(intent.operation_id.as_uuid())
-        .bind(key.as_bytes().as_slice())
-        .bind(&encoded)
-        .execute(&mut **self.tx)
-        .await
-        .map_err(db_error)?;
-        if affected.rows_affected() == 1 {
-            return Ok(());
-        }
-        let existing: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT intent FROM aequora_runtime_side_effect_intents WHERE tenant_id=$1 AND intent_id=$2",
-        ).bind(intent.tenant_id.as_uuid()).bind(intent.intent_id.as_uuid())
-            .fetch_optional(&mut **self.tx).await.map_err(db_error)?;
-        if existing.as_ref() != Some(&encoded) {
+        if !stage_intent(self.tx, &intent, &encoded)
+            .await
+            .map_err(db_error)?
+        {
             return Err(SideEffectStoreError::IntentConflict);
         }
         Ok(())
     }
+}
+
+pub(crate) async fn stage_commit_intents(
+    tx: &mut Transaction<'_, Postgres>,
+    commit: &CommitOperation,
+    intents: &[SideEffectIntent],
+) -> Result<(), StoreError> {
+    if intents.is_empty() {
+        return Ok(());
+    }
+    if commit.authority.is_none() {
+        return Err(crate::corrupt(
+            "typed side effects require a fenced authority transaction",
+        ));
+    }
+    if intents.len() > MAX_TYPED_INTENTS_PER_OPERATION {
+        return Err(crate::corrupt(
+            "too many typed side effects for one operation",
+        ));
+    }
+    let mut unique = std::collections::BTreeSet::new();
+    for intent in intents {
+        if intent.tenant_id != commit.tenant_id
+            || intent.operation_id != commit.operation_id
+            || intent.correlation_id != commit.operation_lineage.correlation_id
+            || !unique.insert(intent.intent_id.as_uuid())
+        {
+            return Err(crate::corrupt(
+                "typed side-effect publication lineage or identity is invalid",
+            ));
+        }
+        let encoded = encode_intent(intent).map_err(|error| crate::corrupt(error.to_string()))?;
+        if !stage_intent(tx, intent, &encoded)
+            .await
+            .map_err(crate::postgres_error)?
+        {
+            return Err(crate::corrupt(
+                "typed side-effect intent conflicts with a durable record",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn encode_intent(intent: &SideEffectIntent) -> Result<Vec<u8>, SideEffectStoreError> {
+    intent.verify().map_err(SideEffectStoreError::Invalid)?;
+    // Transparent IDs can come from deserialization, so do not rely on constructors alone.
+    if intent.intent_id.as_uuid().is_nil()
+        || intent.kind.get() == 0
+        || intent.idempotency_key.as_str().is_empty()
+        || intent.idempotency_key.as_str().len()
+            > aequora_authority::side_effects::MAX_IDEMPOTENCY_KEY_BYTES
+    {
+        return Err(SideEffectStoreError::IntentConflict);
+    }
+    postcard::to_allocvec(intent).map_err(|error| encoding_error(&error))
+}
+
+async fn stage_intent(
+    tx: &mut Transaction<'_, Postgres>,
+    intent: &SideEffectIntent,
+    encoded: &[u8],
+) -> Result<bool, sqlx::Error> {
+    let key = blake3::hash(intent.idempotency_key.as_str().as_bytes());
+    let affected = sqlx::query(
+        "INSERT INTO aequora_runtime_side_effect_intents
+         (tenant_id,intent_id,operation_id,key_digest,intent) VALUES($1,$2,$3,$4,$5)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(intent.tenant_id.as_uuid())
+    .bind(intent.intent_id.as_uuid())
+    .bind(intent.operation_id.as_uuid())
+    .bind(key.as_bytes().as_slice())
+    .bind(encoded)
+    .execute(&mut **tx)
+    .await?;
+    if affected.rows_affected() == 1 {
+        return Ok(true);
+    }
+    let existing: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT intent FROM aequora_runtime_side_effect_intents WHERE tenant_id=$1 AND intent_id=$2",
+    )
+    .bind(intent.tenant_id.as_uuid()).bind(intent.intent_id.as_uuid())
+    .fetch_optional(&mut **tx).await?;
+    Ok(existing.as_deref() == Some(encoded))
 }
 
 /// PostgreSQL store for typed intents and their projected worker executions.
