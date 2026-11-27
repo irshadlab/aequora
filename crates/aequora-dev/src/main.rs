@@ -723,10 +723,10 @@ fn print_graph(graph: &PackageGraph, requested: Option<&str>) -> Result<(), Box<
         .collect::<Vec<_>>();
     packages.sort_unstable_by_key(PackageMetadata::name);
 
-    if let Some(name) = requested {
-        if packages.is_empty() {
-            return Err(io::Error::other(format!("workspace crate {name:?} was not found")).into());
-        }
+    if let Some(name) = requested
+        && packages.is_empty()
+    {
+        return Err(io::Error::other(format!("workspace crate {name:?} was not found")).into());
     }
 
     for package in packages {

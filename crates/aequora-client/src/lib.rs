@@ -1067,16 +1067,15 @@ where
     where
         L: LocalCoordinationStore,
     {
-        if let Some(current) = lease.take() {
-            if self
+        if let Some(current) = lease.take()
+            && self
                 .engine
                 .store()
                 .release_lease(current, unix_time_ms())
                 .await
                 .is_ok()
-            {
-                self.record_coordination(LocalCoordinationEventKind::Released);
-            }
+        {
+            self.record_coordination(LocalCoordinationEventKind::Released);
         }
         self.engine.clear_lease();
         self.set_coordinator_status(CoordinatorStatus::Shutdown);

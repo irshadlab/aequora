@@ -166,15 +166,14 @@ fn validate_exclusive_dependencies(
                 .exclusive_dependencies
                 .iter()
                 .find(|rule| rule.dependency == link.to().name())
+                && !rule.owners.iter().any(|owner| owner == package.name())
             {
-                if !rule.owners.iter().any(|owner| owner == package.name()) {
-                    violations.push(format!(
-                        "isolated dependency {} is owned by {:?}, not {}",
-                        rule.dependency,
-                        rule.owners,
-                        package.name()
-                    ));
-                }
+                violations.push(format!(
+                    "isolated dependency {} is owned by {:?}, not {}",
+                    rule.dependency,
+                    rule.owners,
+                    package.name()
+                ));
             }
         }
     }
