@@ -56,8 +56,8 @@ The [implementation plan](../plan.md#implementation-status) tracks the active pa
 specifications. [ACID](acid-compliance.md), [interoperability](database-interoperability-completion.md),
 and [enterprise](enterprise-completion.md) record their respective target acceptance criteria.
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records local live
-PostgreSQL store and recurring schedule evidence, the bounded local attempt path, and the
-outstanding host and provider integrations.
+PostgreSQL store and recurring schedule evidence, bounded local attempts, fenced provider
+dispatch and reconciliation, and the outstanding host integrations and provider qualification.
 
 ## Verification contract
 

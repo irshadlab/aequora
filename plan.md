@@ -101,8 +101,8 @@ difference between framework behavior and completed integrations.
 | 5 | 20 | [Part 20](docs/resource-constrained-client-architecture-completion.md) | `client-resource` | Native service bridges. Device background, power and storage pressure evidence. |
 | 6 | 21 | [Part 21](docs/protocol-negotiation-compatibility-governance-completion.md) | `compatibility` | Release-policy signing and mixed-version fleet rollout. |
 | 6 | 22 | [Part 22](docs/sync-metadata-schema-internal-persistence-completion.md) | `metadata` | Physical mappings and conformance for each declared adapter profile. |
-| 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | PostgreSQL job, workflow, recurring schedule, and typed intent persistence, plus bounded local attempts. Host loops, workflow triggers, and provider integration remain. |
-| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin` | Durable admin store/executors, private listener and authorization integration. Verify against real identity policy. |
+| 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Durable jobs, workflows, schedules and typed outbox, with bounded local and provider attempts, reconciliation and stable result IDs. Host loops, workflow triggers, concrete providers and command mappings remain. |
+| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin` | Approval and operation transition fenced by atomic compare-and-set. Durable admin store/executors, private listener and authorization integration remain. |
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
@@ -140,9 +140,10 @@ difference between framework behavior and completed integrations.
 - SQLite changes are on hold pending explicit authorization.
 - Part 16 still needs deployment-specific promotion orchestration and witness provisioning. Part 18
   still needs host-driven sampling and worker execution over the shared pressure and dispatch APIs.
-- Part 23 still needs host worker and scheduler loops, workflow events and timers, outbox dispatch
-  and reconciliation, provider execution, and authoritative result publication. Local attempts
-  and atomic PostgreSQL schedule materialization are available to those loops.
+- Part 23 still needs host worker, scheduler and outbox loops, workflow events and timers, concrete
+  provider adapters and routing, and application command mappings for authoritative results.
+  PostgreSQL provides bounded projection reads, fenced dispatch and reconciliation, and stable
+  result operation identities.
 - Parts 24 and 28 still need durable admin and feed adapters with real-adapter transaction,
   fencing, and recovery tests.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
