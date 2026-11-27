@@ -744,11 +744,12 @@ fn version(verbose: bool) -> Result<String, CliError> {
     if verbose {
         let registry = canonical_registry()?;
         return Ok(format!(
-            "aequora-cli={}\ncommit={}\ntarget={}-{}\nrust-msrv=1.87\nprotocol-generation={}\nregistry-generation={}\nstore-format=adapter-versioned\nconfiguration-schema=1\nprofile-version=registry-governed",
+            "aequora-cli={}\ncommit={}\ntarget={}-{}\nrust-msrv={}\nprotocol-generation={}\nregistry-generation={}\nstore-format=adapter-versioned\nconfiguration-schema=1\nprofile-version=registry-governed",
             env!("CARGO_PKG_VERSION"),
             option_env!("AEQUORA_BUILD_COMMIT").unwrap_or("unknown"),
             env::consts::ARCH,
             env::consts::OS,
+            env!("CARGO_PKG_RUST_VERSION"),
             registry
                 .protocols
                 .iter()

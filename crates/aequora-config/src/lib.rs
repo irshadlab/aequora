@@ -669,16 +669,15 @@ impl AequoraConfig {
                 "push limits must be greater than zero",
             ));
         }
-        if let Some(adaptive) = self.push.adaptive {
-            if adaptive.minimum_operations == 0
+        if let Some(adaptive) = self.push.adaptive
+            && (adaptive.minimum_operations == 0
                 || adaptive.maximum_operations < adaptive.minimum_operations
                 || adaptive.increase_step == 0
-                || adaptive.target_latency_ms == 0
-            {
-                return Err(ConfigError::Invalid(
-                    "adaptive push settings are inconsistent",
-                ));
-            }
+                || adaptive.target_latency_ms == 0)
+        {
+            return Err(ConfigError::Invalid(
+                "adaptive push settings are inconsistent",
+            ));
         }
         if self.pull.max_events == 0 || self.pull.max_bytes == 0 {
             return Err(ConfigError::Invalid(
