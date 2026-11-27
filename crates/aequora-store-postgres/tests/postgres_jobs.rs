@@ -1,3 +1,6 @@
+#[path = "support/provider_cases.rs"]
+mod provider_cases;
+
 use aequora_authority::{
     AuthorityCommitContext, AuthorityController, AuthorityPromotionPolicy, AuthorityRole,
     AuthorityRuntimeMode, AuthorityState,
@@ -584,7 +587,8 @@ async fn verify_side_effect_intent(
     };
     assert!(store.materialize_job(id, tenant, job.clone()).await?);
     assert!(!store.materialize_job(id, tenant, job.clone()).await?);
-    verify_side_effect_execution(backend, jobs, &intent, job).await
+    verify_side_effect_execution(backend, jobs, &intent, job).await?;
+    provider_cases::verify(backend, jobs, authority, &intent).await
 }
 
 struct TypedIntentHook(Vec<SideEffectIntent>);

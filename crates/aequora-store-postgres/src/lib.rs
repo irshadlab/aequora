@@ -478,7 +478,7 @@ CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
 ";
 
 /// Latest `PostgreSQL` schema revision understood by this Aequora release.
-pub const POSTGRES_SCHEMA_VERSION: u32 = 6;
+pub const POSTGRES_SCHEMA_VERSION: u32 = 7;
 
 /// Versioned role and capability declaration for the built-in `PostgreSQL` authority adapter.
 pub const POSTGRES_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
@@ -589,6 +589,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         version: 6,
         name: "durable_recurring_schedules",
         sql: schedule_store::MIGRATION_0006,
+    },
+    PostgresMigration {
+        version: 7,
+        name: "side_effect_execution_fences",
+        sql: side_effect_store::MIGRATION_0007,
     },
 ];
 
