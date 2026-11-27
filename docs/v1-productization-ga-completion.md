@@ -61,7 +61,7 @@ dispatch and reconciliation, and the outstanding host integrations and provider 
 [Part 24](operational-control-plane-admin-api-completion.md) records durable PostgreSQL admin
 storage and the remaining host and deployment acceptance.
 [Part 28](multi-consumer-change-feed-completion.md) records atomic PostgreSQL feed
-checkpoints, reviewed reset modes, time-bounded retention pins, and the outstanding production
+checkpoints, reviewed reset modes, staged rebuilds, time-bounded retention pins, and the outstanding production
 feed and broker evidence.
 
 ## Verification contract

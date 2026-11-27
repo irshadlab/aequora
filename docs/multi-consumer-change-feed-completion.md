@@ -41,6 +41,13 @@ This document records implementation locations and verification only.
   approval and execution audit. The SQL replacement, cursor, and migration 0011 recovery
   receipt commit together. Replaying that receipt returns the recorded cursor without running
   the replacement again. The consumer stays paused for explicit resume.
+- `begin_staged_rebuild`, `stage_rebuild_page`, and `finish_staged_rebuild` handle reviewed
+  rebuilds beyond the atomic snapshot size limits. Migration 0014 stores a single exact
+  plan and byte-bounded source-page progress per consumer. Application shadow writes and
+  page progress commit together. The projection, cursor and receipt become visible in the
+  final transaction. `abort_staged_rebuild` discards the shadow state while retaining the
+  previous cursor and leaves the consumer paused. A durable cancellation prevents the same
+  plan from restarting through either snapshot rebuild entry point.
 - `reset_for_replay` uses `PostgresFeedReplayProjection::rewind` to restore the local effect
   baseline at the exact retained boundary in the current epoch. The adapter verifies both
   cursor and applied-through position before committing the rewind and recovery receipt.
@@ -57,8 +64,10 @@ This document records implementation locations and verification only.
 ## Remaining / Left & Environment Gates
 
 **Repository and adapter integration.** Applications supply trusted authorization, scope bindings,
-and SQL projection hooks. Atomic snapshot work is bounded to 2,048 entities and 16 MiB.
-Staged rebuilds for larger snapshots, automatic cursor mapping across epochs, partitioned and
+and SQL projection hooks. Initial atomic snapshot bootstrap is bounded to 2,048 entities
+and 16 MiB. Reviewed staged rebuilds use pages of up to 256 rows and 4 MiB, with shadow
+storage and atomic pointer publication supplied by the application. Host job scheduling,
+large initial bootstrap, automatic cursor mapping across epochs, partitioned and
 cross-scope delivery, retention-review renewal tooling, broker receipt integration, and archive
 storage remain open. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority. Archived and external event delivery still use the minimized
@@ -81,6 +90,9 @@ idempotent recovery receipt replay.
 The suite also verifies rollback of a replay rewind that reports the wrong baseline,
 rejection of a changed skip boundary, exact receipt replay, and compaction before and
 after pin expiry.
+The staged case verifies a 2,051-entity rebuild across durable pages. It covers reopen and
+resume, a failed page, a stale page offset, early publish refusal, rollback when the projection
+digest differs from the approved digest, and durable cancellation.
 
 Verified on 2026-08-29 from the combined Part 27/28 working tree:
 
