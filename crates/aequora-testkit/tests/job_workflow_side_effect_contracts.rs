@@ -2,10 +2,10 @@ use aequora_authority::jobs::{
     AdminAction, ClaimRequest, ClaimedJob, ConcurrencyClass, DependencyCondition,
     EpochRecoveryAction, ErrorClass, FencedUpdate, FencingToken, JitterPolicy, JobCheckpoint,
     JobDependency, JobDescriptor, JobEpochPolicy, JobError, JobExecutionRegionPolicy,
-    JobGovernanceMetadata, JobKind, JobLease, JobPayloadRef, JobPayloadSchemaVersion, JobRecord,
-    JobRegistry, JobRunOutcome, JobState, JobStatus, JobStore, JobStoreError, NewJob, OccurrenceId,
-    RetryPolicy, ScheduleId, WorkerId, WorkflowId, epoch_recovery_action, validate_fenced_update,
-    verify_dependency_dag,
+    JobGovernanceMetadata, JobHandler, JobHandlerContext, JobKind, JobLease, JobPayloadRef,
+    JobPayloadSchemaVersion, JobRecord, JobRegistry, JobRunOutcome, JobState, JobStatus, JobStore,
+    JobStoreError, NewJob, OccurrenceId, RetryPolicy, ScheduleId, WorkerId, WorkflowId,
+    epoch_recovery_action, validate_fenced_update, verify_dependency_dag,
 };
 use aequora_authority::side_effects::{
     AmbiguousRecoveryPolicy, ExternalIdempotencyKey, ExternalOutcome, ExternalOutcomeKind,
@@ -16,7 +16,9 @@ use aequora_authority::workflow::{
     WorkflowAction, WorkflowCheckpoint, WorkflowKind, WorkflowRecord, WorkflowState,
     WorkflowTransition, WorkflowVersion,
 };
-use aequora_server::jobs::{JobServerError, JobWorkerConfig, JobWorkerPlanner, WorkerShutdown};
+use aequora_server::jobs::{
+    JobServerError, JobWorkerConfig, JobWorkerPlanner, LocalJobHandler, WorkerShutdown,
+};
 use aequora_types::scheduler::WorkClass;
 use aequora_types::{AuthorityEpoch, CorrelationId, JobId, OperationId, TenantId};
 use async_trait::async_trait;
@@ -98,6 +100,7 @@ fn duplicate_job_registration_preserves_the_original_contract() {
 struct ClaimStore {
     limit: Mutex<Option<usize>>,
     claims: Vec<ClaimedJob>,
+    finished: Mutex<Option<JobRunOutcome>>,
 }
 
 #[async_trait]
@@ -129,10 +132,16 @@ impl JobStore for ClaimStore {
 
     async fn finish(
         &self,
-        _update: FencedUpdate,
-        _outcome: JobRunOutcome,
+        update: FencedUpdate,
+        outcome: JobRunOutcome,
     ) -> Result<(), JobStoreError> {
-        Err(JobStoreError::Unavailable)
+        let claim = self.claims.first().ok_or(JobStoreError::NotFound)?;
+        validate_fenced_update(&claim.job, claim.lease, update)?;
+        *self
+            .finished
+            .lock()
+            .map_err(|_| JobStoreError::Unavailable)? = Some(outcome);
+        Ok(())
     }
 
     async fn request_cancel(
@@ -191,6 +200,7 @@ async fn worker_poll_stops_claiming_and_rejects_overclaim_or_invalid_leases()
     let mut store = ClaimStore {
         limit: Mutex::new(None),
         claims: vec![claim.clone(), claim.clone()],
+        finished: Mutex::new(None),
     };
     assert_eq!(
         planner
@@ -232,6 +242,137 @@ async fn worker_poll_stops_claiming_and_rejects_overclaim_or_invalid_leases()
     assert_eq!(
         planner.poll(&store, WorkerShutdown::Running, 10, 1).await?,
         vec![claim]
+    );
+    Ok(())
+}
+
+struct CheckpointHandler;
+
+#[async_trait]
+impl JobHandler for CheckpointHandler {
+    async fn run(
+        &self,
+        context: &JobHandlerContext,
+        payload: &JobPayloadRef,
+        checkpoint: Option<&JobCheckpoint>,
+    ) -> Result<JobRunOutcome, JobError> {
+        assert_eq!(context.attempt, 2);
+        assert_eq!(context.fence.get(), 17);
+        assert_eq!(checkpoint.map(|value| value.completed_units), Some(1));
+        Ok(JobRunOutcome::Completed {
+            result: Some(payload.clone()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn worker_executes_local_attempts_with_permits_timeout_and_fence()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = JobRegistry::new();
+    registry.register(descriptor())?;
+    registry.register(JobDescriptor {
+        kind: kind(2),
+        requires_external_idempotency: true,
+        ..descriptor()
+    })?;
+    let config = JobWorkerConfig {
+        worker_id: WorkerId::new(),
+        capabilities: BTreeSet::new(),
+        allowed_regions: BTreeSet::new(),
+        lease_duration_ms: 30_000,
+        maximum_claim_batch: 4,
+        class_concurrency: [(ConcurrencyClass::DatabaseLight, 1)].into(),
+        idle_backoff_ms: 10,
+        failure_backoff_ms: 20,
+    };
+    let planner = JobWorkerPlanner::new(&registry, &config)?;
+    let mut job = job(JobId::new());
+    job.checkpoint = Some(JobCheckpoint {
+        bytes: vec![8],
+        completed_units: 1,
+        total_units: Some(2),
+    });
+    let job_id = job.job_id;
+    let payload = job.payload.clone();
+    let store = ClaimStore {
+        limit: Mutex::new(None),
+        finished: Mutex::new(None),
+        claims: vec![ClaimedJob {
+            lease: JobLease {
+                job_id,
+                worker_id: config.worker_id,
+                fencing_token: FencingToken::new(17)?,
+                expires_at_unix_ms: 30_010,
+            },
+            job,
+        }],
+    };
+    let local = LocalJobHandler {
+        kind: kind(1),
+        handler: &CheckpointHandler,
+    };
+    assert_eq!(
+        planner
+            .run_one_local(&store, local, WorkerShutdown::Running, 10, 0, |_| {
+                std::future::pending()
+            })
+            .await?,
+        None
+    );
+    assert!(matches!(
+        planner
+            .run_one_local(
+                &store,
+                LocalJobHandler {
+                    kind: kind(2),
+                    ..local
+                },
+                WorkerShutdown::Running,
+                10,
+                1,
+                |_| std::future::pending(),
+            )
+            .await,
+        Err(JobServerError::ExternalHandlerRequired)
+    ));
+    assert_eq!(
+        *store.limit.lock().map_err(|_| JobStoreError::Unavailable)?,
+        None
+    );
+    assert_eq!(
+        planner
+            .run_one_local(&store, local, WorkerShutdown::Running, 10, 1, |_| {
+                std::future::pending()
+            })
+            .await?,
+        Some(job_id)
+    );
+    assert_eq!(
+        *store
+            .finished
+            .lock()
+            .map_err(|_| JobStoreError::Unavailable)?,
+        Some(JobRunOutcome::Completed {
+            result: Some(payload)
+        })
+    );
+    assert_eq!(
+        planner
+            .run_one_local(&store, local, WorkerShutdown::Running, 10, 1, |_| {
+                std::future::ready(())
+            })
+            .await?,
+        Some(job_id)
+    );
+    assert_eq!(
+        *store
+            .finished
+            .lock()
+            .map_err(|_| JobStoreError::Unavailable)?,
+        Some(JobRunOutcome::Retryable {
+            error: ErrorClass::InfrastructureTransient,
+            retry_after_ms: None
+        })
     );
     Ok(())
 }
