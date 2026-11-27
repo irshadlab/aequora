@@ -32,7 +32,7 @@ The focused architecture gate is:
 cargo xtask check postgres-authority
 ```
 
-Repository completion also requires formatting, strict Clippy, Rust 1.87 all-target/all-feature
+Repository completion also requires formatting, strict Clippy, Rust 1.88 all-target/all-feature
 checking, warning-denied Rustdoc, locked/offline workspace tests, Guppy workspace architecture,
 database-neutrality, registry verification, and diff hygiene.
 

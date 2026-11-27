@@ -20,6 +20,10 @@ one contiguous inspected boundary only after durable processing receipts. Irrele
 may advance the inspected boundary after the deterministic filter decision. External side effects
 are materialized as Part 23 jobs/intents rather than executed inside projection checkpoints.
 
+An archive segment represents a complete contiguous journal range in one authority epoch.
+Verification checks the actual payload bytes, unique event IDs, sequence order, and the durable
+manifest digest before accepting the range for replay.
+
 Schema, filter, projection, and rule versions are independent. Blue/green upgrades use another
 consumer identity/cursor, rebuild from snapshot plus tail, compare projection digests and queries,
 then switch downstream traffic only after verification. Retired consumer IDs are never reused.

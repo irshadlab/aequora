@@ -50,13 +50,20 @@ completed successfully.
   `cargo tree --workspace --all-features --target all -i rsa` returns no dependency path. The
   narrow, documented exception is in [`.cargo/audit.toml`](../.cargo/audit.toml); it must be
   removed if `rsa` ever becomes reachable or a fixed release lands.
-- `RUSTSEC-2026-0253` is a warning for panic-unsound `lru::LruCache::pop`. It is reachable through
-  the optional Stoolap adapter, and Stoolap 0.4.0 does call `pop` for caches whose keys are
-  `String` or `u64`. Aequora cannot substitute attacker-defined key types at that call site, but
-  the warning is not dismissed as unreachable: it remains visible and must be removed by upgrading
-  Stoolap when its `lru 0.16` constraint changes.
-- `atomic-polyfill 1.0.3` is an unmaintained warning, not a reported vulnerability. It remains
-  transitive through Postcard/Heapless and should be removed by a compatible upstream upgrade.
+- The September scan reported `RUSTSEC-2026-0253` through Stoolap 0.4.0's
+  `lru 0.16` constraint. Stoolap 0.5.1 now resolves to `lru 0.18.5`, above the
+  patched threshold of 0.18.2. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0253.html).
+- Postcard's unused default Heapless feature is disabled in the workspace and fuzz package.
+  The standard-library serialization feature remains enabled. This removes Heapless and
+  `atomic-polyfill` from both lockfiles.
+
+The November 28, 2026 RustSec refresh uses compatible patch releases for QUIC, TLS, URL parsing,
+Zstandard, Tokio and rustix. The fresh advisory database still flags bundled SQLite through
+[`RUSTSEC-2026-0459`](https://rustsec.org/advisories/RUSTSEC-2026-0459.html). SQLite remains on
+hold. It also flags Chrono, a transitive dependency of Stoolap and the SPDX tooling, with an unmaintained warning
+[`RUSTSEC-2026-0543`](https://rustsec.org/advisories/RUSTSEC-2026-0543.html). The root audit
+remains a release gate. See the [supply-chain report](supply-chain-governance-completion.md)
+for the selected versions and verification.
 
 Warning-only advisories are intentionally visible in CI output. They are not silently suppressed.
 

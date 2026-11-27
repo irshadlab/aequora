@@ -1,7 +1,7 @@
 # Aequora Sync
 
 [![CI](https://github.com/irshadali5/aequora/actions/workflows/ci.yml/badge.svg)](https://github.com/irshadali5/aequora/actions/workflows/ci.yml)
-[![Rust 1.87+](https://img.shields.io/badge/MSRV-1.87.0-blue.svg)](https://www.rust-lang.org)
+[![Rust 1.88+](https://img.shields.io/badge/MSRV-1.88.0-blue.svg)](https://www.rust-lang.org)
 [![Edition 2024](https://img.shields.io/badge/edition-2024-orange.svg)](https://doc.rust-lang.org/edition-guide/rust-2024/index.html)
 [![MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE-MIT)
 [![Workspace](https://img.shields.io/badge/workspace-100%20crates-purple.svg)](crates/)
@@ -15,7 +15,7 @@ database pages, or vendor-specific write-ahead logs.
 Use it to build software that accepts writes offline, reconciles safely after reconnecting, and
 keeps application authorization and business rules at the authoritative server.
 
-> Current release line: `0.1.0` · MSRV: Rust `1.87` · Edition: `2024`
+> Current release line: `0.1.0` · MSRV: Rust `1.88` · Edition: `2024`
 
 ---
 
@@ -191,8 +191,8 @@ either database without rewriting the client/server engine or wire protocol.
 ### Requirements
 
 ```bash
-rustup toolchain install 1.87.0 --profile minimal
-rustup override set 1.87.0
+rustup toolchain install 1.88.0 --profile minimal
+rustup override set 1.88.0
 ```
 
 Use the GitHub source directly:
@@ -586,7 +586,7 @@ The normal release gates are:
 
 ```bash
 cargo fmt --all -- --check
-cargo +1.87.0 check --workspace --all-targets --all-features --locked
+cargo +1.88.0 check --workspace --all-targets --all-features --locked
 cargo run -q -p aequora-dev --locked -- check
 cargo xtask check database-neutrality
 cargo xtask check performance

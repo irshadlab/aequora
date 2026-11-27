@@ -12,8 +12,9 @@ snapshot generally available.
   M0-M11 milestone evidence, the standard subsystem readiness review, and fail-closed GA decisions.
 - `release/v1-scope.ron` fixes the critical production path to a Rust SDK, Postcard over HTTPS,
   Axum, a single logical PostgreSQL authority, and SQLite as the required official local adapter path.
-  Stoolap remains conditional on platform conformance. Additional authority databases, transports,
-  consensus, P2P authority, generic CRDTs, and runtime plugins remain explicit non-goals.
+  [Stoolap 0.5.1](stoolap-local-persistence-completion.md) remains conditional on platform conformance.
+  Additional authority databases, transports, consensus, P2P authority, generic CRDTs, and runtime
+  plugins remain explicit non-goals.
 - `GaReadinessManifest::evaluate` requires all fourteen GA evidence categories, no open tracked
   risk, no open S0/S1 or correctness/security-critical defect, all M0-M11 evidence-backed
   milestones, at least one supported upgrade and subsystem review, and identical RC/promoted
@@ -60,9 +61,11 @@ PostgreSQL store and recurring schedule evidence, bounded local attempts, fenced
 dispatch and reconciliation, and the outstanding host integrations and provider qualification.
 [Part 24](operational-control-plane-admin-api-completion.md) records durable PostgreSQL admin
 storage and the remaining host and deployment acceptance.
-[Part 28](multi-consumer-change-feed-completion.md) records atomic PostgreSQL feed
-checkpoints, reviewed reset modes, staged rebuilds, time-bounded retention pins, and the outstanding production
-feed and broker evidence.
+[Part 28](multi-consumer-change-feed-completion.md) records atomic PostgreSQL feed checkpoints,
+reviewed reset modes, staged rebuilds, time-bounded retention pins, archive segment verification,
+and the outstanding production feed and broker evidence.
+The [supply-chain report](supply-chain-governance-completion.md) records the current lockfile
+audit and the open bundled SQLite advisory.
 
 ## Verification contract
 
@@ -72,7 +75,7 @@ The focused gate is:
 cargo xtask check productization
 ```
 
-Repository-wide completion additionally requires formatting, strict Clippy, Rust 1.87 MSRV,
+Repository-wide completion additionally requires formatting, strict Clippy, Rust 1.88 MSRV,
 warning-denied Rustdoc, locked/offline workspace tests, Guppy workspace policy,
 database-neutrality profiles, registry generation/verification, and diff hygiene.
 

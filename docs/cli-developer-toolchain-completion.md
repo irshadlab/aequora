@@ -42,7 +42,7 @@ access in the CLI, bounded rust-analyzer settings, focused tests, registry integ
 versioned JSON doctor invocation. CI runs this gate.
 
 Repository completion additionally requires formatting, strict Clippy, warning-denied Rustdoc,
-Rust 1.87 checking, Guppy boundaries, database neutrality, and workspace tests. Run one Cargo
+Rust 1.88 checking, Guppy boundaries, database neutrality, and workspace tests. Run one Cargo
 process at a time with `CARGO_BUILD_JOBS=1` on resource-constrained machines.
 
 ## Official adapter inspection

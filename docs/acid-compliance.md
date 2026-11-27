@@ -150,3 +150,9 @@ The authoritative `postgres_live` case passed on a fresh loopback PostgreSQL 18.
 The TestKit concurrency fixtures now give distinct operations distinct journal event IDs.
 The live test uses separate journals for the shared concurrency contracts and single-commit
 snapshot/compaction checks, preserving exact cursor, audit, and journal assertions.
+
+### November 28, 2026 verification
+
+The Stoolap 0.5.1 verification exercised Tx A and Tx C rollback, durable replay, and reopening
+an existing 0.4.0 database with the original pending operation and committed domain row.
+See the [Part 38 verification record](stoolap-local-persistence-completion.md#completed-verification).

@@ -70,7 +70,34 @@ The completion gate is:
 
     cargo xtask check supply-chain
 
-Repository-wide acceptance additionally uses formatting, strict Clippy, Rust 1.87 MSRV, warning-
+Stoolap 0.5.1 remains a Tier 2 Apache-2.0 dependency from crates.io. The storage team owns
+its local-replica use behind `LocalStore` and maintains the interchangeable adapter boundary.
+The embedded feature set enables parallel queries and omits the standalone CLI, bundled native
+allocator, and semantic downloads. The upgrade adds CRC-32C and CSV support, moves the cache
+to `lru 0.18.5`, and removes the previous standalone CLI dependency tree. Stoolap's host build
+script can read Git and embed build metadata and supplies macOS cdylib linker version flags.
+The dependency record tracks that build script. Acceptance requires local transaction, replay,
+migration, reopen, adapter-composition, and MSRV verification.
+[Stoolap 0.5.1 source and release](https://github.com/stoolap/stoolap/releases/tag/v0.5.1).
+
+The November 28, 2026 RustSec refresh verified crates.io sources and package licenses for
+the following dependency changes. The lockfiles retain the existing Rust 1.88 minimum.
+
+| Boundary and owner | Dependency change and build impact | Required verification |
+|---|---|---|
+| QUIC transport, owned by transport | `quinn-proto 0.11.19` and `quinn-udp 0.5.16` are MIT OR Apache-2.0. The existing UDP build script remains in the Quinn dependency graph. The typed replacement boundary is `SyncTransport`. [Quinn source](https://github.com/quinn-rs/quinn) | QUIC exchange, trust validation and rejection tests |
+| HTTPS and PostgreSQL connectivity, owned by transport and storage | `rustls 0.23.46` (Apache-2.0 OR ISC OR MIT), `rustls-webpki 0.103.16` (ISC), and `webpki-roots 1.0.10` (CDLA-Permissive-2.0). The existing Rustls build script and Ring backend remain. HTTP clients and authoritative stores retain their respective trait boundaries. [Rustls source](https://github.com/rustls/rustls) | HTTP and QUIC tests plus the live PostgreSQL composition |
+| Configured endpoint parsing, owned by transport | `url 2.5.9` and `form_urlencoded 1.2.3` are MIT OR Apache-2.0. No new native code or build scripts. Endpoints remain configured through the client and authority connectors. [URL parser source](https://github.com/servo/rust-url) | URL validation and database-neutrality profiles |
+| Codec and compression, owned by protocol | Postcard retains `use-std` and omits its default Heapless CAS support. The Postcard package is MIT OR Apache-2.0. `zstd 0.13.4`, `zstd-safe 7.4.0`, and `zstd-sys 2.1.2+zstd.1.5.7` are BSD-3-Clause and retain the existing native Zstandard 1.5.7 build and FFI boundary. The versioned codec remains the replacement boundary. [Postcard source](https://github.com/jamesmunns/postcard) [Zstandard bindings](https://github.com/gyscos/zstd-rs) | Golden wire fixtures, bounded compression tests and locked fuzz compilation |
+| Async runtime and host filesystem, owned by platform | `tokio 1.53.3` is MIT and adds no build script. `rustix 1.1.6` is Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT and retains its existing target-selection build script. Runtime and filesystem APIs remain behind the host adapters. [Tokio source](https://github.com/tokio-rs/tokio) [Rustix source](https://github.com/bytecodealliance/rustix) | Async integration tests, file-backed Stoolap tests and MSRV |
+
+The fresh RustSec audit found one root-lockfile vulnerability in bundled SQLite
+([`RUSTSEC-2026-0459`](https://rustsec.org/advisories/RUSTSEC-2026-0459.html)), which remains
+on hold. The root lockfile also retains the unmaintained Chrono warning through Stoolap 0.5.1 and `spdx-rs`
+([`RUSTSEC-2026-0543`](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)). The fuzz lockfile
+passed the same audit.
+
+Repository-wide acceptance additionally uses formatting, strict Clippy, Rust 1.88 MSRV, warning-
 denied Rustdoc, workspace tests, Guppy workspace policy, database-neutrality profiles, registry
 verification, and git diff checks.
 

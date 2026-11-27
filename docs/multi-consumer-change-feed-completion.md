@@ -78,6 +78,10 @@ integration-event contract.
 
 ## Verification record
 
+`FeedArchiveSegment::verify` checks actual payload bytes, unique event IDs, complete sequence
+coverage, and the expected epoch in addition to the manifest digest.
+`archive_requires_canonical_complete_ordered_events` covers tampering and malformed ranges.
+
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with
 `AEQUORA_TEST_POSTGRES_FEED_URL` against a dedicated database. It covers tenant and scope
 isolation, filtered cursor advancement, SQL byte limits, forged batches, stale leases,
