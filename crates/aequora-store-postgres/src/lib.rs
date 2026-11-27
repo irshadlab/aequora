@@ -3,6 +3,7 @@
 //! The backend contract is deliberately transaction-oriented. A `SQLx` implementation can
 //! satisfy it without exposing `sqlx::Transaction` to the rest of Aequora.
 
+pub mod admin_store;
 pub mod audit;
 pub mod capabilities;
 pub mod config;
@@ -478,7 +479,7 @@ CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
 ";
 
 /// Latest `PostgreSQL` schema revision understood by this Aequora release.
-pub const POSTGRES_SCHEMA_VERSION: u32 = 7;
+pub const POSTGRES_SCHEMA_VERSION: u32 = 9;
 
 /// Versioned role and capability declaration for the built-in `PostgreSQL` authority adapter.
 pub const POSTGRES_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
@@ -594,6 +595,16 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         version: 7,
         name: "side_effect_execution_fences",
         sql: side_effect_store::MIGRATION_0007,
+    },
+    PostgresMigration {
+        version: 8,
+        name: "durable_admin_store",
+        sql: admin_store::MIGRATION_0008,
+    },
+    PostgresMigration {
+        version: 9,
+        name: "durable_dynamic_policy_history",
+        sql: admin_store::MIGRATION_0009,
     },
 ];
 

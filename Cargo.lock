@@ -481,6 +481,7 @@ dependencies = [
  "blake3",
  "hex",
  "postcard",
+ "serde",
  "sqlx",
  "tokio",
  "uuid",
