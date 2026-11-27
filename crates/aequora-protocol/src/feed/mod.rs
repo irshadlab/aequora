@@ -1414,6 +1414,8 @@ pub enum FeedError {
     UnsupportedSchema,
     #[error("one EventId was reused with different consumer semantics")]
     EventIdentityMismatch,
+    #[error("consumer storage is temporarily unavailable")]
+    StoreUnavailable,
     #[error("consumer rebuild verification failed")]
     RebuildVerificationFailed,
 }
