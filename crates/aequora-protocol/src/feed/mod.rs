@@ -240,6 +240,7 @@ impl ConsumerStatus {
                     Self::Paused,
                     Self::Active | Self::Rebuilding | Self::Disabled
                 )
+                | (Self::Rebuilding, Self::Paused)
                 | (Self::Draining, Self::Paused | Self::Disabled | Self::Failed)
                 | (
                     Self::Lagging,
