@@ -140,10 +140,10 @@ impl SnapshotSink for FaultInjectingSnapshotSink {
 
         let mut candidate = staging.clone();
         for record in records {
-            if let Some(existing) = candidate.records.insert(record.entity, record.clone()) {
-                if existing != *record {
-                    return Err(permanent("entity content changed across chunks"));
-                }
+            if let Some(existing) = candidate.records.insert(record.entity, record.clone())
+                && existing != *record
+            {
+                return Err(permanent("entity content changed across chunks"));
             }
         }
         if matches!(
