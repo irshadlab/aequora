@@ -290,6 +290,8 @@ pub enum ProviderError {
 #[async_trait]
 pub trait SideEffectProvider: Send + Sync {
     fn capabilities(&self) -> ProviderCapabilities;
+    /// A retryable outcome, rate limit, or permanent rejection certifies that the attempt
+    /// produced no external effect. Report ambiguous delivery whenever that fact is uncertain.
     async fn execute(
         &self,
         intent: &SideEffectIntent,
@@ -314,8 +316,24 @@ pub struct AuthoritativeResultOperation {
     pub payload: Vec<u8>,
 }
 
+impl AuthoritativeResultOperation {
+    /// Stable ledger identity for the single final operation associated with this intent.
+    #[must_use]
+    pub fn operation_id(&self) -> OperationId {
+        let mut hash = blake3::Hasher::new_derive_key("aequora/side-effect-final-result/v1");
+        hash.update(self.tenant_id.as_uuid().as_bytes());
+        hash.update(self.caused_by_operation_id.as_uuid().as_bytes());
+        hash.update(self.intent_id.as_uuid().as_bytes());
+        let mut id = [0; 16];
+        id.copy_from_slice(&hash.finalize().as_bytes()[..16]);
+        OperationId::from_uuid(Uuid::from_bytes(id))
+    }
+}
+
 #[async_trait]
 pub trait AuthoritativeOperationSink: Send + Sync {
+    /// Submits through the ordinary authoritative handler and operation ledger using
+    /// [`AuthoritativeResultOperation::operation_id`] for every retry.
     async fn submit_result(
         &self,
         operation: AuthoritativeResultOperation,

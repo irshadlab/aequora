@@ -718,6 +718,17 @@ pub trait AdminStore: Send + Sync {
     fn plan(&self, id: PlanId) -> Result<Option<AdminPlan>, AdminError>;
     fn put_approval(&self, approval: AdminApproval) -> Result<(), AdminError>;
     fn approval(&self, id: ApprovalId) -> Result<Option<AdminApproval>, AdminError>;
+
+    /// Atomically changes an awaiting operation and its awaiting approval. Returns false
+    /// if either has advanced. Adapters must compare the operation ID, approval ID, and
+    /// immutable request evidence before applying the pair.
+    fn decide_approval(
+        &self,
+        _record: AdminOperationRecord,
+        _approval: AdminApproval,
+    ) -> Result<bool, AdminError> {
+        Err(AdminError::StoreContract)
+    }
 }
 
 pub trait AdminCommandExecutor: Send + Sync {
@@ -870,22 +881,59 @@ where
         if approval.requestor == approver.principal_id {
             return Err(AdminError::SeparationOfDuties);
         }
-        if now_unix_ms >= approval.expires_at_unix_ms {
-            approval.status = ApprovalStatus::Expired;
-            self.store.put_approval(approval)?;
-            return Err(AdminError::ApprovalExpired);
-        }
         if approval.action_digest != record.payload_digest {
             return Err(AdminError::ApprovalDigestMismatch);
+        }
+        if record.status != AdminOperationStatus::AwaitingApproval {
+            return Ok(record);
+        }
+        if approval.status == ApprovalStatus::Expired {
+            return Err(AdminError::ApprovalExpired);
+        }
+        if approval.status == ApprovalStatus::Approved {
+            return self.approval_race_outcome(operation_id, approval_id);
+        }
+        if approval.status != ApprovalStatus::AwaitingApproval {
+            return Err(AdminError::StoreContract);
+        }
+        if now_unix_ms >= approval.expires_at_unix_ms {
+            approval.status = ApprovalStatus::Expired;
+            self.store.decide_approval(record, approval)?;
+            return Err(AdminError::ApprovalExpired);
         }
         self.validate_plan(&record.action, now_unix_ms)?;
         approval.approver = Some(approver.principal_id.clone());
         approval.status = ApprovalStatus::Approved;
-        self.store.put_approval(approval)?;
         record.status = AdminOperationStatus::Approved;
-        self.store.update_operation(record.clone())?;
-        self.audit_event(&record.action, AdminAuditEventKind::Approved, now_unix_ms)?;
+        if !self.store.decide_approval(record.clone(), approval)? {
+            return self.approval_race_outcome(operation_id, approval_id);
+        }
+        self.audit.record(AdminAuditEvent {
+            admin_operation_id: operation_id,
+            actor_id: approver.principal_id.clone(),
+            action_kind: record.action.command.kind(),
+            event_kind: AdminAuditEventKind::Approved,
+            at_unix_ms: now_unix_ms,
+        })?;
         self.execute_record(record, now_unix_ms)
+    }
+
+    fn approval_race_outcome(
+        &self,
+        operation_id: AdminOperationId,
+        approval_id: ApprovalId,
+    ) -> Result<AdminOperationRecord, AdminError> {
+        let current = self
+            .store
+            .operation(operation_id)?
+            .ok_or(AdminError::StoreContract)?;
+        if current.status != AdminOperationStatus::AwaitingApproval {
+            return Ok(current);
+        }
+        match self.store.approval(approval_id)?.map(|saved| saved.status) {
+            Some(ApprovalStatus::Expired) => Err(AdminError::ApprovalExpired),
+            _ => Err(AdminError::StoreContract),
+        }
     }
 
     fn validate_plan(&self, action: &AdminAction, now_unix_ms: u64) -> Result<(), AdminError> {
@@ -1100,6 +1148,43 @@ impl AdminStore for InMemoryAdminStore {
             .approvals
             .insert(approval.approval_id, approval);
         Ok(())
+    }
+
+    fn decide_approval(
+        &self,
+        mut record: AdminOperationRecord,
+        mut approval: AdminApproval,
+    ) -> Result<bool, AdminError> {
+        let decision = (record.status, approval.status, approval.approver.take());
+        match &decision {
+            (AdminOperationStatus::Approved, ApprovalStatus::Approved, Some(approver))
+                if approver != &approval.requestor => {}
+            (AdminOperationStatus::AwaitingApproval, ApprovalStatus::Expired, None) => {}
+            _ => return Err(AdminError::StoreContract),
+        }
+        let id = record.action.admin_operation_id;
+        let approval_id = approval.approval_id;
+        if approval.admin_operation_id != id
+            || record.approval_id != Some(approval_id)
+            || approval.action_digest != record.payload_digest
+        {
+            return Err(AdminError::StoreContract);
+        }
+        record.status = AdminOperationStatus::AwaitingApproval;
+        approval.status = ApprovalStatus::AwaitingApproval;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| AdminError::StoreUnavailable)?;
+        if state.operations.get(&id) != Some(&record)
+            || state.approvals.get(&approval_id) != Some(&approval)
+        {
+            return Ok(false);
+        }
+        (record.status, approval.status, approval.approver) = decision;
+        state.operations.insert(id, record);
+        state.approvals.insert(approval_id, approval);
+        Ok(true)
     }
 
     fn approval(&self, id: ApprovalId) -> Result<Option<AdminApproval>, AdminError> {
@@ -1850,12 +1935,32 @@ mod tests {
             PermissionId::CryptoDestroy,
             AssuranceLevel::Mfa,
         );
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(|| service.approve(id, &approver, 103));
+            let second = scope.spawn(|| service.approve(id, &approver, 103));
+            [first, second].map(|task| {
+                task.join()
+                    .unwrap_or_else(|_| panic!("approval thread panicked"))
+                    .unwrap_or_else(|error| panic!("{error}"))
+                    .status
+            })
+        });
+        assert!(results.contains(&AdminOperationStatus::Completed));
         let complete = service
-            .approve(id, &approver, 103)
+            .approve(id, &approver, 104)
             .unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(complete.status, AdminOperationStatus::Completed);
         assert_eq!(executor.executions.load(Ordering::SeqCst), 1);
-        assert!(audit.0.lock().is_ok_and(|events| events.len() >= 5));
+        assert!(audit.0.lock().is_ok_and(|events| {
+            let mut decisions = events
+                .iter()
+                .filter(|event| event.event_kind == AdminAuditEventKind::Approved);
+            events.len() >= 5
+                && decisions
+                    .next()
+                    .is_some_and(|event| event.actor_id == "security-b")
+                && decisions.next().is_none()
+        }));
     }
 
     #[test]
