@@ -346,13 +346,13 @@ fn validate_entry(entry: &RegistryEntry) -> Result<(), RegistryError> {
     {
         return Err(invalid(entry, "schema version history is invalid"));
     }
-    if let Some(version) = entry.schema_version {
-        if version == 0 || !entry.supported_schema_versions.contains(&version) {
-            return Err(invalid(
-                entry,
-                "current schema must be non-zero and included in supported versions",
-            ));
-        }
+    if let Some(version) = entry.schema_version
+        && (version == 0 || !entry.supported_schema_versions.contains(&version))
+    {
+        return Err(invalid(
+            entry,
+            "current schema must be non-zero and included in supported versions",
+        ));
     }
     let required = match entry.domain {
         RegistryDomain::Operation => REQUIRED_OPERATION_ATTRIBUTES,

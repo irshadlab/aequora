@@ -405,10 +405,10 @@ impl RegionalCacheMetadata {
         {
             return Ok(false);
         }
-        if let Some((_, version)) = request.required_projection {
-            if self.projection_version != Some(version) {
-                return Ok(false);
-            }
+        if let Some((_, version)) = request.required_projection
+            && self.projection_version != Some(version)
+        {
+            return Ok(false);
         }
         Ok(request
             .required_sequence()?
@@ -439,13 +439,13 @@ impl ReplicaReadGuard {
             return Err(RegionError::ReplicaUnavailable);
         }
         let required = request.required_sequence()?;
-        if let Some(required) = required {
-            if observation.watermark.sequence < required {
-                return Err(RegionError::ReplicaTooStale {
-                    available: observation.watermark.sequence,
-                    required,
-                });
-            }
+        if let Some(required) = required
+            && observation.watermark.sequence < required
+        {
+            return Err(RegionError::ReplicaTooStale {
+                available: observation.watermark.sequence,
+                required,
+            });
         }
         if request.policy.authorization_sensitive
             || request.minimum_authorization_sequence.is_some()

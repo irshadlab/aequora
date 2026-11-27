@@ -965,11 +965,11 @@ fn inherited_priorities<P: SchedulingPolicy>(
         for item in work {
             let dependent = priorities[&item.work_id];
             for dependency in &item.dependencies {
-                if let Some(prerequisite) = priorities.get_mut(dependency) {
-                    if *prerequisite < dependent {
-                        *prerequisite = dependent;
-                        changed = true;
-                    }
+                if let Some(prerequisite) = priorities.get_mut(dependency)
+                    && *prerequisite < dependent
+                {
+                    *prerequisite = dependent;
+                    changed = true;
                 }
             }
         }
