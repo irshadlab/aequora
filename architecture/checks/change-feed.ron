@@ -30,6 +30,8 @@
     Match(pattern: "ConsumerCursor", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
     Match(pattern: "ConsumerPartitionCursor", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
     Match(pattern: "impl ConsumerStore for PostgresFeedStore", paths: ["crates/aequora-store-postgres/src/feed_store.rs"]),
+    Match(pattern: "pub async fn reset_with_snapshot", paths: ["crates/aequora-store-postgres/src/feed_store/recovery.rs"]),
+    Match(pattern: "verify_reviewed_reset", paths: ["crates/aequora-store-postgres/tests/support/feed_recovery_cases.rs"]),
     Match(pattern: "postgres_feed_commits_canonical_effect_and_offset_together", paths: ["crates/aequora-store-postgres/tests/postgres_feed.rs"]),
     Match(pattern: "ChangeFeedEvent", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
     Match(pattern: "ConsumerProjector", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
