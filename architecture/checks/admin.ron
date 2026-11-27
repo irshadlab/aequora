@@ -24,6 +24,8 @@
     Match(pattern: "PlanReference", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "AdminApproval", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "fn decide_approval", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
+    Match(pattern: "impl<R: AdminBlockingRuntime> AdminStore", paths: ["crates/aequora-store-postgres/src/admin_store.rs"]),
+    Match(pattern: "postgres_admin_persists_approval_audit_and_fences_execution", paths: ["crates/aequora-store-postgres/tests/postgres_admin.rs"]),
     Match(pattern: "MaintenanceMode", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "MaintenanceStateStore", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "DynamicConfigRegistry", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
