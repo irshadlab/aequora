@@ -5,9 +5,10 @@ use aequora_authority::{
     jobs::{
         AdminAction, ClaimRequest, ClaimedJob, DependencyCondition, EpochRecoveryAction,
         FencedUpdate, FencingToken, JobCheckpoint, JobDependency, JobDescriptor,
-        JobExecutionRegionPolicy, JobLease, JobPayloadRef, JobProgress, JobRecord, JobRegistry,
-        JobRunOutcome, JobState, JobStatus, JobStore, JobStoreError, NewJob, WaitCondition,
-        WorkerId, epoch_recovery_action, validate_fenced_update,
+        JobExecutionRegionPolicy, JobKind, JobLease, JobPayloadRef, JobPayloadSchemaVersion,
+        JobProgress, JobRecord, JobRegistry, JobRunOutcome, JobState, JobStatus, JobStore,
+        JobStoreError, NewJob, WaitCondition, WorkerId, epoch_recovery_action,
+        validate_fenced_update,
     },
 };
 use aequora_store::{StoreError, StoreErrorKind, StoreErrorReason};
@@ -228,13 +229,17 @@ impl PostgresJobStore {
     }
 
     pub(crate) fn descriptor(&self, job: &JobRecord) -> Result<&JobDescriptor, JobStoreError> {
+        self.descriptor_for(job.kind, job.payload_schema_version)
+    }
+
+    pub(crate) fn descriptor_for(
+        &self,
+        kind: JobKind,
+        version: JobPayloadSchemaVersion,
+    ) -> Result<&JobDescriptor, JobStoreError> {
         self.registry
-            .descriptor(job.kind)
-            .filter(|descriptor| {
-                descriptor
-                    .payload_versions
-                    .contains(&job.payload_schema_version)
-            })
+            .descriptor(kind)
+            .filter(|descriptor| descriptor.payload_versions.contains(&version))
             .ok_or(JobStoreError::StateConflict)
     }
 
@@ -1006,11 +1011,11 @@ fn state_name(state: JobState) -> &'static str {
     }
 }
 
-fn number(value: u64) -> Result<i64, JobStoreError> {
+pub(crate) fn number(value: u64) -> Result<i64, JobStoreError> {
     i64::try_from(value).map_err(|_| JobStoreError::StateConflict)
 }
 
-fn unsigned(value: i64) -> Result<u64, JobStoreError> {
+pub(crate) fn unsigned(value: i64) -> Result<u64, JobStoreError> {
     u64::try_from(value).map_err(|_| JobStoreError::StateConflict)
 }
 
@@ -1018,7 +1023,7 @@ fn encoding_error(error: &postcard::Error) -> JobStoreError {
     JobStoreError::Adapter(format!("invalid durable job record: {error}"))
 }
 
-fn db_error(error: sqlx::Error) -> JobStoreError {
+pub(crate) fn db_error(error: sqlx::Error) -> JobStoreError {
     store_error(crate::postgres_error(error))
 }
 

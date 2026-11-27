@@ -6,7 +6,8 @@ use aequora_authority::{
         JitterPolicy, JobCheckpoint, JobDependency, JobDescriptor, JobEpochPolicy,
         JobExecutionRegionPolicy, JobGovernanceMetadata, JobKind, JobPayloadRef,
         JobPayloadSchemaVersion, JobRecord, JobRegistry, JobRunOutcome, JobState, JobStore,
-        JobStoreError, NewJob, RetryPolicy, WorkerId, WorkflowId,
+        JobStoreError, MissedOccurrencePolicy, NewJob, RecurringSchedule, RetryPolicy, ScheduleId,
+        ScheduleRule, WorkerId, WorkflowId,
     },
     side_effects::{
         AmbiguousRecoveryPolicy, ExternalIdempotencyKey, ExternalOutcome, ExternalOutcomeKind,
@@ -20,10 +21,12 @@ use aequora_authority::{
     },
 };
 use aequora_protocol::ChangeKind;
-use aequora_store::CommitOperation;
+use aequora_store::{CommitOperation, CommitOutcome};
 use aequora_store_postgres::{
+    PostgresBackend, PostgresCommitHook, PostgresCommitHookError, PostgresCommitHookOutcome,
     SqlxPostgresBackend,
     job_store::PostgresJobStore,
+    schedule_store::PostgresScheduleStore,
     side_effect_store::{PostgresSideEffectStore, PostgresSideEffectWriter},
     workflow_store::PostgresWorkflowStore,
 };
@@ -66,8 +69,99 @@ async fn native_job_store_preserves_atomicity_dependencies_and_leases() -> TestR
     verify_transactions_and_dependencies(&backend, &store, context.epoch).await?;
     verify_claim_and_reclaim(&backend, &store, context.epoch).await?;
     verify_mixed_version_claims(&backend, &store, context).await?;
+    verify_recurring_schedules(&backend, &store, context.epoch).await?;
     verify_atomic_workflow(&store, context.epoch).await?;
     verify_side_effect_intent(&backend, &store, context).await?;
+    Ok(())
+}
+
+async fn verify_recurring_schedules(
+    backend: &SqlxPostgresBackend,
+    jobs: &Arc<PostgresJobStore>,
+    epoch: AuthorityEpoch,
+) -> TestResult {
+    let store = PostgresScheduleStore::new(jobs.clone());
+    let tenant = TenantId::new();
+    let schedule = RecurringSchedule {
+        tenant_id: tenant,
+        schedule_id: ScheduleId::new(),
+        kind: JobKind::new(1)?,
+        payload_schema_version: JobPayloadSchemaVersion::new(1)?,
+        rule: ScheduleRule {
+            interval_ms: 600_000,
+            timezone_id: "UTC".to_owned(),
+            missed: MissedOccurrencePolicy::RunAll { maximum: 2 },
+        },
+        enabled: true,
+    };
+    let now: i64 =
+        sqlx::query_scalar("SELECT floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint")
+            .fetch_one(backend.pool())
+            .await?;
+    let first = u64::try_from(now)? - 900_000;
+    store.register(schedule.clone(), first).await?;
+    let first_observation = store.due(1).await?.remove(0);
+    assert_eq!(
+        first_observation.scheduled_instants(),
+        &[first, first + 600_000]
+    );
+    assert_eq!(
+        store
+            .set_enabled(TenantId::new(), schedule.schedule_id, false)
+            .await,
+        Err(JobStoreError::NotFound)
+    );
+    store
+        .set_enabled(tenant, schedule.schedule_id, false)
+        .await?;
+    store.register(schedule.clone(), first).await?;
+    assert!(store.due(1).await?.is_empty());
+    store
+        .set_enabled(tenant, schedule.schedule_id, true)
+        .await?;
+
+    let a = new_job(tenant, epoch)?;
+    let b = new_job(tenant, epoch)?;
+    assert!(
+        !store
+            .materialize(&first_observation, vec![a.clone(), b.clone()])
+            .await?
+    );
+    let due = store.due(1).await?.remove(0);
+    assert_eq!(
+        store.materialize(&due, vec![a.clone(), a.clone()]).await,
+        Err(JobStoreError::Duplicate)
+    );
+    assert_eq!(
+        jobs.status(a.job.job_id, tenant).await,
+        Err(JobStoreError::NotFound)
+    );
+    let (left, right) = tokio::join!(
+        store.materialize(&due, vec![a.clone(), b.clone()]),
+        store.materialize(&due, vec![a.clone(), b.clone()]),
+    );
+    assert_ne!(left?, right?);
+    assert!(store.due(1).await?.is_empty());
+    let ids: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT occurrence_id FROM aequora_runtime_schedule_occurrences
+         WHERE schedule_id=$1 ORDER BY scheduled_ms",
+    )
+    .bind(schedule.schedule_id.as_uuid())
+    .fetch_all(backend.pool())
+    .await?;
+    assert_eq!(
+        ids,
+        due.scheduled_instants()
+            .iter()
+            .map(|&instant| {
+                aequora_authority::jobs::OccurrenceId::derive(schedule.schedule_id, instant)
+                    .as_bytes()
+                    .to_vec()
+            })
+            .collect::<Vec<_>>()
+    );
+    jobs.request_cancel(a.job.job_id, tenant).await?;
+    jobs.request_cancel(b.job.job_id, tenant).await?;
     Ok(())
 }
 
@@ -480,6 +574,7 @@ async fn verify_side_effect_intent(
         store.load_intent(late_id, tenant).await,
         Err(SideEffectStoreError::NotFound)
     );
+    verify_typed_commit_hook(backend, &store, authority, &intent).await?;
 
     let mut job = new_job(tenant, authority.epoch)?;
     job.job.kind = JobKind::new(2)?;
@@ -490,6 +585,71 @@ async fn verify_side_effect_intent(
     assert!(store.materialize_job(id, tenant, job.clone()).await?);
     assert!(!store.materialize_job(id, tenant, job.clone()).await?);
     verify_side_effect_execution(backend, jobs, &intent, job).await
+}
+
+struct TypedIntentHook(Vec<SideEffectIntent>);
+
+#[async_trait::async_trait]
+impl PostgresCommitHook for TypedIntentHook {
+    async fn apply(
+        &self,
+        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        commit: &CommitOperation,
+    ) -> Result<PostgresCommitHookOutcome, PostgresCommitHookError> {
+        Ok(PostgresCommitHookOutcome::new(commit.payload.clone())
+            .with_typed_side_effect_intents(self.0.clone()))
+    }
+}
+
+async fn verify_typed_commit_hook(
+    backend: &SqlxPostgresBackend,
+    store: &PostgresSideEffectStore,
+    authority: AuthorityCommitContext,
+    template: &SideEffectIntent,
+) -> TestResult {
+    let operation_id = OperationId::new();
+    let intent_id = SideEffectIntentId::derive(operation_id, b"normal-commit");
+    let intent = SideEffectIntent {
+        intent_id,
+        operation_id,
+        idempotency_key: ExternalIdempotencyKey::from_intent(intent_id),
+        ..template.clone()
+    };
+    let commit = effect_commit(authority, &intent)?;
+    let wrong = SideEffectIntent {
+        correlation_id: CorrelationId::new(),
+        ..intent.clone()
+    };
+    let rejecting = backend
+        .clone()
+        .with_commit_hook(TypedIntentHook(vec![intent.clone(), wrong]));
+    assert!(rejecting.commit_operation(commit.clone()).await.is_err());
+    assert!(
+        backend
+            .read_entity(intent.tenant_id, commit.entity)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        store.load_intent(intent_id, intent.tenant_id).await,
+        Err(SideEffectStoreError::NotFound)
+    );
+    let accepting = backend
+        .clone()
+        .with_commit_hook(TypedIntentHook(vec![intent.clone()]));
+    assert!(matches!(
+        accepting.commit_operation(commit.clone()).await?,
+        CommitOutcome::Applied(_)
+    ));
+    assert!(matches!(
+        rejecting.commit_operation(commit).await?,
+        CommitOutcome::Duplicate(_)
+    ));
+    assert_eq!(
+        store.load_intent(intent_id, intent.tenant_id).await?,
+        intent
+    );
+    Ok(())
 }
 
 fn effect_commit(
