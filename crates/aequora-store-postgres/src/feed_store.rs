@@ -18,9 +18,10 @@ mod recovery;
 pub(crate) mod retention;
 pub use recovery::{
     FeedResetBounds, PostgresFeedReplayProjection, PostgresFeedSnapshotProjection,
-    replay_reset_target, skip_reset_target, snapshot_reset_target,
+    PostgresFeedStagedProjection, StagedRebuildPage, StagedRebuildProgress, replay_reset_target,
+    skip_reset_target, snapshot_reset_target,
 };
-pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012};
+pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012, MIGRATION_0014};
 
 pub(crate) const MIGRATION_0010: &str = r"
 CREATE TABLE aequora_feed_consumers (
@@ -178,6 +179,9 @@ impl PostgresFeedStore {
         let mut tx = self.transaction().await?;
         let mut current = lock_consumer(&mut tx, consumer).await?;
         self.verify_timeline(&current.cursor)?;
+        if current.registration.status == ConsumerStatus::Rebuilding {
+            return Err(FeedError::InvalidStatusTransition);
+        }
         if current.registration.status != expected {
             return Err(FeedError::CheckpointConflict);
         }

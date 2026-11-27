@@ -1,3 +1,6 @@
+#[path = "feed_staged_cases.rs"]
+mod staged_cases;
+
 use super::*;
 use aequora_authority::admin::{
     AdminAction, AdminCommand, AdminCommandExecutor, AdminError, AdminOperationId,
@@ -55,6 +58,14 @@ impl PostgresFeedSnapshotProjection for SnapshotProjection {
 }
 
 pub(super) async fn verify(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    verify_recovery(backend, authority).await?;
+    staged_cases::verify(backend, authority).await
+}
+
+async fn verify_recovery(
     backend: &SqlxPostgresBackend,
     authority: AuthorityCommitContext,
 ) -> TestResult {

@@ -39,9 +39,12 @@ ALTER TABLE aequora_feed_recovery_receipts
 ";
 
 mod cursor_reset;
+mod staged;
 pub use cursor_reset::{
     FeedResetBounds, PostgresFeedReplayProjection, replay_reset_target, skip_reset_target,
 };
+pub(crate) use staged::MIGRATION_0014;
+pub use staged::{PostgresFeedStagedProjection, StagedRebuildPage, StagedRebuildProgress};
 
 #[derive(Clone, Copy, Default)]
 struct RecoveryEvidence {
@@ -159,6 +162,7 @@ impl PostgresFeedStore {
             return Ok(cursor);
         }
         require_reset_ready(&current, plan)?;
+        staged::require_uncancelled(&mut tx, plan.plan_id).await?;
         if current.registration.rebuildability != Rebuildability::CanRebuild {
             return Err(FeedError::InvalidStatusTransition);
         }
@@ -226,7 +230,7 @@ impl PostgresFeedStore {
             .map_err(|error| super::store_error(&error))?;
         let sequence: i64 = sqlx::query_scalar(
             "SELECT cursor_sequence FROM aequora_snapshots WHERE tenant_id=$1 AND snapshot_id=$2
-             AND scope_id=$3 AND authority_id=$4 AND authority_epoch=$5",
+             AND scope_id=$3 AND authority_id=$4 AND authority_epoch=$5 AND publication_status='published'",
         )
         .bind(tenant.as_uuid())
         .bind(snapshot.as_uuid())
@@ -416,7 +420,8 @@ async fn verify_admin_review(
          approval.record AS approval
          FROM aequora_admin_operations AS operation
          JOIN aequora_admin_approvals AS approval ON approval.operation_id=operation.operation_id
-         WHERE operation.operation_id=$1",
+         WHERE operation.operation_id=$1
+         FOR SHARE OF operation,approval",
     ).bind(admin).fetch_optional(&mut **tx).await.map_err(db_error)?.ok_or(FeedError::ResetNotAuthorized)?;
     let action: AdminOperationRecord =
         postcard::from_bytes(row.try_get("record").map_err(db_error)?)
