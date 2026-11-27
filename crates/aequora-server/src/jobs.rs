@@ -3,13 +3,16 @@
 #![allow(clippy::missing_errors_doc)]
 
 use aequora_authority::jobs::{
-    AdminAction, ClaimRequest, ClaimedJob, ConcurrencyClass, JobError, JobExecutionRegionPolicy,
-    JobKind, JobRegistry, JobState, JobStatus, JobStore, JobStoreError, MAX_CLAIM_BATCH,
-    WorkerCapability, WorkerId,
+    AdminAction, ClaimRequest, ClaimedJob, ConcurrencyClass, ErrorClass, FencedUpdate, JobError,
+    JobExecutionRegionPolicy, JobHandler, JobHandlerContext, JobKind, JobRegistry, JobRunOutcome,
+    JobState, JobStatus, JobStore, JobStoreError, MAX_CLAIM_BATCH, WorkerCapability, WorkerId,
 };
 use aequora_types::{JobId, RegionId, TenantId};
 use async_trait::async_trait;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, poll_fn};
+use std::task::Poll;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 #[derive(Clone, Debug)]
@@ -128,6 +131,87 @@ impl<'a> JobWorkerPlanner<'a> {
         Ok(claims)
     }
 
+    /// Executes one attempt while the host holds a permit for its concurrency class.
+    /// The supplied timer must be a cancellation-safe, monotonic delay. The host owns
+    /// loop backoff and shutdown signals. Handlers with external delivery requirements
+    /// use their provider-specific execution path.
+    pub async fn run_one_local<F: Future<Output = ()>>(
+        &self,
+        store: &(impl JobStore + ?Sized),
+        handler: LocalJobHandler<'_>,
+        shutdown: WorkerShutdown,
+        now_unix_ms: u64,
+        class_permits: usize,
+        delay: impl FnOnce(Duration) -> F,
+    ) -> Result<Option<JobId>, JobServerError> {
+        if shutdown != WorkerShutdown::Running || class_permits == 0 {
+            return Ok(None);
+        }
+        let descriptor = self
+            .registry
+            .descriptor(handler.kind)
+            .ok_or(JobServerError::UnknownClaimedKind(handler.kind))?;
+        if descriptor.requires_external_idempotency {
+            return Err(JobServerError::ExternalHandlerRequired);
+        }
+        if !self
+            .config
+            .class_concurrency
+            .contains_key(&descriptor.concurrency_class)
+        {
+            return Ok(None);
+        }
+        if !descriptor
+            .required_capabilities
+            .is_subset(&self.config.capabilities)
+        {
+            return Err(JobServerError::MissingCapability);
+        }
+        let started = Instant::now();
+        let mut request = self
+            .claim_request(now_unix_ms, 1)
+            .ok_or(JobServerError::InvalidWorkerConfig)?;
+        request.supported_kinds = [handler.kind].into();
+        let mut claims = store.claim_ready(request).await?;
+        self.verify_polled_claims(&claims, 1, elapsed_wall_ms(now_unix_ms, started))?;
+        let Some(claim) = claims.pop() else {
+            return Ok(None);
+        };
+        if claim.job.kind != handler.kind {
+            return Err(JobServerError::InvalidClaimedJob);
+        }
+        let wall_now = elapsed_wall_ms(now_unix_ms, started);
+        let budget = Duration::from_millis(
+            claim
+                .job
+                .deadline_unix_ms
+                .unwrap_or(u64::MAX)
+                .min(claim.lease.expires_at_unix_ms)
+                .saturating_sub(wall_now)
+                .min(descriptor.attempt_timeout_ms),
+        )
+        .min(
+            Duration::from_millis(self.config.lease_duration_ms).saturating_sub(started.elapsed()),
+        );
+        if budget.is_zero() {
+            return Err(JobServerError::InvalidClaimedJob);
+        }
+        let outcome = run_local_attempt(handler.handler, &claim, budget, delay).await?;
+        store
+            .finish(
+                FencedUpdate {
+                    job_id: claim.job.job_id,
+                    worker_id: claim.lease.worker_id,
+                    fencing_token: claim.lease.fencing_token,
+                    expected_state: JobState::Running,
+                    now_unix_ms: elapsed_wall_ms(now_unix_ms, started),
+                },
+                outcome,
+            )
+            .await?;
+        Ok(Some(claim.job.job_id))
+    }
+
     fn verify_polled_claims(
         &self,
         claims: &[ClaimedJob],
@@ -155,6 +239,47 @@ impl<'a> JobWorkerPlanner<'a> {
         }
         Ok(())
     }
+}
+
+/// A host-supplied local handler bound to one registered kind.
+#[derive(Clone, Copy)]
+pub struct LocalJobHandler<'a> {
+    pub kind: JobKind,
+    pub handler: &'a dyn JobHandler,
+}
+
+fn elapsed_wall_ms(initial: u64, started: Instant) -> u64 {
+    initial.saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
+}
+
+async fn run_local_attempt<F: Future<Output = ()>>(
+    handler: &dyn JobHandler,
+    claim: &ClaimedJob,
+    budget: Duration,
+    delay: impl FnOnce(Duration) -> F,
+) -> Result<JobRunOutcome, JobError> {
+    let context = JobHandlerContext {
+        job_id: claim.job.job_id,
+        tenant_id: claim.job.tenant_id,
+        attempt: claim.job.attempt_count,
+        fence: claim.lease.fencing_token,
+        correlation_id: claim.job.lineage.correlation_id,
+        caused_by: claim.job.lineage.caused_by,
+        cancellation_requested: false,
+    };
+    let mut attempt =
+        std::pin::pin!(handler.run(&context, &claim.job.payload, claim.job.checkpoint.as_ref(),));
+    let mut timeout = std::pin::pin!(delay(budget));
+    poll_fn(|cx| {
+        if timeout.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Ok(JobRunOutcome::Retryable {
+                error: ErrorClass::InfrastructureTransient,
+                retry_after_ms: None,
+            }));
+        }
+        attempt.as_mut().poll(cx)
+    })
+    .await
 }
 
 #[async_trait]
@@ -220,6 +345,8 @@ pub enum JobServerError {
     ForeignLease,
     #[error("job store returned an invalid running job or lease")]
     InvalidClaimedJob,
+    #[error("job requires a provider-specific handler and reconciliation policy")]
+    ExternalHandlerRequired,
     #[error("job action is not authorized")]
     Forbidden,
     #[error("job store failed: {0}")]
