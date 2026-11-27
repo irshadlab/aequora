@@ -83,12 +83,12 @@ impl OperationExecutor for StudentRecordExecutor {
         }
 
         // If current is a tombstone, reject write
-        if let Some(curr) = current {
-            if curr.tombstone {
-                return Err(ExecutionError::business_rule(
-                    "cannot mutate tombstoned entity",
-                ));
-            }
+        if let Some(curr) = current
+            && curr.tombstone
+        {
+            return Err(ExecutionError::business_rule(
+                "cannot mutate tombstoned entity",
+            ));
         }
 
         Ok(AuthoritativeMutation {

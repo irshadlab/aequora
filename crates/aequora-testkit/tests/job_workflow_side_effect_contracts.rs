@@ -23,7 +23,10 @@ use aequora_types::scheduler::WorkClass;
 use aequora_types::{AuthorityEpoch, CorrelationId, JobId, OperationId, TenantId};
 use async_trait::async_trait;
 use proptest::prelude::*;
-use std::{collections::BTreeSet, sync::Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Mutex,
+};
 
 fn kind(value: u32) -> JobKind {
     JobKind::new(value).unwrap_or_else(|error| panic!("invalid test kind: {error}"))
@@ -171,21 +174,28 @@ impl JobStore for ClaimStore {
     }
 }
 
+fn worker_config(
+    lease_duration_ms: u64,
+    class_concurrency: BTreeMap<ConcurrencyClass, usize>,
+) -> JobWorkerConfig {
+    JobWorkerConfig {
+        worker_id: WorkerId::new(),
+        capabilities: BTreeSet::new(),
+        allowed_regions: BTreeSet::new(),
+        lease_duration_ms,
+        maximum_claim_batch: 4,
+        class_concurrency,
+        idle_backoff_ms: 10,
+        failure_backoff_ms: 20,
+    }
+}
+
 #[tokio::test]
 async fn worker_poll_stops_claiming_and_rejects_overclaim_or_invalid_leases()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = JobRegistry::new();
     registry.register(descriptor())?;
-    let config = JobWorkerConfig {
-        worker_id: WorkerId::new(),
-        capabilities: BTreeSet::new(),
-        allowed_regions: BTreeSet::new(),
-        lease_duration_ms: 90,
-        maximum_claim_batch: 4,
-        class_concurrency: std::collections::BTreeMap::new(),
-        idle_backoff_ms: 10,
-        failure_backoff_ms: 20,
-    };
+    let config = worker_config(90, BTreeMap::new());
     let planner = JobWorkerPlanner::new(&registry, &config)?;
     let job = job(JobId::new());
     let claim = ClaimedJob {
@@ -275,16 +285,7 @@ async fn worker_executes_local_attempts_with_permits_timeout_and_fence()
         requires_external_idempotency: true,
         ..descriptor()
     })?;
-    let config = JobWorkerConfig {
-        worker_id: WorkerId::new(),
-        capabilities: BTreeSet::new(),
-        allowed_regions: BTreeSet::new(),
-        lease_duration_ms: 30_000,
-        maximum_claim_batch: 4,
-        class_concurrency: [(ConcurrencyClass::DatabaseLight, 1)].into(),
-        idle_backoff_ms: 10,
-        failure_backoff_ms: 20,
-    };
+    let config = worker_config(30_000, [(ConcurrencyClass::DatabaseLight, 1)].into());
     let planner = JobWorkerPlanner::new(&registry, &config)?;
     let mut job = job(JobId::new());
     job.checkpoint = Some(JobCheckpoint {

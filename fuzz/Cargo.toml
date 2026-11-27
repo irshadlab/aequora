@@ -15,7 +15,7 @@ aequora-authority = { path = "../crates/aequora-authority" }
 aequora-types = { path = "../crates/aequora-types" }
 async-trait = "0.1.92"
 libfuzzer-sys = "0.4.10"
-postcard = { version = "1.1.3", features = ["use-std"] }
+postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.53.1", features = ["rt"] }
 
