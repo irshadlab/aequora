@@ -31,6 +31,7 @@
     Match(pattern: "ConsumerPartitionCursor", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
     Match(pattern: "impl ConsumerStore for PostgresFeedStore", paths: ["crates/aequora-store-postgres/src/feed_store.rs"]),
     Match(pattern: "pub async fn reset_with_snapshot", paths: ["crates/aequora-store-postgres/src/feed_store/recovery.rs"]),
+    Match(pattern: "pub async fn finish_staged_rebuild", paths: ["crates/aequora-store-postgres/src/feed_store/recovery/staged.rs"]),
     Match(pattern: "pub async fn reset_for_replay", paths: ["crates/aequora-store-postgres/src/feed_store/recovery/cursor_reset.rs"]),
     Match(pattern: "pub async fn reset_skip_to_current", paths: ["crates/aequora-store-postgres/src/feed_store/recovery/cursor_reset.rs"]),
     Match(pattern: "minimum_pinning_cursor", paths: ["crates/aequora-store-postgres/src/lib.rs"]),
