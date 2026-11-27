@@ -29,6 +29,8 @@
     Match(pattern: "ConsumerGroupId", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
     Match(pattern: "ConsumerCursor", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
     Match(pattern: "ConsumerPartitionCursor", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
+    Match(pattern: "impl ConsumerStore for PostgresFeedStore", paths: ["crates/aequora-store-postgres/src/feed_store.rs"]),
+    Match(pattern: "postgres_feed_commits_canonical_effect_and_offset_together", paths: ["crates/aequora-store-postgres/tests/postgres_feed.rs"]),
     Match(pattern: "ChangeFeedEvent", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
     Match(pattern: "ConsumerProjector", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
     Match(pattern: "ConsumerFilter", paths: ["crates/aequora-protocol/src/feed/mod.rs"]),
@@ -58,7 +60,7 @@
     Match(pattern: "ResetConsumer", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "ConsumersReset", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "pub use aequora_protocol::feed", paths: ["crates/aequora/src/lib.rs"]),
-    Match(pattern: "Some\\(\"feed\"\\)", paths: ["crates/aequora-cli/src/lib.rs"]),
+    Match(pattern: "CommandName::Feed => feed_command", paths: ["crates/aequora-cli/src/lib.rs"]),
     Match(pattern: "\"aequora-protocol\"", paths: ["crates/aequora-dev/src/main.rs"]),
     Cargo(args: ["run", "-q", "-p", "aequora-cli", "--locked", "--", "feed", "validate", "config/change-feed.ron"], quiet: true),
 ]
