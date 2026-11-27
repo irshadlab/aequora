@@ -1,0 +1,691 @@
+//! Authority-fenced PostgreSQL persistence for the synchronous admin service.
+
+use aequora_authority::{
+    AuthorityCommitContext,
+    admin::{
+        AdminApproval, AdminAuditEvent, AdminAuditEventKind, AdminAuditSink, AdminError,
+        AdminOperationId, AdminOperationRecord, AdminOperationStatus, AdminPlan, AdminStore,
+        ApprovalId, ApprovalStatus, BeginOperation, ConfigGeneration, MaintenanceState,
+        MaintenanceStateStore, PlanId, requires_approval, requires_plan,
+    },
+};
+use aequora_store::{StoreError, StoreErrorReason};
+use sqlx::{PgPool, Postgres, Transaction};
+use std::future::Future;
+
+mod policy;
+pub(crate) use policy::MIGRATION_0009;
+
+pub(crate) const MIGRATION_0008: &str = r"
+CREATE TABLE aequora_admin_operations (
+    operation_id uuid PRIMARY KEY,
+    record bytea NOT NULL CHECK (octet_length(record) <= 65536)
+);
+CREATE TABLE aequora_admin_plans (
+    plan_id uuid PRIMARY KEY,
+    record bytea NOT NULL CHECK (octet_length(record) <= 65536)
+);
+CREATE TABLE aequora_admin_approvals (
+    approval_id uuid PRIMARY KEY,
+    operation_id uuid NOT NULL UNIQUE REFERENCES aequora_admin_operations(operation_id),
+    record bytea NOT NULL CHECK (octet_length(record) <= 65536)
+);
+CREATE TABLE aequora_admin_audit_events (
+    sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    operation_id uuid NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('requested','denied','approval_requested','approved',
+        'executing','completed','failed','break_glass_used')),
+    record bytea NOT NULL CHECK (octet_length(record) <= 65536)
+);
+CREATE INDEX aequora_admin_audit_operation_idx ON aequora_admin_audit_events (operation_id,sequence);
+CREATE INDEX aequora_admin_audit_kind_idx ON aequora_admin_audit_events (operation_id,kind);
+CREATE TABLE aequora_admin_maintenance (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    generation bigint NOT NULL CHECK (generation > 0),
+    record bytea NOT NULL CHECK (octet_length(record) <= 65536)
+);
+";
+
+const MAX_RECORD_BYTES: usize = 65_536;
+
+/// Bridges the existing synchronous admin service onto the host's `SQLx` runtime.
+/// Invoke the admin service on the host's blocking executor.
+pub trait AdminBlockingRuntime: Send + Sync {
+    /// Waits for an `SQLx` operation from a thread that may block.
+    ///
+    /// # Errors
+    /// Returns the operation error or `StoreUnavailable` when the host cannot drive it.
+    fn wait<T>(
+        &self,
+        work: impl Future<Output = Result<T, AdminError>> + Send,
+    ) -> Result<T, AdminError>;
+}
+
+/// Implements both the admin store and its durable audit sink. Use the same instance
+/// for both parts of the service so execution is gated on its own audit evidence.
+pub struct PostgresAdminStore<R> {
+    pool: PgPool,
+    authority: AuthorityCommitContext,
+    runtime: R,
+}
+
+impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
+    #[must_use]
+    pub const fn new(pool: PgPool, authority: AuthorityCommitContext, runtime: R) -> Self {
+        Self {
+            pool,
+            authority,
+            runtime,
+        }
+    }
+
+    async fn transaction(&self) -> Result<Transaction<'_, Postgres>, AdminError> {
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        crate::lock_authority_for_write(&mut tx, self.authority)
+            .await
+            .map_err(|error| store_error(&error))?;
+        Ok(tx)
+    }
+
+    /// Creates initial maintenance state or returns the existing durable state.
+    ///
+    /// # Errors
+    /// Rejects an invalid initialization generation, stale authority, or storage failure.
+    pub fn initialize_maintenance(
+        &self,
+        initial: MaintenanceState,
+    ) -> Result<MaintenanceState, AdminError> {
+        if initial.generation != ConfigGeneration::INITIAL {
+            return Err(AdminError::InvalidGeneration);
+        }
+        self.runtime.wait(async {
+            let mut tx = self.transaction().await?;
+            sqlx::query(
+                "INSERT INTO aequora_admin_maintenance (singleton,generation,record)
+                 VALUES (TRUE,1,$1) ON CONFLICT DO NOTHING",
+            )
+            .bind(encode(&initial)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            let row = sqlx::query_as(
+                "SELECT generation,record FROM aequora_admin_maintenance WHERE singleton=TRUE",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            let state = decode_maintenance(row)?;
+            tx.commit().await.map_err(db_error)?;
+            Ok(state)
+        })
+    }
+
+    /// Loads a bounded page of audit evidence for one admin operation.
+    ///
+    /// # Errors
+    /// Rejects invalid bounds, inconsistent records, and storage failures.
+    pub fn audit_events(
+        &self,
+        operation: AdminOperationId,
+        after: i64,
+        limit: u16,
+    ) -> Result<Vec<(i64, AdminAuditEvent)>, AdminError> {
+        if after < 0 || !(1..=128).contains(&limit) {
+            return Err(AdminError::StoreContract);
+        }
+        self.runtime.wait(async {
+            let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+                "SELECT sequence,record FROM aequora_admin_audit_events
+                 WHERE operation_id=$1 AND sequence>$2 ORDER BY sequence LIMIT $3",
+            )
+            .bind(operation.as_uuid())
+            .bind(after)
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_error)?;
+            rows.into_iter()
+                .map(|(sequence, bytes)| {
+                    let event: AdminAuditEvent = decode(&bytes)?;
+                    if event.admin_operation_id != operation {
+                        return Err(AdminError::StoreContract);
+                    }
+                    Ok((sequence, event))
+                })
+                .collect()
+        })
+    }
+}
+
+impl<R: AdminBlockingRuntime> AdminStore for PostgresAdminStore<R> {
+    fn begin_operation(&self, record: AdminOperationRecord) -> Result<BeginOperation, AdminError> {
+        use AdminOperationStatus::{AwaitingApproval, Pending};
+        if record.payload_digest != record.action.digest()?
+            || requires_approval(&record.action.command) != (record.status == AwaitingApproval)
+            || !matches!(
+                (record.status, record.approval_id),
+                (Pending, None) | (AwaitingApproval, Some(_))
+            )
+            || record.result_code.is_some()
+            || record.job_id.is_some()
+            || record.completed_at_unix_ms.is_some()
+        {
+            return Err(AdminError::StoreContract);
+        }
+        let id = record.action.admin_operation_id.as_uuid();
+        let bytes = encode(&record)?;
+        self.runtime.wait(async {
+            let mut tx = self.transaction().await?;
+            let count = sqlx::query(
+                "INSERT INTO aequora_admin_operations (operation_id,record)
+                 VALUES ($1,$2) ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(bytes)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?
+            .rows_affected();
+            tx.commit().await.map_err(db_error)?;
+            Ok(if count == 1 {
+                BeginOperation::Inserted
+            } else {
+                BeginOperation::Existing
+            })
+        })
+    }
+
+    fn operation(&self, id: AdminOperationId) -> Result<Option<AdminOperationRecord>, AdminError> {
+        self.runtime.wait(async {
+            let bytes: Option<Vec<u8>> = sqlx::query_scalar(
+                "SELECT record FROM aequora_admin_operations WHERE operation_id=$1",
+            )
+            .bind(id.as_uuid())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)?;
+            bytes
+                .as_deref()
+                .map(|value| decode_operation(id, value))
+                .transpose()
+        })
+    }
+
+    fn update_operation(&self, record: AdminOperationRecord) -> Result<(), AdminError> {
+        self.runtime.wait(async {
+            let id = record.action.admin_operation_id;
+            let mut tx = self.transaction().await?;
+            let saved = lock_operation(&mut tx, id).await?;
+            verify_transition(&saved, &record)?;
+            if record.status == AdminOperationStatus::Executing && saved.status != record.status {
+                require_audit(&mut tx, id, AdminAuditEventKind::Requested).await?;
+                if record.action.actor.break_glass_session_id.is_some() {
+                    require_audit(&mut tx, id, AdminAuditEventKind::BreakGlassUsed).await?;
+                }
+                if saved.status == AdminOperationStatus::Approved {
+                    require_audit(&mut tx, id, AdminAuditEventKind::Approved).await?;
+                }
+                require_live_plan(&mut tx, &record).await?;
+            } else {
+                require_audit(&mut tx, id, AdminAuditEventKind::Executing).await?;
+            }
+            update_operation(&mut tx, id, &record).await?;
+            tx.commit().await.map_err(db_error)
+        })
+    }
+
+    fn put_plan(&self, plan: AdminPlan) -> Result<(), AdminError> {
+        let bytes = encode(&plan)?;
+        self.runtime.wait(async {
+            let mut tx = self.transaction().await?;
+            let changed = sqlx::query(
+                "INSERT INTO aequora_admin_plans (plan_id,record) VALUES ($1,$2)
+                 ON CONFLICT(plan_id) DO UPDATE SET record=EXCLUDED.record
+                 WHERE aequora_admin_plans.record=EXCLUDED.record",
+            )
+            .bind(plan.plan_id.as_uuid())
+            .bind(bytes)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            if changed.rows_affected() != 1 {
+                return Err(AdminError::PlanDigestMismatch);
+            }
+            tx.commit().await.map_err(db_error)
+        })
+    }
+
+    fn plan(&self, id: PlanId) -> Result<Option<AdminPlan>, AdminError> {
+        self.runtime.wait(async {
+            let bytes: Option<Vec<u8>> =
+                sqlx::query_scalar("SELECT record FROM aequora_admin_plans WHERE plan_id=$1")
+                    .bind(id.as_uuid())
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(db_error)?;
+            bytes
+                .as_deref()
+                .map(|value| {
+                    let plan: AdminPlan = decode(value)?;
+                    if plan.plan_id != id {
+                        return Err(AdminError::StoreContract);
+                    }
+                    Ok(plan)
+                })
+                .transpose()
+        })
+    }
+
+    fn put_approval(&self, approval: AdminApproval) -> Result<(), AdminError> {
+        if approval.status != ApprovalStatus::AwaitingApproval || approval.approver.is_some() {
+            return Err(AdminError::StoreContract);
+        }
+        self.runtime.wait(async {
+            let mut tx = self.transaction().await?;
+            let record = lock_operation(&mut tx, approval.admin_operation_id).await?;
+            verify_approval_binding(&record, &approval)?;
+            if record.status != AdminOperationStatus::AwaitingApproval {
+                return Err(AdminError::StoreContract);
+            }
+            require_audit(&mut tx, approval.admin_operation_id, AdminAuditEventKind::Requested).await?;
+            let changed = sqlx::query(
+                "INSERT INTO aequora_admin_approvals (approval_id,operation_id,record) VALUES ($1,$2,$3)
+                 ON CONFLICT(approval_id) DO UPDATE SET record=EXCLUDED.record
+                 WHERE aequora_admin_approvals.record=EXCLUDED.record",
+            )
+            .bind(approval.approval_id.as_uuid()).bind(approval.admin_operation_id.as_uuid())
+            .bind(encode(&approval)?).execute(&mut *tx).await.map_err(db_error)?;
+            if changed.rows_affected() != 1 {
+                return Err(AdminError::StoreContract);
+            }
+            tx.commit().await.map_err(db_error)
+        })
+    }
+
+    fn approval(&self, id: ApprovalId) -> Result<Option<AdminApproval>, AdminError> {
+        self.runtime.wait(async {
+            let row: Option<(uuid::Uuid, Vec<u8>)> = sqlx::query_as(
+                "SELECT operation_id,record FROM aequora_admin_approvals WHERE approval_id=$1",
+            )
+            .bind(id.as_uuid())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)?;
+            row.map(|(operation, value)| decode_approval(id, operation, &value))
+                .transpose()
+        })
+    }
+
+    fn decide_approval(
+        &self,
+        record: AdminOperationRecord,
+        approval: AdminApproval,
+    ) -> Result<bool, AdminError> {
+        verify_approval_binding(&record, &approval)?;
+        self.runtime.wait(async {
+            let id = record.action.admin_operation_id;
+            let mut tx = self.transaction().await?;
+            let saved = lock_operation(&mut tx, id).await?;
+            let row: (uuid::Uuid, Vec<u8>) = sqlx::query_as(
+                "SELECT operation_id,record FROM aequora_admin_approvals
+                 WHERE approval_id=$1 FOR UPDATE",
+            )
+            .bind(approval.approval_id.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?
+            .ok_or(AdminError::ApprovalNotFound)?;
+            let prior = decode_approval(approval.approval_id, row.0, &row.1)?;
+            if saved.status != AdminOperationStatus::AwaitingApproval
+                || prior.status != ApprovalStatus::AwaitingApproval
+            {
+                return Ok(false);
+            }
+            verify_decision(&saved, &prior, &record, &approval)?;
+            require_audit(&mut tx, id, AdminAuditEventKind::ApprovalRequested).await?;
+            let now = crate::job_store::database_now(&mut tx)
+                .await
+                .map_err(|_| AdminError::StoreUnavailable)?;
+            match approval.status {
+                ApprovalStatus::Approved if now >= prior.expires_at_unix_ms => {
+                    return Err(AdminError::ApprovalExpired);
+                }
+                ApprovalStatus::Expired if now < prior.expires_at_unix_ms => {
+                    return Err(AdminError::StoreContract);
+                }
+                _ => {}
+            }
+            if record.status == AdminOperationStatus::Approved {
+                require_live_plan(&mut tx, &record).await?;
+                update_operation(&mut tx, id, &record).await?;
+            }
+            sqlx::query("UPDATE aequora_admin_approvals SET record=$2 WHERE approval_id=$1")
+                .bind(approval.approval_id.as_uuid())
+                .bind(encode(&approval)?)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            tx.commit().await.map_err(db_error)?;
+            Ok(true)
+        })
+    }
+}
+
+impl<R: AdminBlockingRuntime> AdminAuditSink for PostgresAdminStore<R> {
+    fn record(&self, event: AdminAuditEvent) -> Result<(), AdminError> {
+        let content = encode(&event)?;
+        self.runtime.wait(async {
+            let mut tx = self.transaction().await?;
+            // A per-operation lock keeps page sequence order consistent with commit order,
+            // including denied requests for which there is no operation record to lock.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 824291))")
+                .bind(event.admin_operation_id.as_uuid())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            if event.event_kind != AdminAuditEventKind::Denied {
+                verify_audit_actor(&mut tx, &event).await?;
+            }
+            sqlx::query(
+                "INSERT INTO aequora_admin_audit_events (operation_id,kind,record) VALUES ($1,$2,$3)",
+            )
+            .bind(event.admin_operation_id.as_uuid()).bind(event_kind(event.event_kind)).bind(content)
+            .execute(&mut *tx).await.map_err(db_error)?;
+            tx.commit().await.map_err(db_error)
+        })
+    }
+}
+
+impl<R: AdminBlockingRuntime> MaintenanceStateStore for PostgresAdminStore<R> {
+    fn current(&self) -> Result<MaintenanceState, AdminError> {
+        self.runtime.wait(async {
+            let row = sqlx::query_as(
+                "SELECT generation,record FROM aequora_admin_maintenance WHERE singleton=TRUE",
+            )
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)?
+            .ok_or(AdminError::StoreContract)?;
+            decode_maintenance(row)
+        })
+    }
+
+    fn compare_and_swap(
+        &self,
+        expected: ConfigGeneration,
+        mut next: MaintenanceState,
+    ) -> Result<MaintenanceState, AdminError> {
+        next.generation = expected.next().ok_or(AdminError::GenerationExhausted)?;
+        let current = i64::try_from(expected.get()).map_err(|_| AdminError::GenerationExhausted)?;
+        let new =
+            i64::try_from(next.generation.get()).map_err(|_| AdminError::GenerationExhausted)?;
+        self.runtime.wait(async {
+            let mut tx = self.transaction().await?;
+            let changed = sqlx::query(
+                "UPDATE aequora_admin_maintenance SET generation=$2,record=$3
+                 WHERE singleton=TRUE AND generation=$1",
+            )
+            .bind(current)
+            .bind(new)
+            .bind(encode(&next)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            if changed.rows_affected() != 1 {
+                return Err(AdminError::ConfigGenerationConflict);
+            }
+            tx.commit().await.map_err(db_error)?;
+            Ok(next)
+        })
+    }
+}
+
+fn decode_maintenance((generation, bytes): (i64, Vec<u8>)) -> Result<MaintenanceState, AdminError> {
+    let state: MaintenanceState = decode(&bytes)?;
+    if i64::try_from(state.generation.get()) != Ok(generation) {
+        return Err(AdminError::StoreContract);
+    }
+    Ok(state)
+}
+
+async fn verify_audit_actor(
+    tx: &mut Transaction<'_, Postgres>,
+    event: &AdminAuditEvent,
+) -> Result<(), AdminError> {
+    let record = lock_operation(tx, event.admin_operation_id).await?;
+    if event.action_kind != record.action.command.kind() {
+        return Err(AdminError::StoreContract);
+    }
+    if event.event_kind == AdminAuditEventKind::Approved {
+        let id = record.approval_id.ok_or(AdminError::ApprovalNotRequired)?;
+        let bytes: Vec<u8> = sqlx::query_scalar(
+            "SELECT record FROM aequora_admin_approvals WHERE approval_id=$1 AND operation_id=$2",
+        )
+        .bind(id.as_uuid())
+        .bind(event.admin_operation_id.as_uuid())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db_error)?
+        .ok_or(AdminError::ApprovalNotFound)?;
+        let approval = decode_approval(id, event.admin_operation_id.as_uuid(), &bytes)?;
+        if approval.status != ApprovalStatus::Approved
+            || approval.approver.as_deref() != Some(event.actor_id.as_str())
+        {
+            return Err(AdminError::StoreContract);
+        }
+    } else if event.actor_id != record.action.actor.principal_id {
+        return Err(AdminError::StoreContract);
+    }
+    Ok(())
+}
+
+async fn require_live_plan(
+    tx: &mut Transaction<'_, Postgres>,
+    record: &AdminOperationRecord,
+) -> Result<(), AdminError> {
+    if !requires_plan(&record.action.command) {
+        return Ok(());
+    }
+    let reference = record.action.plan.ok_or(AdminError::PlanRequired)?;
+    let bytes: Vec<u8> =
+        sqlx::query_scalar("SELECT record FROM aequora_admin_plans WHERE plan_id=$1")
+            .bind(reference.plan_id.as_uuid())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_error)?
+            .ok_or(AdminError::PlanNotFound)?;
+    let plan: AdminPlan = decode(&bytes)?;
+    if plan.plan_id != reference.plan_id || plan.action_digest != reference.action_digest {
+        return Err(AdminError::PlanDigestMismatch);
+    }
+    let now = crate::job_store::database_now(tx)
+        .await
+        .map_err(|_| AdminError::StoreUnavailable)?;
+    if now >= plan.expires_at_unix_ms {
+        return Err(AdminError::PlanExpired);
+    }
+    Ok(())
+}
+
+async fn lock_operation(
+    tx: &mut Transaction<'_, Postgres>,
+    id: AdminOperationId,
+) -> Result<AdminOperationRecord, AdminError> {
+    let value: Vec<u8> = sqlx::query_scalar(
+        "SELECT record FROM aequora_admin_operations WHERE operation_id=$1 FOR UPDATE",
+    )
+    .bind(id.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_error)?
+    .ok_or(AdminError::OperationNotFound)?;
+    decode_operation(id, &value)
+}
+
+async fn update_operation(
+    tx: &mut Transaction<'_, Postgres>,
+    id: AdminOperationId,
+    record: &AdminOperationRecord,
+) -> Result<(), AdminError> {
+    sqlx::query("UPDATE aequora_admin_operations SET record=$2 WHERE operation_id=$1")
+        .bind(id.as_uuid())
+        .bind(encode(record)?)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(())
+}
+
+async fn require_audit(
+    tx: &mut Transaction<'_, Postgres>,
+    id: AdminOperationId,
+    kind: AdminAuditEventKind,
+) -> Result<(), AdminError> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM aequora_admin_audit_events WHERE operation_id=$1 AND kind=$2)",
+    )
+    .bind(id.as_uuid())
+    .bind(event_kind(kind))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    if !exists {
+        return Err(AdminError::StoreContract);
+    }
+    Ok(())
+}
+
+fn verify_transition(
+    prior: &AdminOperationRecord,
+    next: &AdminOperationRecord,
+) -> Result<(), AdminError> {
+    use AdminOperationStatus::{Approved, Completed, Executing, Failed, Pending};
+    if prior.action != next.action
+        || prior.payload_digest != next.payload_digest
+        || prior.created_at_unix_ms != next.created_at_unix_ms
+        || prior.approval_id != next.approval_id
+    {
+        return Err(AdminError::IdempotencyPayloadMismatch);
+    }
+    let valid = match (prior.status, next.status) {
+        (Pending | Approved, Executing) => {
+            next.job_id.is_none()
+                && next.result_code.is_none()
+                && next.completed_at_unix_ms.is_none()
+        }
+        (Executing, Executing) => {
+            prior.job_id.is_none()
+                && next.job_id.is_some()
+                && next.result_code.is_some()
+                && next.completed_at_unix_ms.is_none()
+        }
+        (Executing, Completed) => {
+            next.job_id == prior.job_id
+                && next.result_code.is_some()
+                && next.completed_at_unix_ms.is_some()
+        }
+        (Executing, Failed) => next.job_id == prior.job_id && next.completed_at_unix_ms.is_none(),
+        _ => false,
+    };
+    if !valid {
+        return Err(AdminError::StoreContract);
+    }
+    Ok(())
+}
+
+fn verify_approval_binding(
+    record: &AdminOperationRecord,
+    approval: &AdminApproval,
+) -> Result<(), AdminError> {
+    if record.action.admin_operation_id != approval.admin_operation_id
+        || record.approval_id != Some(approval.approval_id)
+        || record.payload_digest != approval.action_digest
+        || record.action.actor.principal_id != approval.requestor
+    {
+        return Err(AdminError::ApprovalDigestMismatch);
+    }
+    Ok(())
+}
+
+fn verify_decision(
+    saved: &AdminOperationRecord,
+    prior: &AdminApproval,
+    record: &AdminOperationRecord,
+    approval: &AdminApproval,
+) -> Result<(), AdminError> {
+    let mut expected_record = saved.clone();
+    let mut expected_approval = prior.clone();
+    expected_record.status = record.status;
+    expected_approval.status = approval.status;
+    expected_approval.approver.clone_from(&approval.approver);
+    let valid = match (record.status, approval.status, approval.approver.as_deref()) {
+        (AdminOperationStatus::Approved, ApprovalStatus::Approved, Some(actor)) => {
+            !actor.trim().is_empty() && actor != approval.requestor
+        }
+        (AdminOperationStatus::AwaitingApproval, ApprovalStatus::Expired, None) => true,
+        _ => false,
+    };
+    if !valid || expected_record != *record || expected_approval != *approval {
+        return Err(AdminError::StoreContract);
+    }
+    Ok(())
+}
+
+fn decode_operation(
+    id: AdminOperationId,
+    value: &[u8],
+) -> Result<AdminOperationRecord, AdminError> {
+    let record: AdminOperationRecord = decode(value)?;
+    if record.action.admin_operation_id != id || record.action.digest()? != record.payload_digest {
+        return Err(AdminError::StoreContract);
+    }
+    Ok(record)
+}
+
+fn decode_approval(
+    id: ApprovalId,
+    operation: uuid::Uuid,
+    value: &[u8],
+) -> Result<AdminApproval, AdminError> {
+    let approval: AdminApproval = decode(value)?;
+    if approval.approval_id != id || approval.admin_operation_id.as_uuid() != operation {
+        return Err(AdminError::StoreContract);
+    }
+    Ok(approval)
+}
+
+fn event_kind(kind: AdminAuditEventKind) -> &'static str {
+    match kind {
+        AdminAuditEventKind::Requested => "requested",
+        AdminAuditEventKind::Denied => "denied",
+        AdminAuditEventKind::ApprovalRequested => "approval_requested",
+        AdminAuditEventKind::Approved => "approved",
+        AdminAuditEventKind::Executing => "executing",
+        AdminAuditEventKind::Completed => "completed",
+        AdminAuditEventKind::Failed => "failed",
+        AdminAuditEventKind::BreakGlassUsed => "break_glass_used",
+    }
+}
+
+fn encode(record: &impl serde::Serialize) -> Result<Vec<u8>, AdminError> {
+    let bytes = postcard::to_allocvec(record).map_err(|_| AdminError::CanonicalEncoding)?;
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(AdminError::StoreContract);
+    }
+    Ok(bytes)
+}
+
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, AdminError> {
+    postcard::from_bytes(bytes).map_err(|_| AdminError::StoreContract)
+}
+
+fn db_error(error: sqlx::Error) -> AdminError {
+    store_error(&crate::postgres_error(error))
+}
+
+fn store_error(error: &StoreError) -> AdminError {
+    if error.reason == StoreErrorReason::LeadershipLost {
+        return AdminError::AuthorityNotPrimary;
+    }
+    AdminError::StoreUnavailable
+}

@@ -18,6 +18,7 @@ async-trait.workspace = true
 blake3.workspace = true
 hex.workspace = true
 postcard.workspace = true
+serde.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
 
