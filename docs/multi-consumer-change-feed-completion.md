@@ -31,16 +31,26 @@ This document records implementation locations and verification only.
   `PostgresFeedProjection::apply` receives the same SQL transaction that writes the offset.
   The lease is checked again against database time before commit. The neutral checkpoint
   method advances filtered-only prefixes. A matching event requires the transaction callback.
+- `bootstrap_snapshot` installs a rebuildable projection from a retained snapshot and
+  publishes its initial offset in the same SQL transaction. It checks tenant, scope, authority,
+  epoch, snapshot cursor, journal floor, and the first retained event in the tail. Snapshot
+  projection supports entity-type filters and rejects event-history filters.
+- `reset_with_snapshot` accepts a paused or failed consumer and requires an exact
+  `AdminCommand::ResetConsumer` target built by `snapshot_reset_target`. The target binds the
+  plan, previous cursor, snapshot and optional projection digest to the durable two-person
+  approval and execution audit. The SQL replacement, cursor, and migration 0011 recovery
+  receipt commit together. Replaying that receipt returns the recorded cursor without running
+  the replacement again. The consumer stays paused for explicit resume.
 
 ## Remaining / Left & Environment Gates
 
 **Repository and adapter integration.** Applications supply trusted authorization, scope bindings,
-and SQL projection hooks. The PostgreSQL slice supports same-scope internal delivery from a
-retained, epoch-bound start or an explicitly authorized current head. Snapshot bootstrap,
-durable reset and rebuild, cursor mapping across epochs, partitioned and cross-scope delivery,
-retention pins, broker receipt integration, and archive storage remain open. The adapter stops
-at a retention or epoch boundary and requires reviewed recovery. Archived and external event
-delivery still use the minimized integration-event contract.
+and SQL projection hooks. Atomic snapshot work is bounded to 2,048 entities and 16 MiB.
+Staged rebuilds for larger snapshots, replay and skip reset modes, automatic cursor mapping
+across epochs, partitioned and cross-scope delivery, retention pins, broker receipt integration,
+and archive storage remain open. Recovery can replace state from a verified snapshot in the
+current epoch of the same authority. Archived and external event delivery still use the minimized
+integration-event contract.
 
 **Environment.** Verify tenant residency, live partition/recovery, consumer SLOs, and the
 10–100-consumer load campaign against the deployed store, replicas, and any brokers.
@@ -52,6 +62,10 @@ The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_to
 isolation, filtered cursor advancement, SQL byte limits, forged batches, stale leases,
 effect/offset rollback, replay, reopen, pause/resume fencing, and retention-floor refusal. The neutral contracts
 remain checked against `AEQ-INV-FEED001` through `AEQ-INV-FEED009`.
+The same live suite runs snapshot-and-tail bootstrap, rejects a wrong-scope snapshot, and checks
+rollback of initial registration and projection writes. It exercises the real admin approval
+flow for a rebuild, rejects an altered reviewed plan, and checks projection rollback and
+idempotent recovery receipt replay.
 
 Verified on 2026-08-29 from the combined Part 27/28 working tree:
 
