@@ -106,7 +106,7 @@ difference between framework behavior and completed integrations.
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
-| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed` | Physical consumer offset/effect transactions, broker and archive adapters. Live consumer load evidence. |
+| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL internal scope feed, fenced leases and atomic projection checkpoints. Partitioned/global feeds, retention pins, recovery, brokers and archive adapters remain. |
 | 7 | 29 | [Part 29](docs/schema-operation-registry-developer-governance-completion.md) | `registry` | Signed registry packages, hosted namespace allocation, macros and schema UI are deferred. |
 | 7 | 30 | [Part 30](docs/certification-conformance-ecosystem-completion.md) | `certification` | Target-bound certificates, reviewer keys and publishing/revocation custody. |
 | 8 | 31 | [Part 31](docs/android-ios-mobile-runtime-platform-completion.md) | `mobile` | Application OS bindings and physical Android/iOS target campaigns. |
@@ -145,8 +145,10 @@ difference between framework behavior and completed integrations.
   PostgreSQL provides bounded projection reads, fenced dispatch and reconciliation, and stable
   result operation identities.
 - Part 24 still needs subsystem executors, recovery for interrupted admin actions, private
-  listener composition and real identity policy. Part 28 still needs transactional change-feed
-  adapters and their recovery tests.
+  listener composition and real identity policy.
+- Part 28 provides atomic PostgreSQL internal scope projections. Host projector integration,
+  partitioned and cross-scope feeds, durable reset/rebuild and retention pins, broker receipts,
+  and archive adapters remain.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
   remain deferred under the database interoperability spec. The per-part reports give the
   remaining host and optional feature boundaries.

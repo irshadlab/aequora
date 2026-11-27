@@ -54,8 +54,9 @@ and policy history and rollback. Hosts supply authentication/authorization, the 
 and subsystem executors.
 PostgreSQL provides durable job, workflow, recurring schedule, and typed side-effect stores.
 Local and provider workers can run bounded attempts, and provider recovery honors the recorded
-ambiguity policy. Host worker loops, concrete provider adapters and result commands, and
-transactional change-feed consumers still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
+ambiguity policy. PostgreSQL internal change-feed projections can commit their effects and
+offsets together. Host worker loops, concrete provider adapters, result commands, and
+application projectors still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
 [Part 24](operational-control-plane-admin-api-completion.md), and [Part 28](multi-consumer-change-feed-completion.md).
 
 ### Production evidence

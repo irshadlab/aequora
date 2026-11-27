@@ -60,6 +60,8 @@ PostgreSQL store and recurring schedule evidence, bounded local attempts, fenced
 dispatch and reconciliation, and the outstanding host integrations and provider qualification.
 [Part 24](operational-control-plane-admin-api-completion.md) records durable PostgreSQL admin
 storage and the remaining host and deployment acceptance.
+[Part 28](multi-consumer-change-feed-completion.md) records atomic local PostgreSQL feed
+checkpoints and the outstanding production feed and broker evidence.
 
 ## Verification contract
 
