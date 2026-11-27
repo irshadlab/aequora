@@ -90,7 +90,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 23: Background Jobs, Durable Workflows, and Side-Effect Engine Architecture](23-background-jobs-durable-workflows-side-effects.md)**  
   Transactional outbox patterns, idempotent task execution, recurring schedules, external webhook triggers, and durable saga workflows. [PostgreSQL and local worker verification](../docs/background-jobs-durable-workflows-side-effects-completion.md).
 - **[Part 24: Operational Control Plane and Admin API Architecture](24-operational-control-plane-admin-api.md)**  
-  Cluster topology management, client session inspection, live configuration toggles, and metrics endpoints.
+  Cluster topology management, client session inspection, live configuration toggles, and metrics endpoints. [Durable PostgreSQL admin evidence](../docs/operational-control-plane-admin-api-completion.md).
 
 ---
 

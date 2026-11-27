@@ -58,6 +58,8 @@ and [enterprise](enterprise-completion.md) record their respective target accept
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records local live
 PostgreSQL store and recurring schedule evidence, bounded local attempts, fenced provider
 dispatch and reconciliation, and the outstanding host integrations and provider qualification.
+[Part 24](operational-control-plane-admin-api-completion.md) records durable PostgreSQL admin
+storage and the remaining host and deployment acceptance.
 
 ## Verification contract
 

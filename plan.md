@@ -102,7 +102,7 @@ difference between framework behavior and completed integrations.
 | 6 | 21 | [Part 21](docs/protocol-negotiation-compatibility-governance-completion.md) | `compatibility` | Release-policy signing and mixed-version fleet rollout. |
 | 6 | 22 | [Part 22](docs/sync-metadata-schema-internal-persistence-completion.md) | `metadata` | Physical mappings and conformance for each declared adapter profile. |
 | 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Durable jobs, workflows, schedules and typed outbox, with bounded local and provider attempts, reconciliation and stable result IDs. Host loops, workflow triggers, concrete providers and command mappings remain. |
-| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin` | Approval and operation transition fenced by atomic compare-and-set. Durable admin store/executors, private listener and authorization integration remain. |
+| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin` | PostgreSQL persists plans, operations, atomic approvals, audit, maintenance CAS and versioned policy rollback under the authority fence. Host executors, recovery, private listener and authorization remain. |
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
@@ -144,8 +144,9 @@ difference between framework behavior and completed integrations.
   provider adapters and routing, and application command mappings for authoritative results.
   PostgreSQL provides bounded projection reads, fenced dispatch and reconciliation, and stable
   result operation identities.
-- Parts 24 and 28 still need durable admin and feed adapters with real-adapter transaction,
-  fencing, and recovery tests.
+- Part 24 still needs subsystem executors, recovery for interrupted admin actions, private
+  listener composition and real identity policy. Part 28 still needs transactional change-feed
+  adapters and their recovery tests.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
   remain deferred under the database interoperability spec. The per-part reports give the
   remaining host and optional feature boundaries.
