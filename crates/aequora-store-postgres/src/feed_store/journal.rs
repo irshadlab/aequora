@@ -36,7 +36,15 @@ pub(super) async fn read(
     limits.validate()?;
     let (floor, head) = bounds(tx, current.tenant, current.scope).await?;
     if current.cursor.sequence < floor {
-        return Err(FeedError::MissingRecoveryBoundary);
+        return Err(
+            if current.registration.retention
+                == aequora_protocol::feed::ConsumerRetentionPolicy::PinJournal
+            {
+                FeedError::PinnedHistoryLost
+            } else {
+                FeedError::MissingRecoveryBoundary
+            },
+        );
     }
     if current.cursor.sequence > head || through.is_some_and(|end| end > head) {
         return Err(FeedError::CursorAheadOfAuthority);

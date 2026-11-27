@@ -480,7 +480,7 @@ CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
 ";
 
 /// Latest `PostgreSQL` schema revision understood by this Aequora release.
-pub const POSTGRES_SCHEMA_VERSION: u32 = 11;
+pub const POSTGRES_SCHEMA_VERSION: u32 = 13;
 
 /// Versioned role and capability declaration for the built-in `PostgreSQL` authority adapter.
 pub const POSTGRES_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
@@ -616,6 +616,16 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         version: 11,
         name: "durable_feed_recovery",
         sql: feed_store::MIGRATION_0011,
+    },
+    PostgresMigration {
+        version: 12,
+        name: "durable_feed_reviewed_boundary",
+        sql: feed_store::MIGRATION_0012,
+    },
+    PostgresMigration {
+        version: 13,
+        name: "bounded_feed_retention_pins",
+        sql: feed_store::retention::MIGRATION_0013,
     },
 ];
 
@@ -2906,6 +2916,7 @@ impl PostgresBackend for SqlxPostgresBackend {
         through: Sequence,
     ) -> Result<u64, StoreError> {
         let mut transaction = self.pool.begin().await.map_err(postgres_error)?;
+        feed_store::retention::lock_scope_floor(&mut transaction, tenant, scope).await?;
         let requested = to_i64(through.0, "compaction cursor")?;
         let now_unix_ms: i64 =
             sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
@@ -2932,6 +2943,17 @@ impl PostgresBackend for SqlxPostgresBackend {
         .await
         .map_err(postgres_error)?;
         let mut safe_through = active_floor.map_or(requested, |floor| requested.min(floor));
+        if let Some(feed_floor) = feed_store::retention::minimum_pinning_cursor(
+            &mut transaction,
+            tenant,
+            scope,
+            now_unix_ms,
+        )
+        .await?
+        {
+            safe_through = safe_through.min(feed_floor);
+        }
+
         if let Some(policy) = policy {
             if policy
                 .try_get::<bool, _>("legal_hold")
