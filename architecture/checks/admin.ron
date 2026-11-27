@@ -23,6 +23,7 @@
     Match(pattern: "AdminPlan", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "PlanReference", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "AdminApproval", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
+    Match(pattern: "fn decide_approval", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "MaintenanceMode", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "MaintenanceStateStore", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "DynamicConfigRegistry", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
@@ -33,6 +34,6 @@
     Match(pattern: "AdminErrorCode", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "CryptoKeyView", paths: ["crates/aequora-authority/src/admin/mod.rs"]),
     Match(pattern: "pub mod admin", paths: ["crates/aequora-server/src/lib.rs"]),
-    Match(pattern: "Some\\(\"admin\"\\)", paths: ["crates/aequora-cli/src/lib.rs"]),
+    Match(pattern: "CommandName::Admin => admin_command", paths: ["crates/aequora-cli/src/lib.rs"]),
     Match(pattern: "SecretKey|SigningSecret|DataEncryptionKey", paths: ["crates/aequora-authority/src/admin/mod.rs"], forbidden: true),
 ]
