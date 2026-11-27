@@ -18,8 +18,9 @@ authority case. Deployment evidence remains tracked in the individual reports an
 [plan.md](../plan.md#open-environment-and-release-gates).
 
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
-PostgreSQL 18 verification for durable job, workflow, and typed side-effect stores. Host runtime
-and provider integrations remain tracked in [plan.md](../plan.md#open-repository-and-host-integration).
+PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed
+side effects in Tx B, plus the bounded local worker contract. Host runtime and provider
+integrations remain tracked in [plan.md](../plan.md#open-repository-and-host-integration).
 
 | Sections | Requirement area | Current evidence | Status / remaining proof |
 |---|---|---|---|

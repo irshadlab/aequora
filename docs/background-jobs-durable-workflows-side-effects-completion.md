@@ -23,7 +23,9 @@ The implementation is split into database-neutral `aequora_authority::jobs`, `ae
 | Correctness registry | `AEQ-INV-JOB001` through `AEQ-INV-JOB009` in the workspace invariant registry |
 | PostgreSQL job store | `aequora_store_postgres::job_store::PostgresJobStore` implements `JobStore`. Its transaction-scoped insert validates tenant, epoch, and dependency lineage. Claims use a bounded indexed poll with row locking, append attempt records, and fence updates with database time. Expired work with ambiguous external delivery is quarantined. |
 | PostgreSQL workflow store | `aequora_store_postgres::workflow_store::PostgresWorkflowStore::apply_with_jobs` commits the workflow version, event, checkpoint, and action record with all child jobs. Invalid child lineage or any failed child insert rolls the batch back. |
+| PostgreSQL recurring schedules | `aequora_store_postgres::schedule_store::PostgresScheduleStore` uses database time to plan fixed-interval occurrences. It commits the next-run cursor, deterministic `OccurrenceId` records, and child jobs together. A paused schedule invalidates outstanding observations. |
 | PostgreSQL typed side-effect store | `aequora_store_postgres::side_effect_store::PostgresSideEffectWriter` binds immutable intents to the operation ledger in Tx B. `PostgresSideEffectStore::materialize_job` records a single durable job projection. Provider execution records use a live job lease and expected-state compare-and-swap. |
+| Tx B hook and local worker | `PostgresCommitHookOutcome::with_typed_side_effect_intents` validates tenant, operation, and correlation lineage on the normal commit path. `JobWorkerPlanner::run_one_local` claims one job for a host-held class permit, enforces an attempt timeout within the claim window, and finishes through the durable lease fence. |
 
 `aequora_server::jobs::JobWorkerPlanner::poll` performs one bounded claim against a supplied
 `JobStore`. It skips polling during shutdown or when the caller has reserved zero permits.
@@ -31,11 +33,17 @@ Returned claims must match the actual batch limit and pass lease, payload versio
 worker, and region checks. Failed validation leaves recovery to the durable store's lease policy.
 `JobRegistry::register` preserves the existing descriptor on duplicate registration.
 
+For a fixed interval, `RunImmediately` materializes the oldest due instant and coalescing uses
+the latest due instant. `Skip` advances a backlog without materializing it. `RunAll` consumes
+the oldest due instants in bounded batches of at most 64, keeping the remainder durable.
+The host resolves the first UTC instant and supplies business-local calendar and daylight-saving
+policy when needed.
+
 ## Remaining / Left & Environment Gates
 
-**Repository and host integration.** The host still needs to drive worker execution, workflow
-timers and events, recurring occurrence persistence, typed outbox projection and reconciliation,
-provider dispatch, and authoritative result publication through the normal operation pipeline.
+**Repository and host integration.** The host still needs to drive worker and scheduler loops,
+workflow timers and events, typed outbox projection and reconciliation, provider dispatch, and
+authoritative result publication through the normal operation pipeline.
 The workflow store rejects transition actions that would emit an authoritative operation
 until that pipeline is wired into the transition. Existing hook-produced jobs continue to be
 recorded in `aequora_side_effect_jobs` inside Tx B.
@@ -63,9 +71,13 @@ The focused suite covers lease expiry/reclaim fencing (including generated stale
 dependencies, provider timeout ambiguity, stable-key idempotent retry, retry backoff, workflow
 compensation, duplicate recurring schedulers, authority-epoch recovery, and governance coverage.
 It also runs `worker_poll_stops_claiming_and_rejects_overclaim_or_invalid_leases` and
-`duplicate_job_registration_preserves_the_original_contract`.
+`duplicate_job_registration_preserves_the_original_contract` and
+`worker_executes_local_attempts_with_permits_timeout_and_fence`.
 
 The CI PostgreSQL 18 job runs `native_job_store_preserves_atomicity_dependencies_and_leases`
 against a dedicated database. It covers insertion rollback, dependency and tenant checks,
-concurrent claims, mixed payload versions, stale-worker rejection, workflow and child rollback, Tx B intent publication,
-single job projection, and provider outcome fencing. The same case passed locally on PostgreSQL 18.
+concurrent claims, mixed payload versions, stale-worker rejection, workflow and child rollback,
+schedule cursor rollback and duplicate scheduler contention, Tx B hook publication, duplicate
+operation handling, single job projection, and provider outcome fencing. The same case passed
+locally on PostgreSQL 18. The adapter unit test `recurring_backlog_respects_missed_policies`
+covers all four fixed-interval backlog policies and overflow rejection.
