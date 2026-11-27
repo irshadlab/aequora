@@ -2827,10 +2827,10 @@ pub fn evaluate_deployment(
     {
         reasons.push("feature or build configuration mismatch".to_owned());
     }
-    if let Some(required) = policy.required_database_engine.as_deref() {
-        if artifact.environment.database_engine.as_deref() != Some(required) {
-            reasons.push("database engine mismatch".to_owned());
-        }
+    if let Some(required) = policy.required_database_engine.as_deref()
+        && artifact.environment.database_engine.as_deref() != Some(required)
+    {
+        reasons.push("database engine mismatch".to_owned());
     }
     if reasons.is_empty() {
         Ok(DeploymentDecision::Ready)

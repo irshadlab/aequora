@@ -184,10 +184,10 @@ impl Observation {
     ) -> Result<AuthorityEpoch, StoreError> {
         self.observed_at = None;
         let epoch = result?;
-        if let Some(highest) = self.highest {
-            if epoch < highest {
-                return Err(rollback(epoch, highest));
-            }
+        if let Some(highest) = self.highest
+            && epoch < highest
+        {
+            return Err(rollback(epoch, highest));
         }
         self.highest = Some(epoch);
         if started.elapsed() >= maximum_age {
