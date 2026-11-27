@@ -78,7 +78,7 @@ Current repository manifests are:
 | Adapter | Roles | Engine baseline | Concurrency | Important limitation |
 |---|---|---|---|---|
 | `aequora-store-postgres` (`aequora-postgres` architecture role) | authority, journal, ledger, snapshot, integrity, audit, side-effect intents, device/retention metadata | PostgreSQL 18 | multi-writer | `PostgresAuthorityFull`; Neon adds separate operational certification |
-| `aequora-store-stoolap` (`aequora-stoolap` architecture role) | local, snapshot, integrity, repair, backup metadata, fencing | Stoolap 0.4.0 | single writer, multi-process | `StoolapLocalCore`; each `StoolapDesktopLocalFull`/`StoolapMobileLocalFull` target needs its own artifact |
+| `aequora-store-stoolap` (`aequora-stoolap` architecture role) | local, snapshot, integrity, repair, backup metadata, fencing | Stoolap 0.5.1 | single writer, multi-process | `StoolapLocalCore`; each `StoolapDesktopLocalFull`/`StoolapMobileLocalFull` target needs its own artifact |
 | `aequora-store-sqlite` (`aequora-sqlite` architecture role) | local, snapshot, WAL persistence, online backup, incremental blob metadata | SQLite 3.46 bundled | single writer, WAL readers | `SQLiteLocalCore`; each `SQLiteDesktopLocalFull`/`SQLiteMobileLocalFull` target needs its own artifact |
 
 Standalone object-storage adapters are not implemented by this repository today and must not be

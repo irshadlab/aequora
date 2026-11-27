@@ -5,7 +5,7 @@ Aequora. It covers the architecture, a complete domain-operation flow, client an
 Stoolap and PostgreSQL/Neon integration, HTTP/Axum transport, conflict handling, snapshots,
 observability, testing, custom adapters, and production operations.
 
-The examples target Aequora `0.1.0`, Rust `1.87` or newer, and Edition 2024. The repository's
+The examples target Aequora `0.1.0`, Rust `1.88` or newer, and Edition 2024. The repository's
 runnable examples and tests are the source of truth if the public API changes after this document
 is published.
 
@@ -149,8 +149,8 @@ For formal correctness proofs, the 138-invariant catalog, and causality DAG spec
 ### 3.1 Minimum toolchain
 
 ```bash
-rustup toolchain install 1.87.0 --profile minimal
-rustup override set 1.87.0
+rustup toolchain install 1.88.0 --profile minimal
+rustup override set 1.88.0
 ```
 
 For a released crate:

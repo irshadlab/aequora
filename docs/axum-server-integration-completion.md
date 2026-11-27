@@ -45,7 +45,7 @@ The focused gate is:
 cargo xtask check axum-server
 ```
 
-Repository completion also requires formatting, strict Clippy, Rust 1.87 all-target/all-feature
+Repository completion also requires formatting, strict Clippy, Rust 1.88 all-target/all-feature
 checking, warning-denied Rustdoc, locked/offline workspace tests, Guppy workspace architecture,
 database-neutrality, registry verification, and diff hygiene.
 

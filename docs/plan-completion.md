@@ -17,6 +17,12 @@ the archived Part 40 gate, the official adapter library suites, and the loopback
 authority case. Deployment evidence remains tracked in the individual reports and
 [plan.md](../plan.md#open-environment-and-release-gates).
 
+The November 28, 2026 update raised the workspace minimum to Rust 1.88 and verified the
+[Stoolap 0.5.1 adapter and on-disk upgrade](stoolap-local-persistence-completion.md).
+[Part 28](multi-consumer-change-feed-completion.md) added strict archive segment verification.
+[Part 49](supply-chain-governance-completion.md) refreshed both lockfiles against RustSec
+and records the open bundled SQLite advisory.
+
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
 PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed
 side effects in Tx B, plus bounded local and provider attempts, reconciliation, and result
@@ -92,7 +98,7 @@ cargo xtask check database-neutrality
 cargo xtask check performance
 cargo xtask check client-resource
 cargo xtask check compatibility
-cargo +1.87.0 check --workspace --all-targets --all-features --offline
+cargo +1.88.0 check --workspace --all-targets --all-features --offline
 cargo check --workspace --all-targets --all-features --offline
 cargo clippy --workspace --all-targets --all-features --offline -- -D warnings
 cargo test --workspace --all-features --offline
@@ -157,7 +163,7 @@ temporary data/socket directories were removed. Neon pooled/direct URLs were uns
 Neon-specific live branch remains an environment-conditional CI gate rather than being falsely
 reported as executed.
 
-The workspace MSRV is Rust 1.87. The lockfile intentionally holds transitive Stoolap, URL/ICU, and
+The workspace MSRV is Rust 1.88. The lockfile intentionally holds transitive Stoolap, URL/ICU, and
 SQLx dependencies to versions that compile at that baseline.
 
 `.github/workflows/ci.yml` reproduces these gates in independent stable, MSRV, live PostgreSQL, and

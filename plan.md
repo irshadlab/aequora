@@ -116,7 +116,7 @@ difference between framework behavior and completed integrations.
 | 8 | 35 | [Part 35](docs/public-rust-sdk-completion.md) | `public-sdk` | Released consumers and supported upgrade windows require artifact-specific evidence. |
 | 8 | 36 | [Part 36](docs/storage-adapter-sdk-completion.md) | `storage-adapter-sdk` | Independent object store and other adapter integrations. Certify the real engine and capability profile. |
 | 8 | 37 | [Part 37](docs/postgresql-neon-authority-completion.md) | `postgres-authority`, `postgres_live`, `postgres_epoch_witness` | Isolated PostgreSQL 18.7 including witnessed restore and concurrent fencing passed. Hosted Neon and production PITR remain. |
-| 8 | 38 | [Part 38](docs/stoolap-local-persistence-completion.md) | `stoolap-local-persistence` | Device/filesystem fault and production suitability evidence. v1 support is conditional. |
+| 8 | 38 | [Part 38](docs/stoolap-local-persistence-completion.md) | `stoolap-local-persistence` | Stoolap 0.5.1, Rust 1.88 minimum, and documented one-way engine upgrade. Device/filesystem fault and production suitability evidence remain. |
 | 8 | 39 | [Part 39](docs/axum-server-integration-completion.md) | `axum-server` | Host live routes, proxy/TLS and CORS/CSRF policy. Mixed-version and slow-client qualification. |
 | 9 | 41 | [Part 41](docs/cli-developer-toolchain-completion.md) | `cli-toolchain, aequora-cli lib` | Clap generates shell completions and the top-level manual page. Advanced tooling, package delivery, and credential integration remain. |
 | 9 | 42 | [Part 42](docs/sqlite-local-adapter-completion.md) | `sqlite-local-adapter, aequora-store-sqlite lib` | Windows, macOS, Android and iOS full-profile filesystem/device evidence. |
@@ -146,8 +146,8 @@ difference between framework behavior and completed integrations.
   result operation identities.
 - Part 24 still needs subsystem executors, recovery for interrupted admin actions, private
   listener composition and real identity policy.
-- Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, staged
-  rebuilds and time-bounded retention pins. Host shadow projector and job integration,
+- Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, staged rebuilds,
+  time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
   large initial bootstrap, automatic cross-epoch cursor mapping, partitioned and cross-scope
   feeds, retention-review renewal tooling, broker receipts and archive adapters remain.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
@@ -161,6 +161,17 @@ difference between framework behavior and completed integrations.
   capacity and soak on supported configurations.
 - Supply independently verifiable signing, promotion, pilot and supported-upgrade evidence for the
   specific candidate. The [GA report](docs/v1-productization-ga-completion.md) tracks eligibility.
+
+### November 28, 2026 reconciliation
+
+- Part 38 now embeds Stoolap 0.5.1. The Rust 1.88 workspace check passed across all targets and
+  features. The former 0.4.0 adapter's committed domain row and original pending operation both
+  survived two reopens of a test database under 0.5.1.
+- Part 28 now validates archive payload bytes, contiguous sequences, unique event IDs and the
+  manifest epoch before a segment can be used for replay.
+- Part 49 refreshes the workspace and fuzz lockfiles for the current RustSec findings. The
+  bundled SQLite advisory remains on hold. Stoolap and the SPDX tooling still bring in Chrono.
+  See the [supply-chain report](docs/supply-chain-governance-completion.md).
 
 ### November 27, 2026 reconciliation
 

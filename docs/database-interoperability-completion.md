@@ -27,7 +27,7 @@ mode from optional generic-record, legacy CDC, and database-migration tooling.
 
 | Adapter | Local | Authority | Tier | Tested database | Snapshot role | Manifest |
 |---|---:|---:|---|---|---|---|
-| Stoolap | Yes | No | Full production | 0.4.0 | Sink | `STOOLAP_ADAPTER_MANIFEST` |
+| Stoolap | Yes | No | Full production | 0.5.1 | Sink | `STOOLAP_ADAPTER_MANIFEST` |
 | SQLite | Yes | No | Full production capability declaration | Bundled SQLite 3.46 | Sink | `SQLITE_ADAPTER_MANIFEST` |
 | PostgreSQL | No | Yes | Full production | 18 | Source | `POSTGRES_ADAPTER_MANIFEST` |
 | TestKit in-memory | Reference only | Reference only | Not production | process memory | Both | Test-only semantics |
@@ -86,3 +86,8 @@ cargo xtask check database-neutrality
 
 Live PostgreSQL/Neon conformance still requires the configured environment URLs and is not claimed
 by an offline run.
+
+The November 28, 2026 verification passed
+`stoolap_client_to_postgres_authority_over_http_is_real` with Stoolap 0.5.1 and an isolated
+local PostgreSQL authority. Hosted Neon acceptance remains environment-bound.
+See the [Part 38 verification record](stoolap-local-persistence-completion.md#completed-verification).

@@ -22,13 +22,24 @@ This report records executable repository evidence and does not replace that des
 
 ## Verification contract
 
+The embedded adapter pins [Stoolap 0.5.1](https://github.com/stoolap/stoolap/releases/tag/v0.5.1)
+from crates.io and enables its parallel engine feature. This release makes Rust 1.88 the
+workspace minimum. Its stricter SQL and recovery rules are covered by the adapter's Tx A,
+Tx C, durable outbox replay, fencing, migration, and backup/restore checks.
+
+Engine files are upgraded in one direction. Keep a cold copy of the full database directory
+before opening existing files with 0.5.1. Preserve the upgraded directory during a rollback.
+It holds any local intents written after the backup. Drain those intents through normal sync
+from the upgraded store before resuming writes from the cold copy. The Aequora schema migration
+ledger remains at revision 7. [Upstream on-disk upgrade notes](https://github.com/stoolap/stoolap/releases/tag/v0.5.0).
+
 The focused architecture gate is:
 
 ```bash
 cargo xtask check stoolap-local-persistence
 ```
 
-Repository completion also requires formatting, strict Clippy, Rust 1.87 all-target/all-feature
+Repository completion also requires formatting, strict Clippy, Rust 1.88 all-target/all-feature
 checking, warning-denied Rustdoc, locked/offline workspace tests, Guppy workspace architecture,
 database-neutrality, registry verification, and diff hygiene.
 
@@ -41,6 +52,16 @@ claims remain separate environment-bound certification artifacts; this repositor
 not claim unexecuted target certification or platform secure-key integration.
 
 ## Completed verification
+
+Verified on 2026-11-28 for the Stoolap 0.5.1 upgrade:
+
+- `cargo test --locked -p aequora-store-stoolap` passed all 28 adapter tests.
+- `cargo +1.88.0 check --workspace --all-targets --all-features --locked` passed.
+- An isolated upgrade probe used the previous adapter and Stoolap 0.4.0 to commit a domain row
+  and pending outbox operation together. The current adapter reopened the same directory twice
+  with Stoolap 0.5.1 and recovered the exact row and original pending operation each time.
+- `aequora/tests/database_neutrality_live.rs::stoolap_client_to_postgres_authority_over_http_is_real`
+  passed with Stoolap 0.5.1 against a disposable PostgreSQL cluster.
 
 Verified on 2026-09-01 with `CARGO_BUILD_JOBS=1`:
 

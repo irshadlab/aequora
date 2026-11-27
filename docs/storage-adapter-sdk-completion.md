@@ -27,7 +27,7 @@ The focused Part 36 gate is:
 cargo xtask check storage-adapter-sdk
 ```
 
-Repository completion additionally requires formatting, strict Clippy, Rust 1.87 all-target/all-
+Repository completion additionally requires formatting, strict Clippy, Rust 1.88 all-target/all-
 feature checking, warning-denied Rustdoc, workspace tests, Guppy workspace architecture,
 database-neutrality, registry verification, and diff hygiene. Commands run with one Cargo build job
 on constrained systems.
