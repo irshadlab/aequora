@@ -14,6 +14,9 @@ use async_trait::async_trait;
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
 mod journal;
+mod recovery;
+pub(crate) use recovery::MIGRATION_0011;
+pub use recovery::{PostgresFeedSnapshotProjection, snapshot_reset_target};
 
 pub(crate) const MIGRATION_0010: &str = r"
 CREATE TABLE aequora_feed_consumers (
@@ -115,19 +118,7 @@ impl PostgresFeedStore {
             authority_epoch: self.authority.epoch,
             sequence,
         };
-        let bytes = encode(registration)?;
-        let changed = sqlx::query(
-            "INSERT INTO aequora_feed_consumers
-             (consumer_id,tenant_id,scope_id,authority_id,authority_epoch,offset_sequence,registration)
-             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
-        )
-        .bind(id.as_uuid()).bind(tenant.as_uuid()).bind(scope.as_uuid())
-        .bind(cursor.authority_id.as_uuid()).bind(number(cursor.authority_epoch.get())?)
-        .bind(number(sequence.0)?).bind(bytes)
-        .execute(&mut *tx).await.map_err(db_error)?;
-        if changed.rows_affected() != 1 {
-            return Err(FeedError::ConsumerIdentityReused);
-        }
+        insert_consumer(&mut tx, registration, tenant, scope, cursor).await?;
         tx.commit().await.map_err(db_error)?;
         Ok(cursor)
     }
@@ -414,6 +405,30 @@ impl ConsumerStore for PostgresFeedStore {
         }
         tx.commit().await.map_err(db_error)
     }
+}
+
+async fn insert_consumer(
+    tx: &mut Transaction<'_, Postgres>,
+    registration: &ConsumerRegistration,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    cursor: ConsumerCursor,
+) -> Result<(), FeedError> {
+    let id = registration.consumer_id;
+    let bytes = encode(registration)?;
+    let changed = sqlx::query(
+            "INSERT INTO aequora_feed_consumers
+             (consumer_id,tenant_id,scope_id,authority_id,authority_epoch,offset_sequence,registration)
+             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+        )
+        .bind(id.as_uuid()).bind(tenant.as_uuid()).bind(scope.as_uuid())
+        .bind(cursor.authority_id.as_uuid()).bind(number(cursor.authority_epoch.get())?)
+        .bind(number(cursor.sequence.0)?).bind(bytes)
+        .execute(&mut **tx).await.map_err(db_error)?;
+    if changed.rows_affected() != 1 {
+        return Err(FeedError::ConsumerIdentityReused);
+    }
+    Ok(())
 }
 
 fn verify_registration(
