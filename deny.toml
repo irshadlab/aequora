@@ -24,9 +24,7 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
-exceptions = [
-    { crate = "option-ext@0.2.0", allow = ["MPL-2.0"] },
-]
+exceptions = []
 
 [bans]
 multiple-versions = "warn"
