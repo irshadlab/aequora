@@ -49,7 +49,9 @@ The framework supplies the following controls.
 The deploying application composes the operation registry, a concrete database adapter,
 `aequora_config::AequoraConfig`, secret and identity providers, the Axum listener, and telemetry.
 `aequora_server::admin` and `aequora_authority::admin` provide private control-plane contracts.
-Hosts supply authentication/authorization, durable action audit and subsystem executors.
+PostgreSQL provides durable action audit, operation and approval records, maintenance-state CAS,
+and policy history and rollback. Hosts supply authentication/authorization, the private listener,
+and subsystem executors.
 PostgreSQL provides durable job, workflow, recurring schedule, and typed side-effect stores.
 Local and provider workers can run bounded attempts, and provider recovery honors the recorded
 ambiguity policy. Host worker loops, concrete provider adapters and result commands, and

@@ -21,6 +21,15 @@ Delivered contracts include:
   and operation. `InMemoryAdminStore` implements it under one lock. One approver can acquire
   execution. Authorized replays return the current record, and the approval audit event identifies
   the deciding approver;
+- `aequora_store_postgres::admin_store::PostgresAdminStore` implements `AdminStore`,
+  `AdminAuditSink`, and `MaintenanceStateStore` on the authority pool. It compares the
+  complete pending approval and operation under row locks, rechecks plan and approval
+  expiry against database time, and commits the decision as a pair. Mutating writes hold
+  the database authority fence. Execution requires committed audit evidence, and approval
+  events are bound to the persisted approver;
+- PostgreSQL maintenance state uses generation compare-and-swap. The same adapter's
+  `update_dynamic_policy` and `rollback_dynamic_policy` append digest-checked generations,
+  preserving prior history and the actor for each change;
 - durable-store, subsystem-executor, and Part 13 audit boundaries, plus a concurrency-safe
   reference store for conformance and embedding;
 - maintenance-state and dynamic-policy generation compare-and-swap with bounded rollback;
@@ -52,6 +61,10 @@ The repository contains:
 - `destructive_action_requires_exact_plan_and_second_person_approval` in
   `aequora_authority::admin::tests`, checking one executor call and one deciding-approver
   audit event after competing and replayed approvals;
+- `postgres_admin_persists_approval_audit_and_fences_execution` in the `postgres_admin`
+  live suite covers concurrent approvals, replay, reopen, stale authority, maintenance
+  compare-and-swap, dynamic policy writer contention and rollback, and missing audit evidence.
+  PostgreSQL CI runs it on a dedicated database;
 - `cargo xtask check admin`, checking neutral dependencies, required integration
   surfaces, private-key type exclusion, and all nine Part 24 invariant identifiers;
 - CI execution of the architecture script, focused crate/contracts, and CLI capability discovery.
@@ -67,12 +80,14 @@ RAG/GraphRAG index processed all 334 repository files.
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
-or ABAC mapping, durable admin/audit adapter, subsystem executors, private listener and network
+or ABAC mapping, subsystem executors, private listener and network
 policy, optional Axum JSON routes/OpenAPI, CSRF/CORS middleware, telemetry/alerts, and CLI transport
 credentials. Those choices are intentionally outside a database-neutral library and must satisfy
 the fail-closed contracts before mutating endpoints are enabled.
-Durable stores must implement `AdminStore::decide_approval` as one transaction. The trait's
-default returns a store-contract error so an older adapter fails closed on approval.
+Hosts compose the PostgreSQL store as both store and audit sink and invoke the synchronous
+service on a blocking executor via `AdminBlockingRuntime`. Recovery of interrupted execution,
+live policy application, and audit export and retention integration remain open. The
+store keeps an interrupted record available for investigation and never re-executes on replay.
 
 **Environment.** Qualify the private listener, identity and privilege policy, durable audit retention,
 and action recovery against the deployed admin executors.

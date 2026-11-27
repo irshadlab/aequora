@@ -22,6 +22,9 @@ PostgreSQL 18 verification for jobs, workflows, recurring schedule materializati
 side effects in Tx B, plus bounded local and provider attempts, reconciliation, and result
 operation identity. Host integrations remain tracked in [plan.md](../plan.md#open-repository-and-host-integration).
 
+[Part 24](operational-control-plane-admin-api-completion.md) records PostgreSQL admin plan,
+approval, audit, and maintenance persistence and the host's execution and recovery obligations.
+
 | Sections | Requirement area | Current evidence | Status / remaining proof |
 |---|---|---|---|
 | 1–9 | Architecture, authority, objects, layout, dependency direction | Split core/client/server/transport/adapter crates plus four-profile database-neutrality policy | Implemented |
