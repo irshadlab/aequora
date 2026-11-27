@@ -1,3 +1,6 @@
+#[path = "support/feed_recovery_cases.rs"]
+mod feed_recovery_cases;
+
 use aequora_authority::{
     AuthorityCommitContext, AuthorityController, AuthorityPromotionPolicy, AuthorityRole,
     AuthorityRuntimeMode, AuthorityState,
@@ -136,6 +139,7 @@ async fn postgres_feed_commits_canonical_effect_and_offset_together() -> TestRes
     );
     verify_status_transition(&reopened, &registration, saved).await?;
     verify_floor(&backend, &reopened, tenant, scope).await?;
+    feed_recovery_cases::verify(&backend, authority).await?;
     Ok(())
 }
 
