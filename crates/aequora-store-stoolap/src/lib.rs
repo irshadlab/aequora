@@ -332,7 +332,7 @@ pub const STOOLAP_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
     name: "stoolap",
     adapter_version: env!("CARGO_PKG_VERSION"),
     tested_aequora_version: env!("CARGO_PKG_VERSION"),
-    tested_database_versions: &["0.4.0"],
+    tested_database_versions: &["0.5.1"],
     roles: &[
         AdapterRole::LocalWritable,
         AdapterRole::ReplicaSink,
@@ -383,7 +383,7 @@ pub const STOOLAP_STORAGE_ADAPTER_MANIFEST: adapter_sdk::AdapterManifest =
         roles: STOOLAP_SDK_ROLES,
         capabilities: STOOLAP_SDK_CAPABILITIES,
         support: adapter_sdk::AdapterSupport::Official,
-        supported_engine_versions: &["Stoolap 0.4.0"],
+        supported_engine_versions: &["Stoolap 0.5.1"],
         supported_targets: &["x86_64-unknown-linux-gnu"],
         known_limitations: &[
             "mobile and non-Linux desktop targets require their own certification artifacts",

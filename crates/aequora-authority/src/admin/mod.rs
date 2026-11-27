@@ -1030,10 +1030,10 @@ fn authorize(actor: &AdminPrincipal, command: &AdminCommand) -> Result<(), Admin
     {
         return Err(AdminError::InsufficientAssurance);
     }
-    if let Some(scope) = actor.tenant_scope {
-        if command.target().tenant_id != Some(scope) {
-            return Err(AdminError::TenantScopeViolation);
-        }
+    if let Some(scope) = actor.tenant_scope
+        && command.target().tenant_id != Some(scope)
+    {
+        return Err(AdminError::TenantScopeViolation);
     }
     Ok(())
 }
@@ -1571,10 +1571,10 @@ impl<P: AdminReadProvider> AdminReadService<P> {
         if !actor.permissions.contains(&query.permission()) {
             return Err(AdminError::Forbidden);
         }
-        if let Some(scope) = actor.tenant_scope {
-            if query.tenant_id() != Some(scope) {
-                return Err(AdminError::TenantScopeViolation);
-            }
+        if let Some(scope) = actor.tenant_scope
+            && query.tenant_id() != Some(scope)
+        {
+            return Err(AdminError::TenantScopeViolation);
         }
         self.provider.read(query)
     }

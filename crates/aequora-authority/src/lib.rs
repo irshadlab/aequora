@@ -1134,13 +1134,13 @@ impl ExternalEpochRegistry for InMemoryEpochRegistry {
             .epochs
             .write()
             .map_err(|_| AuthorityError::ControllerPoisoned)?;
-        if let Some(highest) = epochs.get(&authority_id).copied() {
-            if epoch < highest {
-                return Err(AuthorityError::AuthorityRollbackDetected {
-                    presented: epoch,
-                    highest,
-                });
-            }
+        if let Some(highest) = epochs.get(&authority_id).copied()
+            && epoch < highest
+        {
+            return Err(AuthorityError::AuthorityRollbackDetected {
+                presented: epoch,
+                highest,
+            });
         }
         epochs.insert(authority_id, epoch);
         Ok(())

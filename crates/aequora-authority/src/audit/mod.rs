@@ -597,10 +597,10 @@ impl ChainedAuditRecord {
         event: AuditEvent,
     ) -> Result<Self, AuditError> {
         event.verify()?;
-        if let Some(record) = previous {
-            if record.partition != partition || record.event.tenant_id != event.tenant_id {
-                return Err(AuditError::ChainBoundaryMismatch);
-            }
+        if let Some(record) = previous
+            && (record.partition != partition || record.event.tenant_id != event.tenant_id)
+        {
+            return Err(AuditError::ChainBoundaryMismatch);
         }
         let sequence =
             AuditSequence(previous.map_or(1, |record| record.sequence.0.saturating_add(1)));
