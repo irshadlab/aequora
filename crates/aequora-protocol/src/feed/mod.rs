@@ -346,10 +346,10 @@ impl ConsumerFilter {
         {
             return Err(FeedError::LimitExceeded("filter values"));
         }
-        if let TenantSelector::Explicit(tenants) = &self.tenants {
-            if tenants.len() > MAX_FILTER_VALUES || !tenants.is_subset(&authorization.tenants) {
-                return Err(FeedError::TenantDenied);
-            }
+        if let TenantSelector::Explicit(tenants) = &self.tenants
+            && (tenants.len() > MAX_FILTER_VALUES || !tenants.is_subset(&authorization.tenants))
+        {
+            return Err(FeedError::TenantDenied);
         }
         Ok(())
     }
@@ -1031,6 +1031,8 @@ impl FeedArchiveSegment {
     pub fn verify(&self, events: &[ChangeFeedEvent]) -> Result<(), FeedError> {
         if !self.complete
             || !self.manifest_durable
+            || self.object_ref.trim().is_empty()
+            || self.start_sequence.0 == 0
             || self.start_sequence > self.end_sequence
             || events
                 .first()
@@ -1041,6 +1043,19 @@ impl FeedArchiveSegment {
             || Self::digest(events) != self.root_digest
         {
             return Err(FeedError::ArchiveVerificationFailed);
+        }
+        let mut expected = Some(self.start_sequence.0);
+        let mut ids = BTreeSet::new();
+        for event in events {
+            if Some(event.sequence.0) != expected
+                || event.authority_epoch != self.authority_epoch
+                || event.event_id.as_uuid().is_nil()
+                || !ids.insert(event.event_id)
+                || crate::metadata::payload_digest(&event.payload) != event.payload_digest
+            {
+                return Err(FeedError::ArchiveVerificationFailed);
+            }
+            expected = event.sequence.0.checked_add(1);
         }
         Ok(())
     }
@@ -1714,6 +1729,50 @@ mod tests {
             surface.validate(),
             Err(FeedError::GovernanceCoverageMissing)
         );
+    }
+
+    #[test]
+    fn archive_requires_canonical_complete_ordered_events() {
+        let tenant = TenantId::new();
+        let events = [
+            event(tenant, 1, EntityId::new()),
+            event(tenant, 2, EntityId::new()),
+            event(tenant, 3, EntityId::new()),
+        ];
+        let mut archive = FeedArchiveSegment {
+            segment_id: FeedArchiveSegmentId::new(),
+            authority_id: AuthorityId::LOCAL_DEVELOPMENT,
+            authority_epoch: AuthorityEpoch::INITIAL,
+            start_sequence: Sequence(1),
+            end_sequence: Sequence(3),
+            object_ref: "opaque/segment".to_owned(),
+            root_digest: FeedArchiveSegment::digest(&events),
+            complete: true,
+            manifest_durable: true,
+        };
+        assert_eq!(archive.verify(&events), Ok(()));
+        let mut bad_payload = events.clone();
+        bad_payload[1].payload.push(9);
+        assert_eq!(
+            archive.verify(&bad_payload),
+            Err(FeedError::ArchiveVerificationFailed)
+        );
+
+        let mut duplicate = events.clone();
+        duplicate[1].event_id = duplicate[0].event_id;
+        let mut wrong_epoch = events.clone();
+        wrong_epoch[1].authority_epoch =
+            AuthorityEpoch::new(2).unwrap_or_else(|error| panic!("{error}"));
+        let mut reordered = events.clone();
+        reordered.swap(1, 2);
+        let missing = [events[0].clone(), events[2].clone()];
+        for bad in [&duplicate[..], &wrong_epoch, &reordered, &missing] {
+            archive.root_digest = FeedArchiveSegment::digest(bad);
+            assert_eq!(
+                archive.verify(bad),
+                Err(FeedError::ArchiveVerificationFailed)
+            );
+        }
     }
 
     #[test]
