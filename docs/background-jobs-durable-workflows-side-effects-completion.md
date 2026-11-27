@@ -26,6 +26,8 @@ The implementation is split into database-neutral `aequora_authority::jobs`, `ae
 | PostgreSQL recurring schedules | `aequora_store_postgres::schedule_store::PostgresScheduleStore` uses database time to plan fixed-interval occurrences. It commits the next-run cursor, deterministic `OccurrenceId` records, and child jobs together. A paused schedule invalidates outstanding observations. |
 | PostgreSQL typed side-effect store | `aequora_store_postgres::side_effect_store::PostgresSideEffectWriter` binds immutable intents to the operation ledger in Tx B. `PostgresSideEffectStore::materialize_job` records a single durable job projection. Provider execution records use a live job lease and expected-state compare-and-swap. |
 | Tx B hook and local worker | `PostgresCommitHookOutcome::with_typed_side_effect_intents` validates tenant, operation, and correlation lineage on the normal commit path. `JobWorkerPlanner::run_one_local` claims one job for a host-held class permit, enforces an attempt timeout within the claim window, and finishes through the durable lease fence. |
+| PostgreSQL provider worker | `PostgresSideEffectStore::pending_intents` pages unprojected intents by tenant. `run_provider` records the attempt fence before sending and verifies the same live lease before recording the outcome. Lookup never dispatches. A reviewed new lease may resend under the original key only when the immutable intent policy and certified provider capability allow it. |
+| Result operation publication | `PostgresSideEffectStore::publish_provider_result` accepts a durable confirmed success or failure and derives command lineage from the intent. `AuthoritativeResultOperation::operation_id` supplies the same identity on every retry through the host's normal authority ledger. |
 
 `aequora_server::jobs::JobWorkerPlanner::poll` performs one bounded claim against a supplied
 `JobStore`. It skips polling during shutdown or when the caller has reserved zero permits.
@@ -41,9 +43,10 @@ policy when needed.
 
 ## Remaining / Left & Environment Gates
 
-**Repository and host integration.** The host still needs to drive worker and scheduler loops,
-workflow timers and events, typed outbox projection and reconciliation, provider dispatch, and
-authoritative result publication through the normal operation pipeline.
+**Repository and host integration.** The host still supplies worker, scheduler and outbox loops,
+workflow timers and events, provider adapters and bulkheads, tenant and provider routing, and
+command mapping and submission through its authority operation pipeline. Expired external jobs
+remain quarantined until released through the reviewed admin path.
 The workflow store rejects transition actions that would emit an authoritative operation
 until that pipeline is wired into the transition. Existing hook-produced jobs continue to be
 recorded in `aequora_side_effect_jobs` inside Tx B.
@@ -78,6 +81,7 @@ The CI PostgreSQL 18 job runs `native_job_store_preserves_atomicity_dependencies
 against a dedicated database. It covers insertion rollback, dependency and tenant checks,
 concurrent claims, mixed payload versions, stale-worker rejection, workflow and child rollback,
 schedule cursor rollback and duplicate scheduler contention, Tx B hook publication, duplicate
-operation handling, single job projection, and provider outcome fencing. The same case passed
+operation handling, single job projection, provider outcome fencing, same-lease dispatch races,
+lookup without auto-resend after a missing receipt, stable-key retry, and result identity replay. The same case passed
 locally on PostgreSQL 18. The adapter unit test `recurring_backlog_respects_missed_policies`
 covers all four fixed-interval backlog policies and overflow rejection.

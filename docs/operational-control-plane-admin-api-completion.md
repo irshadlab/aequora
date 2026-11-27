@@ -17,6 +17,10 @@ Delivered contracts include:
   maintenance, tenant, device, scope, export, diagnostics, and configuration commands;
 - server-side authorization, actor-bound idempotency digests, exact plan digests, safety snapshots,
   expiry/staleness checks, second-person approvals, and verified-completion enforcement;
+- `AdminStore::decide_approval` atomically compares and transitions the awaiting approval
+  and operation. `InMemoryAdminStore` implements it under one lock. One approver can acquire
+  execution. Authorized replays return the current record, and the approval audit event identifies
+  the deciding approver;
 - durable-store, subsystem-executor, and Part 13 audit boundaries, plus a concurrency-safe
   reference store for conformance and embedding;
 - maintenance-state and dynamic-policy generation compare-and-swap with bounded rollback;
@@ -45,6 +49,9 @@ The repository contains:
   fail-closed behavior, and stable error mappings;
 - `crates/aequora-testkit/tests/admin_control_plane_contracts.rs`, proving the server-facing plan
   and guarded execution path;
+- `destructive_action_requires_exact_plan_and_second_person_approval` in
+  `aequora_authority::admin::tests`, checking one executor call and one deciding-approver
+  audit event after competing and replayed approvals;
 - `cargo xtask check admin`, checking neutral dependencies, required integration
   surfaces, private-key type exclusion, and all nine Part 24 invariant identifiers;
 - CI execution of the architecture script, focused crate/contracts, and CLI capability discovery.
@@ -64,6 +71,8 @@ or ABAC mapping, durable admin/audit adapter, subsystem executors, private liste
 policy, optional Axum JSON routes/OpenAPI, CSRF/CORS middleware, telemetry/alerts, and CLI transport
 credentials. Those choices are intentionally outside a database-neutral library and must satisfy
 the fail-closed contracts before mutating endpoints are enabled.
+Durable stores must implement `AdminStore::decide_approval` as one transaction. The trait's
+default returns a store-contract error so an older adapter fails closed on approval.
 
 **Environment.** Qualify the private listener, identity and privilege policy, durable audit retention,
 and action recovery against the deployed admin executors.
