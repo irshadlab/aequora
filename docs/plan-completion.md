@@ -25,8 +25,8 @@ operation identity. Host integrations remain tracked in [plan.md](../plan.md#ope
 [Part 24](operational-control-plane-admin-api-completion.md) records PostgreSQL admin plan,
 approval, audit, and maintenance persistence and the host's execution and recovery obligations.
 
-[Part 28](multi-consumer-change-feed-completion.md) records the PostgreSQL internal scope feed
-and reviewed snapshot recovery. Projection effects and offsets commit atomically.
+[Part 28](multi-consumer-change-feed-completion.md) records the PostgreSQL internal scope feed,
+reviewed reset modes and time-bounded retention pins. Projection effects and offsets commit atomically.
 
 | Sections | Requirement area | Current evidence | Status / remaining proof |
 |---|---|---|---|

@@ -55,7 +55,8 @@ and subsystem executors.
 PostgreSQL provides durable job, workflow, recurring schedule, and typed side-effect stores.
 Local and provider workers can run bounded attempts, and provider recovery honors the recorded
 ambiguity policy. PostgreSQL internal change-feed projections can commit their effects and
-offsets together and rebuild from a reviewed, retained snapshot. Host worker loops, concrete provider adapters, result commands, and
+offsets together, recover through reviewed reset plans, and pin journal retention for a
+bounded period. Host worker loops, concrete provider adapters, result commands, and
 application projectors still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
 [Part 24](operational-control-plane-admin-api-completion.md), and [Part 28](multi-consumer-change-feed-completion.md).
 

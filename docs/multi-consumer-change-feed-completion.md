@@ -41,14 +41,26 @@ This document records implementation locations and verification only.
   approval and execution audit. The SQL replacement, cursor, and migration 0011 recovery
   receipt commit together. Replaying that receipt returns the recorded cursor without running
   the replacement again. The consumer stays paused for explicit resume.
+- `reset_for_replay` uses `PostgresFeedReplayProjection::rewind` to restore the local effect
+  baseline at the exact retained boundary in the current epoch. The adapter verifies both
+  cursor and applied-through position before committing the rewind and recovery receipt.
+  `reset_skip_to_current` is limited to authorized best-effort consumers. A changed journal
+  head observed at execution invalidates the review. Entries appended after that observation
+  remain available in the tail. Both paths bind approval and replay to the exact boundary.
+  Recovery holds the scope floor lock so compaction cannot remove the verified tail before commit.
+- PostgreSQL compaction caps its safe boundary at the smallest cursor of an unexpired,
+  reviewed `PinJournal` consumer in the scope. Registering a pin and advancing the floor
+  serialize on the same scope row. The configured pin age sets a database-time deadline.
+  Disabling the consumer releases the pin. If history is lost after expiry, the consumer
+  reports `PinnedHistoryLost` and keeps its cursor.
 
 ## Remaining / Left & Environment Gates
 
 **Repository and adapter integration.** Applications supply trusted authorization, scope bindings,
 and SQL projection hooks. Atomic snapshot work is bounded to 2,048 entities and 16 MiB.
-Staged rebuilds for larger snapshots, replay and skip reset modes, automatic cursor mapping
-across epochs, partitioned and cross-scope delivery, retention pins, broker receipt integration,
-and archive storage remain open. Recovery can replace state from a verified snapshot in the
+Staged rebuilds for larger snapshots, automatic cursor mapping across epochs, partitioned and
+cross-scope delivery, retention-review renewal tooling, broker receipt integration, and archive
+storage remain open. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority. Archived and external event delivery still use the minimized
 integration-event contract.
 
@@ -66,6 +78,9 @@ The same live suite runs snapshot-and-tail bootstrap, rejects a wrong-scope snap
 rollback of initial registration and projection writes. It exercises the real admin approval
 flow for a rebuild, rejects an altered reviewed plan, and checks projection rollback and
 idempotent recovery receipt replay.
+The suite also verifies rollback of a replay rewind that reports the wrong baseline,
+rejection of a changed skip boundary, exact receipt replay, and compaction before and
+after pin expiry.
 
 Verified on 2026-08-29 from the combined Part 27/28 working tree:
 
