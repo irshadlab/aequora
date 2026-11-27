@@ -26,7 +26,8 @@ operation identity. Host integrations remain tracked in [plan.md](../plan.md#ope
 approval, audit, and maintenance persistence and the host's execution and recovery obligations.
 
 [Part 28](multi-consumer-change-feed-completion.md) records the PostgreSQL internal scope feed,
-reviewed reset modes and time-bounded retention pins. Projection effects and offsets commit atomically.
+reviewed reset modes, staged rebuilds and time-bounded retention pins. Projection effects and
+offsets commit atomically.
 
 | Sections | Requirement area | Current evidence | Status / remaining proof |
 |---|---|---|---|
