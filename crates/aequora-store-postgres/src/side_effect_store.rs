@@ -15,6 +15,17 @@ use std::sync::Arc;
 
 use crate::job_store::{PostgresJobStore, locked_lease, stored_job};
 
+mod provider;
+pub use provider::ProviderAttempt;
+
+pub(crate) const MIGRATION_0007: &str = "
+ALTER TABLE aequora_runtime_side_effect_intents
+    ADD COLUMN execution_fence bigint
+    CHECK (execution_fence IS NULL OR (execution_fence > 0 AND execution IS NOT NULL));
+CREATE INDEX aequora_runtime_side_effect_pending_idx
+    ON aequora_runtime_side_effect_intents (tenant_id,intent_id) WHERE job_id IS NULL;
+";
+
 /// Maximum number of typed intents published with one authority operation.
 pub const MAX_TYPED_INTENTS_PER_OPERATION: usize = 64;
 
@@ -148,6 +159,38 @@ impl PostgresSideEffectStore {
     pub const fn with_worker_lease(mut self, worker: FencedUpdate) -> Self {
         self.worker = Some(worker);
         self
+    }
+
+    /// Reads one tenant-scoped page of unprojected intents in ID order.
+    ///
+    /// # Errors
+    /// Rejects limits outside 1 through 64, invalid stored records, or storage failure.
+    pub async fn pending_intents(
+        &self,
+        tenant: TenantId,
+        after: Option<SideEffectIntentId>,
+        limit: u16,
+    ) -> Result<Vec<SideEffectIntent>, SideEffectStoreError> {
+        if !(1..=64).contains(&limit) {
+            return Err(SideEffectStoreError::StateConflict);
+        }
+        let rows = sqlx::query(
+            "SELECT intent_id,intent FROM aequora_runtime_side_effect_intents
+             WHERE tenant_id=$1 AND job_id IS NULL AND ($2::uuid IS NULL OR intent_id > $2)
+             ORDER BY intent_id LIMIT $3",
+        )
+        .bind(tenant.as_uuid())
+        .bind(after.map(SideEffectIntentId::as_uuid))
+        .bind(i64::from(limit))
+        .fetch_all(self.jobs.pool())
+        .await
+        .map_err(db_error)?;
+        rows.iter()
+            .map(|row| {
+                let id = SideEffectIntentId::from_uuid(row.try_get("intent_id").map_err(db_error)?);
+                decode_intent(row, id, tenant)
+            })
+            .collect()
     }
 
     /// Loads the persisted provider state for a tenant's intent.
@@ -301,12 +344,15 @@ impl SideEffectStore for PostgresSideEffectStore {
         if job.job.tenant_id != tenant_id {
             return Err(SideEffectStoreError::NotFound);
         }
+        let fence = crate::job_store::number(worker.fencing_token.get()).map_err(job_error)?;
+        let previous_fence: Option<i64> = row.try_get("execution_fence").map_err(db_error)?;
+        if expected == SideEffectExecutionState::Executing
+            && previous_fence.is_some_and(|previous| previous != fence)
+        {
+            return Err(SideEffectStoreError::StateConflict);
+        }
         execution.updated_at_unix_ms = now;
-        sqlx::query(
-            "UPDATE aequora_runtime_side_effect_intents SET execution=$3 WHERE tenant_id=$1 AND intent_id=$2",
-        ).bind(tenant_id.as_uuid()).bind(execution.intent_id.as_uuid())
-            .bind(postcard::to_allocvec(&execution).map_err(|error| encoding_error(&error))?)
-            .execute(&mut *tx).await.map_err(db_error)?;
+        write_execution(&mut tx, tenant_id, &execution, fence).await?;
         tx.commit().await.map_err(db_error)
     }
 }
@@ -342,7 +388,7 @@ async fn locked_intent(
     tenant: TenantId,
 ) -> Result<PgRow, SideEffectStoreError> {
     sqlx::query(
-        "SELECT intent,job_id,execution FROM aequora_runtime_side_effect_intents
+        "SELECT intent,job_id,execution,execution_fence FROM aequora_runtime_side_effect_intents
          WHERE tenant_id=$1 AND intent_id=$2 FOR NO KEY UPDATE",
     )
     .bind(tenant.as_uuid())
@@ -351,6 +397,26 @@ async fn locked_intent(
     .await
     .map_err(db_error)?
     .ok_or(SideEffectStoreError::NotFound)
+}
+
+async fn write_execution(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    execution: &SideEffectExecution,
+    fence: i64,
+) -> Result<(), SideEffectStoreError> {
+    sqlx::query(
+        "UPDATE aequora_runtime_side_effect_intents SET execution=$3,execution_fence=$4
+         WHERE tenant_id=$1 AND intent_id=$2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(execution.intent_id.as_uuid())
+    .bind(postcard::to_allocvec(execution).map_err(|error| encoding_error(&error))?)
+    .bind(fence)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    Ok(())
 }
 
 fn decode_intent(
