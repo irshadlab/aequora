@@ -140,6 +140,75 @@ async fn postgres_feed_commits_canonical_effect_and_offset_together() -> TestRes
     verify_status_transition(&reopened, &registration, saved).await?;
     verify_floor(&backend, &reopened, tenant, scope).await?;
     feed_recovery_cases::verify(&backend, authority).await?;
+    verify_retention_pin(&backend, &reopened, authority).await?;
+    Ok(())
+}
+
+async fn verify_retention_pin(
+    backend: &SqlxPostgresBackend,
+    store: &PostgresFeedStore,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let mut spec = registration(tenant)?;
+    spec.rebuildability = Rebuildability::CannotRebuild;
+    spec.retention = ConsumerRetentionPolicy::PinJournal;
+    spec.max_retention_pin_age_ms = Some(60_000);
+    let cursor = store.register(&spec, tenant, scope).await?;
+    backend
+        .commit_operation(commit(authority, tenant, scope, 1)?)
+        .await?;
+    backend
+        .commit_operation(commit(authority, tenant, scope, 2)?)
+        .await?;
+    backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(2)).await?,
+        0
+    );
+
+    let lease = store
+        .claim(cursor.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
+        .await?;
+    let limited = BatchLimits {
+        max_events: 1,
+        ..spec.batch
+    };
+    let batch = store.scan(&spec, cursor, limited).await?;
+    let progress = store
+        .checkpoint(ack(cursor, &batch, &lease), &batch, &lease, 0)
+        .await?;
+    assert_eq!(progress.sequence, Sequence(1));
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(2)).await?,
+        1
+    );
+    assert_eq!(
+        backend.minimum_retained_cursor(tenant, scope).await?,
+        Sequence(1)
+    );
+
+    sqlx::query("UPDATE aequora_feed_retention_pins SET expires_ms=1 WHERE consumer_id=$1")
+        .bind(cursor.consumer_id.as_uuid())
+        .execute(backend.pool())
+        .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(2)).await?,
+        1
+    );
+    assert_eq!(
+        store.scan(&spec, progress, spec.batch).await,
+        Err(FeedError::PinnedHistoryLost)
+    );
+    assert_eq!(store.cursor(cursor.consumer_id).await?, Some(progress));
+    spec.consumer_id = ConsumerId::new();
+    assert_eq!(
+        store.register(&spec, tenant, scope).await,
+        Err(FeedError::MissingRecoveryBoundary)
+    );
     Ok(())
 }
 

@@ -15,8 +15,12 @@ use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
 mod journal;
 mod recovery;
-pub(crate) use recovery::MIGRATION_0011;
-pub use recovery::{PostgresFeedSnapshotProjection, snapshot_reset_target};
+pub(crate) mod retention;
+pub use recovery::{
+    FeedResetBounds, PostgresFeedReplayProjection, PostgresFeedSnapshotProjection,
+    replay_reset_target, skip_reset_target, snapshot_reset_target,
+};
+pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012};
 
 pub(crate) const MIGRATION_0010: &str = r"
 CREATE TABLE aequora_feed_consumers (
@@ -97,6 +101,12 @@ impl PostgresFeedStore {
         require_active(registration.status)?;
         let id = registration.consumer_id;
         let mut tx = self.transaction().await?;
+        let pinning = registration.retention == ConsumerRetentionPolicy::PinJournal;
+        if pinning {
+            retention::lock_scope_floor(&mut tx, tenant, scope)
+                .await
+                .map_err(|error| store_error(&error))?;
+        }
         let (floor, head) = journal::bounds(&mut tx, tenant, scope).await?;
         let sequence = match registration.bootstrap {
             ConsumerBootstrapMode::FromBeginning
@@ -119,6 +129,9 @@ impl PostgresFeedStore {
             sequence,
         };
         insert_consumer(&mut tx, registration, tenant, scope, cursor).await?;
+        if pinning {
+            retention::insert_pin(&mut tx, registration).await?;
+        }
         tx.commit().await.map_err(db_error)?;
         Ok(cursor)
     }
@@ -189,6 +202,13 @@ impl PostgresFeedStore {
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
+            if next == ConsumerStatus::Disabled {
+                sqlx::query("DELETE FROM aequora_feed_retention_pins WHERE consumer_id=$1")
+                    .bind(consumer.as_uuid())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_error)?;
+            }
         }
         tx.commit().await.map_err(db_error)
     }
@@ -452,7 +472,6 @@ fn verify_registration(
         || tenant.as_uuid().is_nil()
         || scope.as_uuid().is_nil()
         || registration.delivery_mode == DeliveryMode::BrokerPublication
-        || registration.retention == ConsumerRetentionPolicy::PinJournal
     {
         return Err(FeedError::InvalidRegistration(
             "PostgreSQL internal scope feed",

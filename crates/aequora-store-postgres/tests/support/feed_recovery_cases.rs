@@ -6,11 +6,17 @@ use aequora_authority::admin::{
 };
 use aequora_protocol::{
     SnapshotEntity,
-    feed::{ConsumerResetMode, ConsumerResetPlan, ConsumerResetPlanId},
+    feed::{
+        ConsumerCheckpoint, ConsumerCheckpointId, ConsumerResetMode, ConsumerResetPlan,
+        ConsumerResetPlanId,
+    },
 };
 use aequora_store_postgres::{
     admin_store::{AdminBlockingRuntime, PostgresAdminStore},
-    feed_store::{PostgresFeedSnapshotProjection, snapshot_reset_target},
+    feed_store::{
+        PostgresFeedReplayProjection, PostgresFeedSnapshotProjection, replay_reset_target,
+        skip_reset_target, snapshot_reset_target,
+    },
 };
 use std::{
     future::Future,
@@ -121,7 +127,7 @@ pub(super) async fn verify(
         )
         .await?;
     let task = ResetExecutor {
-        feed: store,
+        feed: Arc::clone(&store),
         runtime: Handle::current(),
         plan: ConsumerResetPlan {
             plan_id: ConsumerResetPlanId::new(),
@@ -150,6 +156,7 @@ pub(super) async fn verify(
     tokio::task::spawn_blocking(move || verify_reviewed_reset(pool, authority, tenant, task))
         .await?
         .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    verify_cursor_resets(backend, authority, store, tenant, scope, cursor).await?;
     Ok(())
 }
 
@@ -221,45 +228,14 @@ fn verify_reviewed_reset(
     tenant: TenantId,
     executor: ResetExecutor,
 ) -> RecoveryResult {
-    let now = executor.plan.expires_at_unix_ms - 60_000;
-    let requester = principal("requester", now);
-    let reviewer = principal("reviewer", now);
-    let command = AdminCommand::ResetConsumer {
-        target: snapshot_reset_target(tenant, &executor.plan, Some(DIGEST))?,
-    };
-    let operation_id = AdminOperationId::from_uuid(
-        executor
-            .plan
-            .audit_event_id
-            .ok_or("missing admin operation")?,
-    );
+    let target = snapshot_reset_target(tenant, &executor.plan, Some(DIGEST))?;
     let admin = Arc::new(PostgresAdminStore::new(
         pool,
         authority,
         Runtime(executor.runtime.clone()),
     ));
     let executor = Arc::new(executor);
-    let service = AdminService::new(admin.clone(), executor.clone(), admin);
-    let review = service.plan(&requester, &command, now)?;
-    let pending = service.submit(
-        AdminAction {
-            admin_operation_id: operation_id,
-            actor: requester,
-            reason: AdminReasonCode::PlannedMaintenance,
-            reason_note: Some("review the projection reset".to_owned()),
-            command,
-            plan: Some(PlanReference {
-                plan_id: review.plan_id,
-                action_digest: review.action_digest,
-            }),
-        },
-        now,
-    )?;
-    assert_eq!(pending.status, AdminOperationStatus::AwaitingApproval);
-    assert_eq!(
-        service.approve(operation_id, &reviewer, now)?.status,
-        AdminOperationStatus::Completed
-    );
+    approve_review(admin, Arc::clone(&executor), &executor.plan, target)?;
     executor.runtime.block_on(async {
         // Retry reuses the stored result and must not call the replacement hook again.
         let cursor = executor
@@ -285,6 +261,239 @@ fn verify_reviewed_reset(
         );
         Ok(())
     })
+}
+
+fn approve_review(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    executor: Arc<impl AdminCommandExecutor>,
+    plan: &ConsumerResetPlan,
+    target: aequora_authority::admin::AdminTarget,
+) -> RecoveryResult {
+    let now = plan.expires_at_unix_ms - 60_000;
+    let requester = principal("requester", now);
+    let reviewer = principal("reviewer", now);
+    let operation_id =
+        AdminOperationId::from_uuid(plan.audit_event_id.ok_or("missing admin operation")?);
+    let command = AdminCommand::ResetConsumer { target };
+    let service = AdminService::new(admin.clone(), executor, admin);
+    let review = service.plan(&requester, &command, now)?;
+    let pending = service.submit(
+        AdminAction {
+            admin_operation_id: operation_id,
+            actor: requester,
+            reason: AdminReasonCode::PlannedMaintenance,
+            reason_note: Some("review the projection reset".to_owned()),
+            command,
+            plan: Some(PlanReference {
+                plan_id: review.plan_id,
+                action_digest: review.action_digest,
+            }),
+        },
+        now,
+    )?;
+    assert_eq!(pending.status, AdminOperationStatus::AwaitingApproval);
+    assert_eq!(
+        service.approve(operation_id, &reviewer, now)?.status,
+        AdminOperationStatus::Completed
+    );
+    Ok(())
+}
+
+async fn verify_cursor_resets(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    store: Arc<PostgresFeedStore>,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    replay: ConsumerCursor,
+) -> TestResult {
+    let mut spec = registration(tenant)?;
+    spec.retention = ConsumerRetentionPolicy::BestEffort;
+    spec.authorization.can_skip_history = true;
+    let skip = store.register(&spec, tenant, scope).await?;
+    for (cursor, mode) in [
+        (replay, ConsumerResetMode::ReplayFrom(Sequence(0))),
+        (skip, ConsumerResetMode::SkipToCurrent),
+    ] {
+        store
+            .transition_status(
+                cursor.consumer_id,
+                ConsumerStatus::Active,
+                ConsumerStatus::Paused,
+            )
+            .await?;
+        let bounds = store.reset_bounds(cursor.consumer_id).await?;
+        assert_eq!(bounds.cursor, cursor);
+        assert_eq!(bounds.head, Sequence(2));
+        let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+        let plan = ConsumerResetPlan {
+            plan_id: ConsumerResetPlanId::new(),
+            consumer_id: cursor.consumer_id,
+            expected_cursor: cursor,
+            mode,
+            reason: "reset to the exact reviewed position".to_owned(),
+            authorized_by: "requester".to_owned(),
+            approved: true,
+            audit_event_id: Some(AdminOperationId::new().as_uuid()),
+            expires_at_unix_ms: now + 60_000,
+        };
+        let executor = Arc::new(CursorExecutor {
+            feed: Arc::clone(&store),
+            runtime: Handle::current(),
+            plan,
+            head: bounds.head,
+        });
+        let pool = backend.pool().clone();
+        tokio::task::spawn_blocking(move || {
+            let target = match mode {
+                ConsumerResetMode::ReplayFrom(_) => {
+                    replay_reset_target(tenant, &executor.plan, Some(DIGEST))?
+                }
+                _ => skip_reset_target(tenant, &executor.plan, bounds.head)?,
+            };
+            let admin = Arc::new(PostgresAdminStore::new(
+                pool,
+                authority,
+                Runtime(executor.runtime.clone()),
+            ));
+            approve_review(admin, Arc::clone(&executor), &executor.plan, target)?;
+            executor.runtime.block_on(async {
+                let cursor = if matches!(mode, ConsumerResetMode::ReplayFrom(_)) {
+                    executor
+                        .feed
+                        .reset_for_replay(&executor.plan, Some(DIGEST), &Rewind { invalid: true })
+                        .await?
+                } else {
+                    assert_eq!(
+                        executor
+                            .feed
+                            .reset_skip_to_current(&executor.plan, Sequence(1))
+                            .await,
+                        Err(FeedError::ResetNotAuthorized)
+                    );
+                    executor
+                        .feed
+                        .reset_skip_to_current(&executor.plan, bounds.head)
+                        .await?
+                };
+                assert_eq!(
+                    cursor.sequence,
+                    if matches!(mode, ConsumerResetMode::ReplayFrom(_)) {
+                        Sequence(0)
+                    } else {
+                        Sequence(2)
+                    }
+                );
+                assert_eq!(
+                    executor.feed.cursor(cursor.consumer_id).await?,
+                    Some(cursor)
+                );
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            })
+        })
+        .await?
+        .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    }
+    Ok(())
+}
+
+struct CursorExecutor {
+    feed: Arc<PostgresFeedStore>,
+    runtime: Handle,
+    plan: ConsumerResetPlan,
+    head: Sequence,
+}
+
+impl AdminCommandExecutor for CursorExecutor {
+    fn safety_snapshot(&self, _: &AdminCommand) -> Result<SafetySnapshot, AdminError> {
+        Ok(SafetySnapshot {
+            authority_epoch: self.plan.expected_cursor.authority_epoch,
+            policy_generation: ConfigGeneration::INITIAL,
+            governance_generation: 1,
+            target_version: 1,
+        })
+    }
+
+    fn execute(&self, _: &AdminAction) -> Result<ExecutionResult, AdminError> {
+        self.runtime
+            .block_on(async {
+                match self.plan.mode {
+                    ConsumerResetMode::ReplayFrom(_) => {
+                        assert_eq!(
+                            self.feed
+                                .reset_for_replay(
+                                    &self.plan,
+                                    Some(DIGEST),
+                                    &Rewind { invalid: true }
+                                )
+                                .await,
+                            Err(FeedError::RebuildVerificationFailed)
+                        );
+                        assert_eq!(
+                            self.feed.cursor(self.plan.consumer_id).await?,
+                            Some(self.plan.expected_cursor)
+                        );
+                        self.feed
+                            .reset_for_replay(&self.plan, Some(DIGEST), &Rewind { invalid: false })
+                            .await?;
+                    }
+                    ConsumerResetMode::SkipToCurrent => {
+                        assert_eq!(
+                            self.feed
+                                .reset_skip_to_current(&self.plan, Sequence(1))
+                                .await,
+                            Err(FeedError::CheckpointConflict)
+                        );
+                        self.feed
+                            .reset_skip_to_current(&self.plan, self.head)
+                            .await?;
+                    }
+                    ConsumerResetMode::RebuildFromSnapshot(_) => {
+                        return Err(FeedError::ResetNotAuthorized);
+                    }
+                }
+                Ok(ExecutionResult {
+                    result_code: AdminResultCode::Applied,
+                    job_id: None,
+                    postcondition_verified: true,
+                })
+            })
+            .map_err(|_| AdminError::StoreContract)
+    }
+}
+
+struct Rewind {
+    invalid: bool,
+}
+
+#[async_trait::async_trait]
+impl PostgresFeedReplayProjection for Rewind {
+    async fn rewind(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        cursor: ConsumerCursor,
+    ) -> Result<ConsumerCheckpoint, FeedError> {
+        // The old projection is deliberately changed before returning verification.
+        let changed = sqlx::query(
+            "UPDATE feed_test_snapshot SET sequence=0 WHERE consumer_id=$1 AND sequence=1",
+        )
+        .bind(cursor.consumer_id.as_uuid())
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| FeedError::StoreUnavailable)?;
+        assert_eq!(changed.rows_affected(), 1);
+        Ok(ConsumerCheckpoint {
+            checkpoint_id: ConsumerCheckpointId::new(),
+            cursor,
+            projection_applied_sequence: if self.invalid {
+                Sequence(1)
+            } else {
+                cursor.sequence
+            },
+            projection_digest: Some(DIGEST),
+            updated_at: Timestamp::default(),
+        })
+    }
 }
 
 fn principal(id: &str, now: u64) -> AdminPrincipal {

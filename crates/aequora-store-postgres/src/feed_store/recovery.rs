@@ -33,6 +33,23 @@ CREATE TABLE aequora_feed_recovery_receipts (
 );
 ";
 
+pub(crate) const MIGRATION_0012: &str = "
+ALTER TABLE aequora_feed_recovery_receipts
+    ADD COLUMN reviewed_boundary bigint CHECK (reviewed_boundary >= 0);
+";
+
+mod cursor_reset;
+pub use cursor_reset::{
+    FeedResetBounds, PostgresFeedReplayProjection, replay_reset_target, skip_reset_target,
+};
+
+#[derive(Clone, Copy, Default)]
+struct RecoveryEvidence {
+    boundary: Option<Sequence>,
+    expected_digest: Option<[u8; 32]>,
+    actual_digest: Option<[u8; 32]>,
+}
+
 const MAX_SNAPSHOT_ENTITIES: i64 = 2_048;
 const MAX_SNAPSHOT_BYTES: i64 = 16 * 1024 * 1024;
 
@@ -57,12 +74,28 @@ pub fn snapshot_reset_target(
     plan: &ConsumerResetPlan,
     expected_digest: Option<[u8; 32]>,
 ) -> Result<AdminTarget, FeedError> {
+    reset_target(
+        tenant,
+        plan,
+        expected_digest,
+        "consumer-snapshot-reset",
+        "aequora/feed-reset-target/v1",
+    )
+}
+
+fn reset_target(
+    tenant: TenantId,
+    plan: &ConsumerResetPlan,
+    evidence: impl serde::Serialize,
+    kind: &str,
+    domain: &str,
+) -> Result<AdminTarget, FeedError> {
     let mut draft = plan.clone();
     draft.approved = false;
-    let bytes = encode(&(tenant, &draft, expected_digest))?;
-    let digest = blake3::derive_key("aequora/feed-reset-target/v1", &bytes);
+    let bytes = encode(&(tenant, &draft, evidence))?;
+    let digest = blake3::derive_key(domain, &bytes);
     Ok(AdminTarget {
-        kind: "consumer-snapshot-reset".to_owned(),
+        kind: kind.to_owned(),
         id: format!("{}:{}", plan.consumer_id.as_uuid(), hex::encode(digest)),
         tenant_id: Some(tenant),
     })
@@ -118,18 +151,15 @@ impl PostgresFeedStore {
         let mut tx = self.transaction().await?;
         let current = lock_consumer(&mut tx, plan.consumer_id).await?;
         let bytes = encode(plan)?;
-        if let Some(cursor) = recovery_receipt(&mut tx, plan, &bytes, expected_digest).await? {
+        let evidence = RecoveryEvidence {
+            expected_digest,
+            ..RecoveryEvidence::default()
+        };
+        if let Some(cursor) = recovery_receipt(&mut tx, plan, &bytes, evidence).await? {
             return Ok(cursor);
         }
-        if current.cursor != plan.expected_cursor {
-            return Err(FeedError::CheckpointConflict);
-        }
-        if !matches!(
-            current.registration.status,
-            ConsumerStatus::Paused | ConsumerStatus::Failed
-        ) || current.lease.is_some()
-            || current.registration.rebuildability != Rebuildability::CanRebuild
-        {
+        require_reset_ready(&current, plan)?;
+        if current.registration.rebuildability != Rebuildability::CanRebuild {
             return Err(FeedError::InvalidStatusTransition);
         }
         if current.cursor.authority_id != self.authority.authority_id
@@ -140,7 +170,8 @@ impl PostgresFeedStore {
         verify_snapshot_filter(&current.registration)?;
         let now = database_now(&mut tx).await?;
         plan.validate(&current.registration.authorization, now)?;
-        let admin = verify_admin_review(&mut tx, current.tenant, plan, expected_digest).await?;
+        let target = snapshot_reset_target(current.tenant, plan, expected_digest)?;
+        let admin = verify_admin_review(&mut tx, plan, target).await?;
         let snapshot = self
             .snapshot_plan(
                 &mut tx,
@@ -163,26 +194,17 @@ impl PostgresFeedStore {
         let finished = verify_runtime(&mut tx, &current.registration, now).await?;
         plan.validate(&current.registration.authorization, finished)?;
 
-        let mut registration = current.registration;
-        registration.status = registration.status.transition(ConsumerStatus::Paused)?;
-        sqlx::query(
-            "UPDATE aequora_feed_consumers SET authority_epoch=$2,offset_sequence=$3,
-             registration=$4,worker_id=NULL,expires_ms=NULL WHERE consumer_id=$1",
-        )
-        .bind(cursor.consumer_id.as_uuid())
-        .bind(number(cursor.authority_epoch.get())?)
-        .bind(number(cursor.sequence.0)?)
-        .bind(encode(&registration)?)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_error)?;
+        apply_reset_cursor(&mut tx, &current.registration, cursor).await?;
         write_receipt(
             &mut tx,
             plan,
             admin,
             &bytes,
             cursor,
-            (expected_digest, actual_digest),
+            RecoveryEvidence {
+                actual_digest,
+                ..evidence
+            },
             finished,
         )
         .await?;
@@ -199,6 +221,9 @@ impl PostgresFeedStore {
         snapshot: SnapshotId,
         expected_digest: Option<[u8; 32]>,
     ) -> Result<ConsumerRebuildPlan, FeedError> {
+        super::retention::lock_scope_floor(tx, tenant, scope)
+            .await
+            .map_err(|error| super::store_error(&error))?;
         let sequence: i64 = sqlx::query_scalar(
             "SELECT cursor_sequence FROM aequora_snapshots WHERE tenant_id=$1 AND snapshot_id=$2
              AND scope_id=$3 AND authority_id=$4 AND authority_epoch=$5",
@@ -231,6 +256,44 @@ impl PostgresFeedStore {
             expected_projection_digest: expected_digest,
         })
     }
+}
+
+fn require_reset_ready(
+    current: &super::ConsumerRow,
+    plan: &ConsumerResetPlan,
+) -> Result<(), FeedError> {
+    if current.cursor != plan.expected_cursor {
+        return Err(FeedError::CheckpointConflict);
+    }
+    if !matches!(
+        current.registration.status,
+        ConsumerStatus::Paused | ConsumerStatus::Failed
+    ) || current.lease.is_some()
+    {
+        return Err(FeedError::InvalidStatusTransition);
+    }
+    Ok(())
+}
+
+async fn apply_reset_cursor(
+    tx: &mut Transaction<'_, Postgres>,
+    registration: &ConsumerRegistration,
+    cursor: ConsumerCursor,
+) -> Result<(), FeedError> {
+    let mut registration = registration.clone();
+    registration.status = registration.status.transition(ConsumerStatus::Paused)?;
+    sqlx::query(
+        "UPDATE aequora_feed_consumers SET authority_epoch=$2,offset_sequence=$3,
+             registration=$4,worker_id=NULL,expires_ms=NULL WHERE consumer_id=$1",
+    )
+    .bind(cursor.consumer_id.as_uuid())
+    .bind(number(cursor.authority_epoch.get())?)
+    .bind(number(cursor.sequence.0)?)
+    .bind(encode(&registration)?)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    Ok(())
 }
 
 fn verify_snapshot_filter(registration: &ConsumerRegistration) -> Result<(), FeedError> {
@@ -339,9 +402,8 @@ async fn verify_snapshot_tail(
 
 async fn verify_admin_review(
     tx: &mut Transaction<'_, Postgres>,
-    tenant: TenantId,
     plan: &ConsumerResetPlan,
-    expected_digest: Option<[u8; 32]>,
+    target: AdminTarget,
 ) -> Result<Uuid, FeedError> {
     let admin = plan
         .audit_event_id
@@ -361,7 +423,6 @@ async fn verify_admin_review(
             .map_err(|_| FeedError::ResetNotAuthorized)?;
     let approval: AdminApproval = postcard::from_bytes(row.try_get("approval").map_err(db_error)?)
         .map_err(|_| FeedError::ResetNotAuthorized)?;
-    let target = snapshot_reset_target(tenant, plan, expected_digest)?;
     if !row.try_get::<bool, _>("audited").map_err(db_error)?
         || action.status != AdminOperationStatus::Executing
         || action.action.admin_operation_id.as_uuid() != admin
@@ -391,17 +452,24 @@ async fn recovery_receipt(
     tx: &mut Transaction<'_, Postgres>,
     plan: &ConsumerResetPlan,
     bytes: &[u8],
-    expected_digest: Option<[u8; 32]>,
+    evidence: RecoveryEvidence,
 ) -> Result<Option<ConsumerCursor>, FeedError> {
     let row = sqlx::query(
-        "SELECT plan,result_cursor,expected_projection_digest FROM aequora_feed_recovery_receipts WHERE plan_id=$1",
+        "SELECT plan,result_cursor,expected_projection_digest,reviewed_boundary FROM aequora_feed_recovery_receipts WHERE plan_id=$1",
     ).bind(plan.plan_id.as_uuid()).fetch_optional(&mut **tx).await.map_err(db_error)?;
     let Some(row) = row else { return Ok(None) };
     if row.try_get::<&[u8], _>("plan").map_err(db_error)? != bytes
         || row
             .try_get::<Option<&[u8]>, _>("expected_projection_digest")
             .map_err(db_error)?
-            != expected_digest.as_ref().map(<[u8; 32]>::as_slice)
+            != evidence.expected_digest.as_ref().map(<[u8; 32]>::as_slice)
+        || row
+            .try_get::<Option<i64>, _>("reviewed_boundary")
+            .map_err(db_error)?
+            != evidence
+                .boundary
+                .map(|sequence| number(sequence.0))
+                .transpose()?
     {
         return Err(FeedError::ResetNotAuthorized);
     }
@@ -420,16 +488,17 @@ async fn write_receipt(
     admin: Uuid,
     bytes: &[u8],
     cursor: ConsumerCursor,
-    (expected, actual): (Option<[u8; 32]>, Option<[u8; 32]>),
+    evidence: RecoveryEvidence,
     finished: u64,
 ) -> Result<(), FeedError> {
     let result = sqlx::query(
         "INSERT INTO aequora_feed_recovery_receipts
-         (plan_id,admin_operation_id,consumer_id,plan,result_cursor,expected_projection_digest,projection_digest,completed_ms)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING",
+         (plan_id,admin_operation_id,consumer_id,plan,result_cursor,expected_projection_digest,projection_digest,completed_ms,reviewed_boundary)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
     ).bind(plan.plan_id.as_uuid()).bind(admin).bind(cursor.consumer_id.as_uuid()).bind(bytes).bind(encode(&cursor)?)
-        .bind(expected.as_ref().map(<[u8;32]>::as_slice)).bind(actual.as_ref().map(<[u8;32]>::as_slice))
-        .bind(number(finished)?).execute(&mut **tx).await.map_err(db_error)?;
+        .bind(evidence.expected_digest.as_ref().map(<[u8;32]>::as_slice))
+        .bind(evidence.actual_digest.as_ref().map(<[u8;32]>::as_slice))
+        .bind(number(finished)?).bind(evidence.boundary.map(|sequence| number(sequence.0)).transpose()?).execute(&mut **tx).await.map_err(db_error)?;
     if result.rows_affected() != 1 {
         return Err(FeedError::ResetNotAuthorized);
     }
@@ -443,7 +512,7 @@ async fn verify_runtime(
 ) -> Result<u64, FeedError> {
     let now = database_now(tx).await?;
     if now.saturating_sub(started) > registration.batch.max_processing_ms {
-        return Err(FeedError::LimitExceeded("snapshot projection time"));
+        return Err(FeedError::LimitExceeded("feed recovery processing time"));
     }
     Ok(now)
 }
