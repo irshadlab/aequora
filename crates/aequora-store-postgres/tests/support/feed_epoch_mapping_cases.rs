@@ -28,14 +28,13 @@ pub(super) async fn stage(
     let unattested = prepare(backend, authority, &store).await?;
     let missing_anchor = prepare(backend, authority, &store).await?;
     let paged_compacted = prepare_large_prefix(backend, authority, &store).await?;
-    for case in [&matching, &changed, &old_tail] {
-        store.attest_feed_epoch_boundary(case.cursor).await?;
-    }
+    // Model an existing cursor whose checkpoint predates automatic attestations.
+    sqlx::query("DELETE FROM aequora_feed_epoch_boundaries WHERE consumer_id=$1")
+        .bind(unattested.cursor.consumer_id.as_uuid())
+        .execute(backend.pool())
+        .await?;
     backend
         .commit_operation(commit(authority, old_tail.tenant, old_tail.scope, 2)?)
-        .await?;
-    store
-        .attest_feed_epoch_boundary(missing_anchor.cursor)
         .await?;
     publish_snapshot(backend, authority, &missing_anchor).await?;
     assert_eq!(
@@ -77,6 +76,24 @@ async fn prepare(
         .claim(start.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
         .await?;
     let batch = store.scan(&registration, start, registration.batch).await?;
+    assert_eq!(
+        store
+            .checkpoint_with(
+                ack(start, &batch, &lease),
+                &batch,
+                &lease,
+                &Projection { fail: true },
+            )
+            .await,
+        Err(FeedError::EffectNotDurable)
+    );
+    let absent: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM aequora_feed_epoch_boundaries WHERE consumer_id=$1)",
+    )
+    .bind(start.consumer_id.as_uuid())
+    .fetch_one(backend.pool())
+    .await?;
+    assert!(absent);
     let cursor = store
         .checkpoint_with(
             ack(start, &batch, &lease),
@@ -175,6 +192,14 @@ async fn verify_continuation(
         )
         .await?;
     assert_eq!(checkpoint.sequence, Sequence(mapped.sequence.0 + 1));
+    let attested: i64 = sqlx::query_scalar(
+        "SELECT boundary FROM aequora_feed_epoch_boundaries WHERE consumer_id=$1 AND source_epoch=$2",
+    )
+    .bind(mapped.consumer_id.as_uuid())
+    .bind(i64::try_from(authority.epoch.get())?)
+    .fetch_one(backend.pool())
+    .await?;
+    assert_eq!(attested, i64::try_from(checkpoint.sequence.0)?);
     assert_eq!(store.continue_feed_epoch(case.cursor).await?, mapped);
     assert_eq!(store.cursor(mapped.consumer_id).await?, Some(checkpoint));
     Ok(())
@@ -222,7 +247,6 @@ async fn prepare_large_prefix(
         tenant,
         scope,
     };
-    store.attest_feed_epoch_boundary(cursor).await?;
     let epoch = i64::try_from(cursor.authority_epoch.get())?;
     let read_digest = || {
         sqlx::query_scalar::<_,Vec<u8>>(
@@ -233,6 +257,8 @@ async fn prepare_large_prefix(
     .fetch_one(backend.pool())
     };
     let before = read_digest().await?;
+    store.attest_feed_epoch_boundary(cursor).await?;
+    assert_eq!(read_digest().await?, before);
     publish_snapshot(backend, authority, &case).await?;
     assert_eq!(
         backend
