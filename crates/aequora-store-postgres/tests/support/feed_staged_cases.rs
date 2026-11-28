@@ -220,7 +220,7 @@ impl StageExecutor {
             Err(FeedError::EffectNotDurable)
         );
         let mut page = store
-            .stage_rebuild_page(plan, Some(DIGEST), 0, &good)
+            .stage_rebuild_batch(plan, Some(DIGEST), 1, &good)
             .await?;
         assert_eq!(page.next_offset, 256);
         if self.cancel {
@@ -248,9 +248,19 @@ impl StageExecutor {
                 .await,
             Err(FeedError::InvalidStatusTransition)
         );
+        assert_eq!(
+            reopened
+                .stage_rebuild_batch(plan, Some(DIGEST), 0, &good)
+                .await,
+            Err(FeedError::LimitExceeded("staged rebuild page batch"))
+        );
+        page = reopened
+            .stage_rebuild_batch(plan, Some(DIGEST), 2, &good)
+            .await?;
+        assert_eq!(page.next_offset, 768);
         while !page.complete {
             page = reopened
-                .stage_rebuild_page(plan, Some(DIGEST), page.next_offset, &good)
+                .stage_rebuild_batch(plan, Some(DIGEST), 2, &good)
                 .await?;
         }
         assert_eq!(page.next_offset, 2051);

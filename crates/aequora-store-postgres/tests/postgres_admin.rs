@@ -3,11 +3,11 @@ use aequora_authority::{
     AuthorityRuntimeMode, AuthorityState,
     admin::{
         AdminAction, AdminAuditEvent, AdminAuditEventKind, AdminAuditSink, AdminCommand,
-        AdminCommandExecutor, AdminError, AdminOperationId, AdminOperationStatus, AdminPrincipal,
-        AdminReasonCode, AdminResultCode, AdminService, AdminStore, AdminTarget, ApprovalStatus,
-        AssuranceLevel, ConfigGeneration, DynamicPolicy, ExecutionResult, MaintenanceId,
-        MaintenanceMode, MaintenanceState, MaintenanceStateStore, PermissionId, PlanReference,
-        SafetySnapshot,
+        AdminCommandExecutor, AdminError, AdminOperationId, AdminOperationRecord,
+        AdminOperationStatus, AdminPrincipal, AdminReasonCode, AdminResultCode, AdminService,
+        AdminStore, AdminTarget, ApprovalStatus, AssuranceLevel, BeginOperation, ConfigGeneration,
+        DynamicPolicy, ExecutionResult, MaintenanceId, MaintenanceMode, MaintenanceState,
+        MaintenanceStateStore, PermissionId, PlanReference, SafetySnapshot,
     },
 };
 use aequora_store_postgres::{
@@ -132,9 +132,80 @@ async fn postgres_admin_persists_approval_audit_and_fences_execution() -> TestRe
         );
         verify_maintenance(&store, &reopened, now)?;
         verify_dynamic_policy(&store, &reopened, now)?;
-        verify_missing_audit(&store, &executor, now)
+        verify_missing_audit(&store, &executor, now)?;
+        verify_interrupted_completion(&reopened, now)?;
+        assert_eq!(executor.0.load(Ordering::SeqCst), 1);
+        Ok(())
     })
     .await?
+}
+
+fn verify_interrupted_completion(store: &PostgresAdminStore<Blocking>, now: u64) -> TestResult {
+    let request = action(
+        principal("requester", PermissionId::JobsRetry, now),
+        AdminCommand::RetryJob {
+            target: target(),
+            job_id: JobId::new(),
+        },
+    );
+    let id = request.admin_operation_id;
+    let mut interrupted = AdminOperationRecord {
+        payload_digest: request.digest()?,
+        action: request.clone(),
+        status: AdminOperationStatus::Pending,
+        created_at_unix_ms: now,
+        completed_at_unix_ms: None,
+        result_code: None,
+        job_id: None,
+        approval_id: None,
+    };
+    assert_eq!(
+        store.begin_operation(interrupted.clone())?,
+        BeginOperation::Inserted
+    );
+    let mut event = AdminAuditEvent {
+        admin_operation_id: id,
+        actor_id: request.actor.principal_id,
+        action_kind: request.command.kind(),
+        event_kind: AdminAuditEventKind::Requested,
+        at_unix_ms: now,
+    };
+    store.record(event.clone())?;
+    interrupted.status = AdminOperationStatus::Executing;
+    store.update_operation(interrupted.clone())?;
+    let operator = principal("recovery-operator", PermissionId::JobsRetry, now);
+    assert_eq!(
+        store.recover_verified_completion(id, &operator, now, |_| Ok(true)),
+        Err(AdminError::StoreContract)
+    );
+    event.event_kind = AdminAuditEventKind::Executing;
+    store.record(event)?;
+    let unauthorized = principal("other", PermissionId::CryptoDestroy, now);
+    assert_eq!(
+        store.recover_verified_completion(id, &unauthorized, now, |_| panic!(
+            "unauthorized verifier"
+        )),
+        Err(AdminError::Forbidden)
+    );
+    assert_eq!(
+        store.recover_verified_completion(id, &operator, now, |_| Ok(false)),
+        Err(AdminError::PostconditionNotVerified)
+    );
+    assert_eq!(store.operation(id)?, Some(interrupted.clone()));
+    let complete = store.recover_verified_completion(id, &operator, now, |record| {
+        assert_eq!(record, &interrupted);
+        Ok(true)
+    })?;
+    assert_eq!(complete.status, AdminOperationStatus::Completed);
+    assert_eq!(
+        store.recover_verified_completion(id, &operator, now, |_| panic!("replayed verifier"))?,
+        complete
+    );
+    let audit = store.audit_events(id, 0, 8)?;
+    assert_eq!(audit.len(), 3);
+    assert_eq!(audit[2].1.event_kind, AdminAuditEventKind::Completed);
+    assert_eq!(audit[2].1.actor_id, "recovery-operator");
+    Ok(())
 }
 
 fn verify_dynamic_policy(

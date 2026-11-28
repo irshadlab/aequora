@@ -145,7 +145,10 @@ async fn verify_policy(
     let worker = WorkerId::new();
     let mut request = claim_request(worker, 1)?;
     request.supported_kinds = [job.job.kind].into();
-    store.materialize_job(id, tenant, job).await?;
+    let projected = store
+        .project_pending_jobs(tenant, 1, |_| Ok(job.clone()))
+        .await?;
+    assert_eq!(projected, 1);
     assert_eq!(store.pending_intents(tenant, None, 1).await?, Vec::new());
 
     let lookup_policy = policy == AmbiguousRecoveryPolicy::QueryProvider;
