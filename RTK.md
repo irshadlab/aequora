@@ -10,7 +10,7 @@ rtk cargo test --workspace --all-features
 rtk cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
-Use the underlying command (or `rtk bypass <command>` / deprecated `rtk proxy <command>`, which runs **without filtering** and only tracks usage) when RTK has no compatible proxy or when exact, unfiltered output is required. On failure, inspect RTK's retained full output before rerunning the command.
+Use the underlying command **directly** (do not wrap it in `rtk proxy` or `rtk bypass`, which do not filter output and only add command overhead) when RTK has no compatible filter (such as `python3`, `sed`, `tail -c`) or when exact, unfiltered output is required. For reading files, prefer native file-reading tools or `rtk read`. On failure, inspect RTK's retained full output before rerunning the command.
 
 ```bash
 rtk gain
