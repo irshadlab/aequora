@@ -1,6 +1,23 @@
+use super::feed_recovery_cases::{Runtime, approve_consumer_action};
 use super::*;
+use aequora_authority::{
+    ExternalEpochRegistry, InMemoryEpochRegistry, PromotionClass, PromotionEvidence,
+    PromotionRequest, RecoveryVerification, TransitionReason,
+    admin::{
+        AdminAction, AdminCommand, AdminCommandExecutor, AdminError, AdminOperationId,
+        AdminResultCode, ConfigGeneration, ExecutionResult, SafetySnapshot,
+    },
+};
 use aequora_protocol::feed::{BrokerAdapter, BrokerReceipt, FeedBatchManifest, IntegrationEvent};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use aequora_store_postgres::{admin_store::PostgresAdminStore, feed_store::BrokerOutboxRecovery};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::runtime::Handle;
 
 const DESTINATION: &str = "test-broker/topic";
 
@@ -57,7 +74,12 @@ pub(super) async fn verify(
     let first = enqueue(&store, start, &lease, &spec, &policy).await?;
     let second = enqueue(&store, first, &lease, &spec, &policy).await?;
     assert_eq!(store.cursor(start.consumer_id).await?, Some(second));
-    verify_delivery(backend, authority, first, second).await
+    verify_delivery(backend, authority, first, second).await?;
+    backend
+        .commit_operation(commit(authority, tenant, scope, 3)?)
+        .await?;
+    let third = enqueue(&store, second, &lease, &spec, &policy).await?;
+    verify_prior_epoch_recovery(backend, authority, third, tenant).await
 }
 
 async fn enqueue(
@@ -203,4 +225,200 @@ async fn verify_delivery(
     assert_eq!(broker.calls.load(Ordering::SeqCst), 1);
     assert_eq!(reopened.pending_broker_outbox(consumer).await?, None);
     Ok(())
+}
+
+async fn verify_prior_epoch_recovery(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    boundary: ConsumerCursor,
+    tenant: TenantId,
+) -> TestResult {
+    let pool = backend.pool().clone();
+    let old = PostgresFeedStore::new(pool.clone(), authority);
+    let broker = Broker {
+        calls: AtomicUsize::new(0),
+        ambiguous: true,
+    };
+    assert_eq!(
+        old.publish_next_broker_outbox(boundary.consumer_id, DESTINATION, &broker)
+            .await,
+        Err(FeedError::StoreUnavailable)
+    );
+    let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+    let current = restore_test_authority(backend, boundary.sequence, now).await?;
+    let feed = PostgresFeedStore::new(pool.clone(), current);
+    let pending = feed
+        .pending_broker_outbox(boundary.consumer_id)
+        .await?
+        .ok_or("missing restored outbox head")?;
+    assert_eq!(pending.cursor, boundary);
+    assert!(pending.attempting);
+    let review = BrokerOutboxRecovery {
+        boundary,
+        tenant,
+        destination: pending.destination,
+        manifest: pending.manifest,
+        receipt: BrokerReceipt {
+            publication_id: "prior-epoch-broker-receipt".to_owned(),
+            accepted_event_ids: pending.event_ids.into_iter().collect(),
+            durable: true,
+        },
+        admin_operation_id: AdminOperationId::new(),
+        authorized_by: "requester".to_owned(),
+    };
+    assert_eq!(
+        feed.publish_next_broker_outbox(boundary.consumer_id, DESTINATION, &broker)
+            .await,
+        Err(FeedError::MissingRecoveryBoundary)
+    );
+    assert_eq!(broker.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        feed.confirm_broker_outbox(boundary, DESTINATION, review.receipt.clone())
+            .await,
+        Err(FeedError::MissingRecoveryBoundary)
+    );
+    assert_eq!(
+        feed.recover_broker_outbox(&review).await,
+        Err(FeedError::ResetNotAuthorized)
+    );
+    let approved = review.clone();
+    let runtime = Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let admin = Arc::new(PostgresAdminStore::new(
+            pool.clone(),
+            current,
+            Runtime(runtime.clone()),
+        ));
+        let executor = Arc::new(BrokerRecoveryExecutor {
+            feed: PostgresFeedStore::new(pool, current),
+            authority: current,
+            runtime,
+            review: approved.clone(),
+        });
+        approve_consumer_action(
+            admin,
+            executor,
+            approved.admin_operation_id,
+            approved.admin_target()?,
+            now,
+        )
+    })
+    .await?
+    .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    feed.recover_broker_outbox(&review).await?;
+    assert_eq!(feed.cursor(boundary.consumer_id).await?, Some(boundary));
+    assert_eq!(
+        feed.pending_broker_outbox(boundary.consumer_id).await?,
+        None
+    );
+    let mut altered = review;
+    altered.receipt.publication_id.push_str("-altered");
+    assert_eq!(
+        feed.recover_broker_outbox(&altered).await,
+        Err(FeedError::ResetNotAuthorized)
+    );
+    Ok(())
+}
+
+struct BrokerRecoveryExecutor {
+    feed: PostgresFeedStore,
+    authority: AuthorityCommitContext,
+    runtime: Handle,
+    review: BrokerOutboxRecovery,
+}
+
+impl AdminCommandExecutor for BrokerRecoveryExecutor {
+    fn safety_snapshot(&self, _: &AdminCommand) -> Result<SafetySnapshot, AdminError> {
+        Ok(SafetySnapshot {
+            authority_epoch: self.authority.epoch,
+            policy_generation: ConfigGeneration::INITIAL,
+            governance_generation: 1,
+            target_version: 1,
+        })
+    }
+
+    fn execute(&self, _: &AdminAction) -> Result<ExecutionResult, AdminError> {
+        let mut altered = self.review.clone();
+        altered.receipt.publication_id.push_str("-altered");
+        assert_eq!(
+            self.runtime
+                .block_on(self.feed.recover_broker_outbox(&altered)),
+            Err(FeedError::ResetNotAuthorized)
+        );
+        self.runtime
+            .block_on(self.feed.recover_broker_outbox(&self.review))
+            .map_err(|_| AdminError::PostconditionNotVerified)?;
+        Ok(ExecutionResult {
+            result_code: AdminResultCode::Applied,
+            job_id: None,
+            postcondition_verified: true,
+        })
+    }
+}
+
+async fn restore_test_authority(
+    backend: &SqlxPostgresBackend,
+    sequence: Sequence,
+    now: u64,
+) -> TestResult<AuthorityCommitContext> {
+    let prior = backend
+        .load_authority_state()
+        .await?
+        .ok_or("missing prior authority")?;
+    let registry = Arc::new(InMemoryEpochRegistry::default());
+    let epoch = prior.epoch.checked_next().ok_or("test epoch exhausted")?;
+    registry.record_epoch(prior.authority_id, epoch)?;
+    let controller = AuthorityController::new(prior, AuthorityPromotionPolicy::default())
+        .with_epoch_registry(registry.clone());
+    let transition = controller.promote_to_recorded_epoch(
+        PromotionRequest {
+            class: PromotionClass::RestoredTimeline,
+            reason: TransitionReason::PointInTimeRestore,
+            evidence: PromotionEvidence {
+                old_primary_externally_fenced: true,
+                replication_lag: None,
+                journal_continuity: false,
+                operation_ledger_continuity: false,
+                audit_continuity: false,
+                authority_metadata_continuity: false,
+                scope_metadata_continuity: false,
+                snapshot_catalog_consistent: false,
+                governance_reconciled: true,
+                side_effect_status_known: true,
+            },
+            allow_data_loss: true,
+            manually_approved: true,
+            new_instance_id: AuthorityInstanceId::new(),
+            created_at_unix_ms: now,
+        },
+        Some(sequence),
+        sequence,
+        epoch,
+    )?;
+    backend
+        .record_restore_epoch_transition(prior, transition.state, transition.transition)
+        .await?;
+    let serving = backend
+        .complete_restore_recovery(
+            transition.state,
+            RecoveryVerification {
+                authority_metadata_valid: true,
+                journal_consistent: true,
+                operation_ledger_consistent: true,
+                audit_chain_valid: true,
+                governance_reconciled: true,
+                scope_metadata_valid: true,
+                snapshot_strategy_ready: true,
+                side_effect_status_known: true,
+                external_epoch_valid: true,
+            },
+            registry.clone(),
+            now + 1,
+        )
+        .await?;
+    Ok(
+        AuthorityController::new(serving, AuthorityPromotionPolicy::default())
+            .with_epoch_registry(registry)
+            .authorize_write()?,
+    )
 }

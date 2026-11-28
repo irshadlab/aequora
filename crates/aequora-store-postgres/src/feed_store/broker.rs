@@ -1,18 +1,19 @@
 //! Minimized broker publication through a durable feed checkpoint outbox.
 
+use aequora_authority::admin::{AdminOperationId, AdminTarget};
 use aequora_protocol::feed::{
     AckRequest, BrokerAdapter, BrokerReceipt, ConsumerCursor, ConsumerId, ConsumerLease,
     ConsumerRegistration, DeliveryMode, FeedBatch, FeedBatchManifest, FeedError, FeedVisibility,
     IntegrationEvent,
 };
-use aequora_types::{EventId, Sequence};
+use aequora_types::{AuthorityEpoch, EventId, Sequence, TenantId};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 
 use super::{
-    PostgresFeedProjection, PostgresFeedStore, db_error, lock_consumer, number, require_active,
-    unsigned,
+    PostgresFeedProjection, PostgresFeedStore, db_error, encode, lock_consumer, number, recovery,
+    require_active, unsigned,
 };
 
 pub(crate) const MIGRATION_0021: &str = r"
@@ -41,6 +42,65 @@ CREATE INDEX aequora_feed_broker_pending
 
 const MAX_PUBLICATION_BYTES: usize = 1024 * 1024;
 const MAX_PUBLICATION_ID_BYTES: usize = 1_024;
+
+pub(crate) const MIGRATION_0022: &str = r"
+ALTER TABLE aequora_feed_broker_outbox ADD COLUMN recovery_operation_id uuid
+    REFERENCES aequora_admin_operations(operation_id);
+ALTER TABLE aequora_feed_broker_outbox ADD COLUMN recovery_digest bytea;
+CREATE UNIQUE INDEX aequora_feed_broker_recovery_operation
+    ON aequora_feed_broker_outbox (recovery_operation_id) WHERE recovery_operation_id IS NOT NULL;
+ALTER TABLE aequora_feed_broker_outbox ADD CONSTRAINT aequora_feed_broker_recovery_evidence
+    CHECK ((recovery_operation_id IS NULL AND recovery_digest IS NULL) OR
+           (recovery_operation_id IS NOT NULL AND recovery_digest IS NOT NULL
+            AND octet_length(recovery_digest)=32 AND receipt IS NOT NULL));
+";
+
+/// Exact broker receipt proposed for review against a prior-epoch outbox head.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct BrokerOutboxRecovery {
+    pub boundary: ConsumerCursor,
+    pub tenant: TenantId,
+    pub destination: String,
+    pub manifest: FeedBatchManifest,
+    pub receipt: BrokerReceipt,
+    pub admin_operation_id: AdminOperationId,
+    pub authorized_by: String,
+}
+
+impl BrokerOutboxRecovery {
+    /// The target for a reviewed `AdminCommand::ResetConsumer` action.
+    pub fn admin_target(&self) -> Result<AdminTarget, FeedError> {
+        self.digest().map(|digest| self.target(digest))
+    }
+
+    fn target(&self, digest: [u8; 32]) -> AdminTarget {
+        AdminTarget {
+            kind: "consumer-broker-receipt-recovery".to_owned(),
+            id: format!(
+                "{}:{}",
+                self.boundary.consumer_id.as_uuid(),
+                hex::encode(digest)
+            ),
+            tenant_id: Some(self.tenant),
+        }
+    }
+
+    fn digest(&self) -> Result<[u8; 32], FeedError> {
+        if self.admin_operation_id.as_uuid().is_nil()
+            || self.authorized_by.trim().is_empty()
+            || self.destination.trim().is_empty()
+            || self.destination.len() > 256
+            || self.receipt.publication_id.len() > MAX_PUBLICATION_ID_BYTES
+            || self.receipt.accepted_event_ids.len() > super::journal::MAX_SCAN_EVENTS
+        {
+            return Err(FeedError::ResetNotAuthorized);
+        }
+        Ok(blake3::derive_key(
+            "aequora/feed-broker-receipt-recovery/v1",
+            &encode(self)?,
+        ))
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Publication {
@@ -233,12 +293,7 @@ impl PostgresFeedStore {
         if !row.try_get::<bool, _>("attempting").map_err(db_error)? {
             return Err(FeedError::BrokerPublicationNotDurable);
         }
-        receipt.validate(&publication.events)?;
-        if receipt.publication_id.len() > MAX_PUBLICATION_ID_BYTES {
-            return Err(FeedError::LimitExceeded("broker publication ID"));
-        }
-        let bytes =
-            postcard::to_allocvec(&receipt).map_err(|_| FeedError::BrokerPublicationNotDurable)?;
+        let bytes = publication.receipt_bytes(&receipt)?;
         if let Some(saved) = row
             .try_get::<Option<Vec<u8>>, _>("receipt")
             .map_err(db_error)?
@@ -262,6 +317,87 @@ impl PostgresFeedStore {
         tx.commit().await.map_err(db_error)
     }
 
+    /// Resolves an attempted prior-epoch head with an independently approved exact broker
+    /// receipt. This preserves the cursor, performs no delivery, and supports exact replay.
+    pub async fn recover_broker_outbox(
+        &self,
+        review: &BrokerOutboxRecovery,
+    ) -> Result<(), FeedError> {
+        let boundary = review.boundary;
+        self.verify_broker_lineage(boundary)?;
+        if boundary.authority_epoch == self.authority.epoch {
+            return Err(FeedError::ResetNotAuthorized);
+        }
+        let digest = review.digest()?;
+        let admin = review.admin_operation_id.as_uuid();
+        let mut tx = self.transaction().await?;
+        let current = lock_consumer(&mut tx, boundary.consumer_id).await?;
+        self.verify_broker_lineage(current.cursor)?;
+        if current.tenant != review.tenant {
+            return Err(FeedError::TenantDenied);
+        }
+        let row = sqlx::query(
+            "SELECT payload,digest,receipt,recovery_operation_id,recovery_digest
+             FROM aequora_feed_broker_outbox
+             WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3 FOR UPDATE",
+        )
+        .bind(boundary.consumer_id.as_uuid())
+        .bind(number(boundary.authority_epoch.get())?)
+        .bind(number(boundary.sequence.0)?)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_error)?
+        .ok_or(FeedError::MissingRecoveryBoundary)?;
+        let publication = decode_publication(&row, boundary)?;
+        if publication.destination != review.destination || publication.manifest != review.manifest
+        {
+            return Err(FeedError::ResetNotAuthorized);
+        }
+        let receipt = publication.receipt_bytes(&review.receipt)?;
+        if let Some(saved) = row
+            .try_get::<Option<Vec<u8>>, _>("receipt")
+            .map_err(db_error)?
+        {
+            let saved_admin: Option<uuid::Uuid> =
+                row.try_get("recovery_operation_id").map_err(db_error)?;
+            let saved_digest: Option<Vec<u8>> = row.try_get("recovery_digest").map_err(db_error)?;
+            if saved == receipt
+                && saved_admin == Some(admin)
+                && saved_digest.as_deref() == Some(digest.as_slice())
+            {
+                return Ok(());
+            }
+            return Err(FeedError::ResetNotAuthorized);
+        }
+        let Some((head, true)) = load_head(&mut tx, current.cursor).await? else {
+            return Err(FeedError::BrokerPublicationNotDurable);
+        };
+        if head.cursor != boundary {
+            return Err(FeedError::CheckpointConflict);
+        }
+        recovery::verify_consumer_admin_review(
+            &mut tx,
+            admin,
+            &review.authorized_by,
+            review.target(digest),
+        )
+        .await?;
+        sqlx::query(
+            "UPDATE aequora_feed_broker_outbox SET receipt=$4,recovery_operation_id=$5,recovery_digest=$6
+             WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3",
+        )
+        .bind(boundary.consumer_id.as_uuid())
+        .bind(number(boundary.authority_epoch.get())?)
+        .bind(number(boundary.sequence.0)?)
+        .bind(receipt)
+        .bind(admin)
+        .bind(digest.as_slice())
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        tx.commit().await.map_err(db_error)
+    }
+
     /// Reads the unresolved head for a trusted host's reconciliation workflow.
     pub async fn pending_broker_outbox(
         &self,
@@ -269,7 +405,7 @@ impl PostgresFeedStore {
     ) -> Result<Option<PendingBrokerPublication>, FeedError> {
         let mut tx = self.transaction().await?;
         let current = lock_consumer(&mut tx, consumer).await?;
-        self.verify_timeline(&current.cursor)?;
+        self.verify_broker_lineage(current.cursor)?;
         let status = load_head(&mut tx, current.cursor)
             .await?
             .map(|(publication, attempting)| PendingBrokerPublication {
@@ -287,6 +423,15 @@ impl PostgresFeedStore {
         Ok(status)
     }
 
+    fn verify_broker_lineage(&self, cursor: ConsumerCursor) -> Result<(), FeedError> {
+        if cursor.authority_id != self.authority.authority_id
+            || cursor.authority_epoch > self.authority.epoch
+        {
+            return Err(FeedError::AuthorityRollback);
+        }
+        Ok(())
+    }
+
     async fn begin_broker_attempt(
         &self,
         consumer: ConsumerId,
@@ -301,6 +446,7 @@ impl PostgresFeedStore {
             return Ok(None);
         };
         let cursor = publication.cursor;
+        self.verify_timeline(&cursor)?;
         if attempting || cursor.sequence > current.cursor.sequence {
             return Err(FeedError::BrokerPublicationNotDurable);
         }
@@ -331,12 +477,13 @@ async fn load_head(
          WHERE consumer_id=$1 AND receipt IS NULL ORDER BY authority_epoch,through_sequence LIMIT 1 FOR UPDATE",
     ).bind(cursor.consumer_id.as_uuid()).fetch_optional(&mut **tx).await.map_err(db_error)?;
     let Some(row) = row else { return Ok(None) };
-    if row.try_get::<i64, _>("authority_epoch").map_err(db_error)?
-        != number(cursor.authority_epoch.get())?
-    {
-        return Err(FeedError::MissingRecoveryBoundary);
+    let epoch = AuthorityEpoch::new(unsigned(row.try_get("authority_epoch").map_err(db_error)?)?)
+        .map_err(|_| FeedError::WrongEpochOrOrder)?;
+    if epoch > cursor.authority_epoch {
+        return Err(FeedError::AuthorityRollback);
     }
     let cursor = ConsumerCursor {
+        authority_epoch: epoch,
         sequence: Sequence(unsigned(
             row.try_get("through_sequence").map_err(db_error)?,
         )?),
@@ -347,6 +494,16 @@ async fn load_head(
         publication,
         row.try_get("attempting").map_err(db_error)?,
     )))
+}
+
+impl Publication {
+    fn receipt_bytes(&self, receipt: &BrokerReceipt) -> Result<Vec<u8>, FeedError> {
+        if receipt.publication_id.len() > MAX_PUBLICATION_ID_BYTES {
+            return Err(FeedError::LimitExceeded("broker publication ID"));
+        }
+        receipt.validate(&self.events)?;
+        postcard::to_allocvec(receipt).map_err(|_| FeedError::BrokerPublicationNotDurable)
+    }
 }
 
 fn verify_publication(

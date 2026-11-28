@@ -22,8 +22,8 @@ pub(crate) use archive::{
     ArchiveCompactionProof, MIGRATION_0019, MIGRATION_0020, archive_compaction_limit,
 };
 pub use archive::{PreparedFeedArchive, PublishedFeedArchive};
-pub(crate) use broker::MIGRATION_0021;
-pub use broker::PendingBrokerPublication;
+pub use broker::{BrokerOutboxRecovery, PendingBrokerPublication};
+pub(crate) use broker::{MIGRATION_0021, MIGRATION_0022};
 pub use recovery::{
     FeedResetBounds, PostgresFeedReplayProjection, PostgresFeedSnapshotProjection,
     PostgresFeedStagedProjection, StagedRebuildPage, StagedRebuildProgress, replay_reset_target,
