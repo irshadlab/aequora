@@ -21,7 +21,7 @@ pub use recovery::{
     PostgresFeedStagedProjection, StagedRebuildPage, StagedRebuildProgress, replay_reset_target,
     skip_reset_target, snapshot_reset_target,
 };
-pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012, MIGRATION_0014};
+pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012, MIGRATION_0014, MIGRATION_0016};
 
 pub(crate) const MIGRATION_0010: &str = r"
 CREATE TABLE aequora_feed_consumers (
@@ -70,6 +70,7 @@ struct ConsumerRow {
     cursor: ConsumerCursor,
     lease: Option<ConsumerLease>,
     token: u64,
+    bootstrap_snapshot: Option<aequora_types::SnapshotId>,
 }
 
 impl PostgresFeedStore {
@@ -180,6 +181,9 @@ impl PostgresFeedStore {
         let mut current = lock_consumer(&mut tx, consumer).await?;
         self.verify_timeline(&current.cursor)?;
         if current.registration.status == ConsumerStatus::Rebuilding {
+            return Err(FeedError::InvalidStatusTransition);
+        }
+        if current.bootstrap_snapshot.is_some() && next != ConsumerStatus::Disabled {
             return Err(FeedError::InvalidStatusTransition);
         }
         if current.registration.status != expected {
@@ -329,7 +333,11 @@ impl ConsumerStore for PostgresFeedStore {
     }
 
     async fn cursor(&self, consumer: ConsumerId) -> Result<Option<ConsumerCursor>, FeedError> {
-        Ok(self.load_consumer(consumer).await?.map(|row| row.cursor))
+        Ok(self
+            .load_consumer(consumer)
+            .await?
+            .filter(|row| row.bootstrap_snapshot.is_none())
+            .map(|row| row.cursor))
     }
 
     async fn claim(
@@ -545,6 +553,10 @@ fn decode_consumer(row: &PgRow) -> Result<ConsumerRow, FeedError> {
         cursor,
         lease,
         token,
+        bootstrap_snapshot: row
+            .try_get::<Option<uuid::Uuid>, _>("bootstrap_snapshot_id")
+            .map_err(db_error)?
+            .map(aequora_types::SnapshotId::from_uuid),
     })
 }
 

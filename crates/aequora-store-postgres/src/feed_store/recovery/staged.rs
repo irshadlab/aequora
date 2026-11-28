@@ -78,6 +78,12 @@ const MAX_PAGE_ROWS: i64 = 256;
 const MAX_PAGE_BYTES: i64 = 4 * 1024 * 1024;
 const MAX_REBUILD_BATCH_PAGES: u8 = 16;
 
+pub(crate) const MIGRATION_0016: &str = r"
+ALTER TABLE aequora_feed_consumers ADD COLUMN bootstrap_snapshot_id uuid;
+ALTER TABLE aequora_feed_consumers ADD CONSTRAINT aequora_feed_bootstrap_pending
+    CHECK (bootstrap_snapshot_id IS NULL OR (offset_sequence=0 AND worker_id IS NULL));
+";
+
 impl PostgresFeedStore {
     /// Creates or resumes durable staging for an exact reviewed snapshot reset.
     pub async fn begin_staged_rebuild(
