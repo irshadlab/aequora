@@ -35,6 +35,14 @@ Returned claims must match the actual batch limit and pass lease, payload versio
 worker, and region checks. Failed validation leaves recovery to the durable store's lease policy.
 `JobRegistry::register` preserves the existing descriptor on duplicate registration.
 
+`JobWorkerPlanner::run_local_worker` uses `LocalJobWorkerHost` for class permits, the clock,
+timers, wake hints, and shutdown. It stops claiming on shutdown and lets an in-flight attempt
+finish within its existing budget. Unavailable storage and lost leases or fences back off before
+another poll. `PostgresScheduleStore::materialize_due` runs one bounded scheduler pass.
+`PostgresSideEffectStore::project_pending_jobs` projects one tenant's bounded page of committed
+intents through the existing fenced transaction. The job factories run outside the transaction
+and perform no external effects.
+
 For a fixed interval, `RunImmediately` materializes the oldest due instant and coalescing uses
 the latest due instant. `Skip` advances a backlog without materializing it. `RunAll` consumes
 the oldest due instants in bounded batches of at most 64, keeping the remainder durable.
@@ -43,8 +51,8 @@ policy when needed.
 
 ## Remaining / Left & Environment Gates
 
-**Repository and host integration.** The host still supplies worker, scheduler and outbox loops,
-workflow timers and events, provider adapters and bulkheads, tenant and provider routing, and
+**Repository and host integration.** The host supplies worker runtime hooks, scheduler and outbox
+poll cadence and discovery, workflow timers and events, provider adapters and bulkheads, tenant and provider routing, and
 command mapping and submission through its authority operation pipeline. Expired external jobs
 remain quarantined until released through the reviewed admin path.
 The workflow store rejects transition actions that would emit an authoritative operation
@@ -59,6 +67,11 @@ authorization. The reusable safety contracts and failure models run in the focus
 recovery and capacity against the deployed stores and providers.
 
 ## Verification
+
+`local_worker_waits_for_capacity_and_drains_its_fenced_attempt` covers waiting without capacity,
+a bounded claim, fenced completion, and stop-claiming. The `postgres_jobs` suite exercises
+scheduler factory failure, competing scheduler passes, and provider job projection from a
+committed intent before provider execution.
 
 ```text
 CARGO_BUILD_JOBS=1 cargo test -p aequora-authority
