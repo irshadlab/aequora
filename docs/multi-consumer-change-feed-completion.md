@@ -108,6 +108,11 @@ This document records implementation locations and verification only.
   `confirm_broker_outbox` stores the exact verified receipt. Ambiguous attempts remain durable,
   block subsequent publications, and are never automatically resent. Exact confirmation
   replay preserves the original receipt.
+- Migration 0022 lets `PostgresFeedStore::pending_broker_outbox` expose a prior-epoch
+  head for review. `BrokerOutboxRecovery::admin_target` binds the tenant, original cursor,
+  destination, manifest and exact receipt to an independently approved admin operation.
+  `PostgresFeedStore::recover_broker_outbox` records the receipt and approval digest together
+  under the current authority fence. It leaves the consumer cursor unchanged and performs no delivery.
 
 ## Remaining / Left & Environment Gates
 
@@ -120,8 +125,8 @@ the bounded rebuild pass,
 automatic cursor mapping across epochs, partitioned and
 cross-scope delivery and deployment integration for retention reviews remain open. Broker
 hosts provide authorized event minimization, real destination adapters, timeouts, and receipt
-lookup. The current reconciliation API requires positive delivery evidence. A reviewed retry
-after confirmed non-delivery and recovery of unresolved prior-epoch broker rows remain open.
+lookup. The reconciliation API requires positive delivery evidence. Reviewed retry after
+confirmed non-delivery and the disposition of unattempted prior-epoch publications remain open.
 An unresolved row blocks later publication. The internal archive API requires a host-authorized immutable
 object store, retention policy, and residency controls. Host scheduling for archive replay
 and compaction remains open. External delivery uses the minimized
@@ -151,6 +156,9 @@ The live PostgreSQL broker outbox case uses a test broker and checks canonical e
 refusal of ordinary checkpoints after route adoption, rejected cross-tenant events and
 wrong destinations, ambiguous-delivery preservation across reopen, receipt reconciliation,
 and release of the next publication in order.
+`verify_prior_epoch_recovery` exercises a persisted authority transition, inspection of the
+historical head, refusal of direct dispatch and confirmation, independent approval through
+`AdminService`, altered-review refusal, and exact replay with the original cursor preserved.
 
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with
 `AEQUORA_TEST_POSTGRES_FEED_URL` against a dedicated database. It covers tenant and scope

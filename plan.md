@@ -152,7 +152,9 @@ difference between framework behavior and completed integrations.
   automatic cross-epoch cursor mapping, partitioned and cross-scope
   feeds, deployment integration for pin reviews and archive object storage, broker adapters
   and receipt lookup, and host scheduling for archive replay and compaction remain. The broker
-  outbox still needs reviewed retry after confirmed non-delivery and rules for prior-epoch recovery.
+  outbox still needs reviewed retry after confirmed non-delivery and a disposition policy for
+  unattempted prior-epoch rows. An independently approved exact receipt now resolves an
+  attempted prior-epoch head without changing the consumer cursor.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
   remain deferred under the database interoperability spec. The per-part reports give the
   remaining host and optional feature boundaries.
@@ -196,6 +198,8 @@ difference between framework behavior and completed integrations.
 - Part 28 adds transactional archive replay for lagging consumers in the same scope and epoch.
 - Part 28 adds a durable PostgreSQL broker outbox, exact receipt reconciliation, and ordered
   publication that stops at an ambiguous attempt.
+- Part 28 adds reviewed reconciliation of a prior-epoch broker receipt under the current
+  authority fence. The approval and receipt commit together without advancing the cursor.
 
 ### November 27, 2026 reconciliation
 
