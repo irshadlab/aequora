@@ -4,12 +4,17 @@ use aequora_authority::admin::{AdminOperationId, AdminTarget};
 use aequora_protocol::feed::{
     AckRequest, BrokerAdapter, BrokerReceipt, ConsumerCursor, ConsumerId, ConsumerLease,
     ConsumerRegistration, DeliveryMode, FeedBatch, FeedBatchManifest, FeedError, FeedVisibility,
-    IntegrationEvent,
+    FencedBrokerAttempt, IntegrationEvent,
 };
 use aequora_types::{AuthorityEpoch, EventId, Sequence, TenantId};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
+use uuid::Uuid;
+
+mod retry;
+pub use retry::BrokerRetryReview;
+pub(crate) use retry::MIGRATION_0023;
 
 use super::{
     PostgresFeedProjection, PostgresFeedStore, db_error, encode, lock_consumer, number, recovery,
@@ -108,6 +113,24 @@ struct Publication {
     destination: String,
     manifest: FeedBatchManifest,
     events: Vec<IntegrationEvent>,
+}
+
+struct BrokerHead {
+    publication: Publication,
+    attempting: bool,
+    attempt_id: Option<Uuid>,
+    retry_authorized: bool,
+}
+
+impl Publication {
+    fn attempt(&self, id: Uuid) -> FencedBrokerAttempt {
+        FencedBrokerAttempt {
+            id,
+            boundary: self.cursor,
+            destination: self.destination.clone(),
+            manifest: self.manifest.clone(),
+        }
+    }
 }
 
 struct BrokerOutbox<'a> {
@@ -252,7 +275,10 @@ impl PostgresFeedStore {
         destination: &str,
         broker: &dyn BrokerAdapter,
     ) -> Result<Option<ConsumerCursor>, FeedError> {
-        let Some(publication) = self.begin_broker_attempt(consumer, destination).await? else {
+        let Some(publication) = self
+            .begin_broker_attempt(consumer, destination, None)
+            .await?
+        else {
             return Ok(None);
         };
         let receipt = broker
@@ -271,12 +297,23 @@ impl PostgresFeedStore {
         destination: &str,
         receipt: BrokerReceipt,
     ) -> Result<(), FeedError> {
+        self.confirm_broker_attempt(boundary, destination, None, receipt)
+            .await
+    }
+
+    async fn confirm_broker_attempt(
+        &self,
+        boundary: ConsumerCursor,
+        destination: &str,
+        attempt: Option<&FencedBrokerAttempt>,
+        receipt: BrokerReceipt,
+    ) -> Result<(), FeedError> {
         self.verify_timeline(&boundary)?;
         let mut tx = self.transaction().await?;
         let current = lock_consumer(&mut tx, boundary.consumer_id).await?;
         self.verify_timeline(&current.cursor)?;
         let row = sqlx::query(
-            "SELECT payload,digest,attempting,receipt FROM aequora_feed_broker_outbox
+            "SELECT payload,digest,attempting,attempt_id,retry_authorized,receipt FROM aequora_feed_broker_outbox
              WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3 FOR UPDATE",
         )
         .bind(boundary.consumer_id.as_uuid())
@@ -290,8 +327,19 @@ impl PostgresFeedStore {
         if publication.destination != destination {
             return Err(FeedError::VisibilityDenied);
         }
-        if !row.try_get::<bool, _>("attempting").map_err(db_error)? {
+        if !row.try_get::<bool, _>("attempting").map_err(db_error)?
+            || row
+                .try_get::<Option<Uuid>, _>("attempt_id")
+                .map_err(db_error)?
+                != attempt.map(|attempt| attempt.id)
+            || row
+                .try_get::<bool, _>("retry_authorized")
+                .map_err(db_error)?
+        {
             return Err(FeedError::BrokerPublicationNotDurable);
+        }
+        if attempt.is_some_and(|attempt| attempt.manifest != publication.manifest) {
+            return Err(FeedError::CheckpointConflict);
         }
         let bytes = publication.receipt_bytes(&receipt)?;
         if let Some(saved) = row
@@ -369,7 +417,13 @@ impl PostgresFeedStore {
             }
             return Err(FeedError::ResetNotAuthorized);
         }
-        let Some((head, true)) = load_head(&mut tx, current.cursor).await? else {
+        let Some(BrokerHead {
+            publication: head,
+            attempting: true,
+            retry_authorized: false,
+            ..
+        }) = load_head(&mut tx, current.cursor).await?
+        else {
             return Err(FeedError::BrokerPublicationNotDurable);
         };
         if head.cursor != boundary {
@@ -406,9 +460,12 @@ impl PostgresFeedStore {
         let mut tx = self.transaction().await?;
         let current = lock_consumer(&mut tx, consumer).await?;
         self.verify_broker_lineage(current.cursor)?;
-        let status = load_head(&mut tx, current.cursor)
-            .await?
-            .map(|(publication, attempting)| PendingBrokerPublication {
+        let status = load_head(&mut tx, current.cursor).await?.map(
+            |BrokerHead {
+                 publication,
+                 attempting,
+                 ..
+             }| PendingBrokerPublication {
                 cursor: publication.cursor,
                 destination: publication.destination,
                 manifest: publication.manifest,
@@ -418,7 +475,8 @@ impl PostgresFeedStore {
                     .map(|event| event.event_id)
                     .collect(),
                 attempting,
-            });
+            },
+        );
         tx.commit().await.map_err(db_error)?;
         Ok(status)
     }
@@ -436,44 +494,49 @@ impl PostgresFeedStore {
         &self,
         consumer: ConsumerId,
         destination: &str,
+        attempt_id: Option<Uuid>,
     ) -> Result<Option<Publication>, FeedError> {
         let mut tx = self.transaction().await?;
         let current = lock_consumer(&mut tx, consumer).await?;
         self.verify_timeline(&current.cursor)?;
         require_active(current.registration.status)?;
-        let Some((publication, attempting)) = load_head(&mut tx, current.cursor).await? else {
+        let Some(head) = load_head(&mut tx, current.cursor).await? else {
             tx.commit().await.map_err(db_error)?;
             return Ok(None);
         };
-        let cursor = publication.cursor;
+        let cursor = head.publication.cursor;
         self.verify_timeline(&cursor)?;
-        if attempting || cursor.sequence > current.cursor.sequence {
+        if (head.attempting && !head.retry_authorized)
+            || cursor.sequence > current.cursor.sequence
+            || (head.attempt_id.is_some() && attempt_id.is_none())
+        {
             return Err(FeedError::BrokerPublicationNotDurable);
         }
-        if publication.destination != destination {
+        if head.publication.destination != destination {
             return Err(FeedError::VisibilityDenied);
         }
         sqlx::query(
-            "UPDATE aequora_feed_broker_outbox SET attempting=TRUE
+            "UPDATE aequora_feed_broker_outbox SET attempting=TRUE,attempt_id=$4,retry_authorized=FALSE
              WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3",
         )
         .bind(consumer.as_uuid())
         .bind(number(cursor.authority_epoch.get())?)
         .bind(number(cursor.sequence.0)?)
+        .bind(attempt_id)
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
         tx.commit().await.map_err(db_error)?;
-        Ok(Some(publication))
+        Ok(Some(head.publication))
     }
 }
 
 async fn load_head(
     tx: &mut Transaction<'_, Postgres>,
     cursor: ConsumerCursor,
-) -> Result<Option<(Publication, bool)>, FeedError> {
+) -> Result<Option<BrokerHead>, FeedError> {
     let row = sqlx::query(
-        "SELECT authority_epoch,through_sequence,payload,digest,attempting FROM aequora_feed_broker_outbox
+        "SELECT authority_epoch,through_sequence,payload,digest,attempting,attempt_id,retry_authorized FROM aequora_feed_broker_outbox
          WHERE consumer_id=$1 AND receipt IS NULL ORDER BY authority_epoch,through_sequence LIMIT 1 FOR UPDATE",
     ).bind(cursor.consumer_id.as_uuid()).fetch_optional(&mut **tx).await.map_err(db_error)?;
     let Some(row) = row else { return Ok(None) };
@@ -490,10 +553,12 @@ async fn load_head(
         ..cursor
     };
     let publication = decode_publication(&row, cursor)?;
-    Ok(Some((
+    Ok(Some(BrokerHead {
         publication,
-        row.try_get("attempting").map_err(db_error)?,
-    )))
+        attempting: row.try_get("attempting").map_err(db_error)?,
+        attempt_id: row.try_get("attempt_id").map_err(db_error)?,
+        retry_authorized: row.try_get("retry_authorized").map_err(db_error)?,
+    }))
 }
 
 impl Publication {

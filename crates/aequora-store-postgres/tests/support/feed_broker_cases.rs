@@ -19,6 +19,9 @@ use std::{
 };
 use tokio::runtime::Handle;
 
+#[path = "feed_broker_retry_cases.rs"]
+mod retry_cases;
+
 const DESTINATION: &str = "test-broker/topic";
 
 struct Broker {
@@ -79,7 +82,12 @@ pub(super) async fn verify(
         .commit_operation(commit(authority, tenant, scope, 3)?)
         .await?;
     let third = enqueue(&store, second, &lease, &spec, &policy).await?;
-    verify_prior_epoch_recovery(backend, authority, third, tenant).await
+    retry_cases::verify(backend, authority, third, tenant).await?;
+    backend
+        .commit_operation(commit(authority, tenant, scope, 4)?)
+        .await?;
+    let fourth = enqueue(&store, third, &lease, &spec, &policy).await?;
+    verify_prior_epoch_recovery(backend, authority, fourth, tenant).await
 }
 
 async fn enqueue(
