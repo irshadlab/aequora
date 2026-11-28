@@ -1290,6 +1290,40 @@ pub trait BrokerAdapter: Send + Sync {
     ) -> Result<BrokerReceipt, FeedError>;
 }
 
+/// A publication attempt whose ID is committed before any external call.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FencedBrokerAttempt {
+    pub id: Uuid,
+    pub boundary: ConsumerCursor,
+    pub destination: String,
+    pub manifest: FeedBatchManifest,
+}
+
+/// Evidence that the attempt accepted zero events and is permanently barred from acceptance.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BrokerNonDeliveryProof {
+    pub attempt: FencedBrokerAttempt,
+    pub evidence_id: String,
+}
+
+/// Opt-in contract for brokers that can permanently fence a previously started attempt.
+#[async_trait]
+pub trait FencedBrokerAdapter: Send + Sync {
+    /// Publishes under the supplied attempt ID. A fenced ID must never accept delivery.
+    async fn publish_fenced(
+        &self,
+        attempt: &FencedBrokerAttempt,
+        events: &[IntegrationEvent],
+    ) -> Result<BrokerReceipt, FeedError>;
+
+    /// Atomically checks that zero events were accepted and permanently fences this ID,
+    /// including delayed requests. Missing or partial receipt information is insufficient.
+    async fn fence_non_delivery(
+        &self,
+        attempt: &FencedBrokerAttempt,
+    ) -> Result<BrokerNonDeliveryProof, FeedError>;
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct BrokerReceipt {
     pub publication_id: String,
