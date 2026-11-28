@@ -68,6 +68,12 @@ This document records implementation locations and verification only.
   serialize on the same scope row. The configured pin age sets a database-time deadline.
   Disabling the consumer releases the pin. If history is lost after expiry, the consumer
   reports `PinnedHistoryLost` and keeps its cursor.
+- `PostgresFeedStore::retention_pin_boundary` supplies evidence for an exact renewal review.
+  `RetentionPinRenewal::admin_target` binds the tenant, scope, cursor, old expiry, and
+  proposed expiry to a two-person admin action. `renew_retention_pin` holds the scope
+  floor lock, enforces the configured age with database time, and commits the new expiry
+  with a migration 0017 receipt. Exact replay returns the recorded expiry without
+  extending it. A cursor below the retained floor cannot be pinned again.
 
 ## Remaining / Left & Environment Gates
 
@@ -78,7 +84,7 @@ Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
 automatic cursor mapping across epochs, partitioned and
-cross-scope delivery, retention-review renewal tooling, broker receipt integration, and archive
+cross-scope delivery, deployment integration for retention reviews, broker receipt integration, and archive
 storage remain open. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority. Archived and external event delivery still use the minimized
 integration-event contract.
@@ -87,6 +93,9 @@ integration-event contract.
 10–100-consumer load campaign against the deployed store, replicas, and any brokers.
 
 ## Verification record
+
+`verify_pin_renewal` exercises review, exact replay, compaction with the renewed pin, and
+refusal after compaction removes required history.
 
 `FeedArchiveSegment::verify` checks actual payload bytes, unique event IDs, complete sequence
 coverage, and the expected epoch in addition to the manifest digest.
