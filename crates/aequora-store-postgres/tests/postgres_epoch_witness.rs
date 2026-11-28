@@ -5,7 +5,9 @@ use aequora_authority::{
 };
 use aequora_protocol::ChangeKind;
 use aequora_store::{CommitOperation, CommitOutcome};
-use aequora_store_postgres::epoch_witness::{PostgresEpochWitness, install, record_epoch};
+use aequora_store_postgres::epoch_witness::{
+    PostgresEpochWitness, install, record_epoch, reserve_next_epoch,
+};
 use aequora_store_postgres::{PostgresBackend, SqlxPostgresBackend};
 use aequora_types::{
     ActorId, AuthorityEpoch, AuthorityId, AuthorityInstanceId, DeviceId, EntityId, EntityRef,
@@ -70,6 +72,62 @@ async fn dedicated_postgres_witness_is_monotonic_and_fences_live_controllers()
 }
 
 #[tokio::test]
+async fn witness_reservations_are_serialized_and_replay_safe()
+-> Result<(), Box<dyn std::error::Error>> {
+    let Ok(url) = std::env::var("AEQUORA_TEST_POSTGRES_WITNESS_URL") else {
+        eprintln!("skipped: AEQUORA_TEST_POSTGRES_WITNESS_URL is unset");
+        return Ok(());
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(3)
+        .connect(&url)
+        .await?;
+    install(&pool).await?;
+    let id = AuthorityId::new();
+    let baseline = AuthorityEpoch::new(3)?;
+    let first = OperationId::new();
+    let second = OperationId::new();
+    assert!(
+        reserve_next_epoch(&pool, id, first, baseline)
+            .await
+            .is_err()
+    );
+    record_epoch(&pool, id, baseline).await?;
+    let (left, right) = tokio::join!(
+        reserve_next_epoch(&pool, id, first, baseline),
+        reserve_next_epoch(&pool, id, second, baseline)
+    );
+    let (winner, epoch) = match (left, right) {
+        (Ok(epoch), Err(_)) => (first, epoch),
+        (Err(_), Ok(epoch)) => (second, epoch),
+        pair => panic!("exactly one epoch reservation should succeed: {pair:?}"),
+    };
+    assert_eq!(epoch, AuthorityEpoch::new(4)?);
+    pool.close().await;
+
+    let reopened = PgPoolOptions::new().connect(&url).await?;
+    assert_eq!(
+        reserve_next_epoch(&reopened, id, winner, baseline).await?,
+        epoch
+    );
+    assert!(
+        reserve_next_epoch(&reopened, id, winner, epoch)
+            .await
+            .is_err()
+    );
+    let latest = reserve_next_epoch(&reopened, id, OperationId::new(), epoch).await?;
+    assert_eq!(latest, AuthorityEpoch::new(5)?);
+    assert!(
+        reserve_next_epoch(&reopened, id, winner, baseline)
+            .await
+            .is_err()
+    );
+    let mut witness = PostgresEpochWitness::new(reopened, id, Duration::from_secs(60))?;
+    assert_eq!(witness.refresh().await?, latest);
+    Ok(())
+}
+
+#[tokio::test]
 async fn witnessed_restore_keeps_the_database_fence_through_tx_b()
 -> Result<(), Box<dyn std::error::Error>> {
     let (Ok(witness_url), Ok(authority_url)) = (
@@ -95,8 +153,9 @@ async fn witnessed_restore_keeps_the_database_fence_through_tx_b()
     verify_tx_b_holds_the_authority_lock(&backend, old_token).await?;
     assert!(backend.commit_operation(commit(None)?).await.is_err());
 
-    let epoch = AuthorityEpoch::new(4)?;
-    record_epoch(&pool, id, epoch).await?;
+    let highest = AuthorityEpoch::new(3)?;
+    record_epoch(&pool, id, highest).await?;
+    let epoch = reserve_next_epoch(&pool, id, OperationId::new(), highest).await?;
     witness.refresh().await?;
     let outcome = controller.promote_to_recorded_epoch(
         restore_request(),
