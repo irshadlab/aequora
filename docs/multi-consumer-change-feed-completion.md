@@ -120,6 +120,23 @@ This document records implementation locations and verification only.
   proof and arms one retry after the broker permanently fences the original ID with zero
   accepted events. Replacement uses a fresh ID for the same manifest and body. Exact review
   replay, legacy dispatch, and stale confirmations cannot cause delivery or cursor movement.
+- Migration 0024 adds `BrokerOutboxDisposition` and
+  `PostgresFeedStore::dispose_prior_broker_outbox`. The exact independently approved decision
+  binds the historical head, tenant, destination, minimized manifest, reason and evidence.
+  The consumer must declare `BestEffort` retention, `SkipWithAudit` failure policy and
+  `can_skip_history`. The head must be durably unattempted or match a provider-fenced
+  attempt with zero accepted events. The transaction records the review alongside the preserved
+  outbox intent and removes that row from pending delivery without advancing the cursor.
+  A retry approved before the epoch changed remains inspectable for historical disposition.
+- Migration 0025 adds `PostgresFeedStore::attest_feed_epoch_boundary` and
+  `continue_feed_epoch` for `ConsumerEpochRecoveryPolicy::ContinueIfMapped`. The attestation
+  binds the exact source cursor and registration to a digest of the complete unfiltered scope
+  prefix, including the recorded operation kind. Continuation checks the direct authority
+  transition, recomputes the proof after restore and verifies the first unread event belongs
+  to the active epoch if a tail exists. The cursor keeps its original sequence. Its new epoch,
+  old lease revocation, and the idempotent mapping receipt commit together. An eligible worker
+  claim performs the same check and records the new lease within that transaction. This path applies
+  to projections restored with the feed store that can continue at the proven boundary.
 
 ## Remaining / Left & Environment Gates
 
@@ -129,13 +146,16 @@ and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebui
 Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-automatic cursor mapping across epochs, partitioned and
-cross-scope delivery and deployment integration for retention reviews remain open. Broker
+cross-epoch attestation scheduling, continuation beyond 512 events or 8 MiB and after
+prefix compaction, partitioned and cross-scope delivery, and deployment integration for
+retention reviews remain open. A missing or mismatched proof requires an existing reviewed
+recovery path. Broker
 hosts provide authorized event minimization, real destination adapters, timeouts, and receipt
 lookup. Broker retry requires a destination that can atomically and durably exclude acceptance
 before fencing the old ID. Legacy attempted rows can only be confirmed with positive delivery
-evidence. Disposition of prior-epoch rows without a positive receipt remains open.
-An unresolved row blocks later publication. The internal archive API requires a host-authorized immutable
+evidence. Prior-epoch publications without an approved terminal disposition remain durable and
+block later publication. Destinations and reviewers must supply exact evidence when a previous
+attempt may have reached the broker. The internal archive API requires a host-authorized immutable
 object store, retention policy, and residency controls. Host scheduling for archive replay
 and compaction remains open. External delivery uses the minimized
 integration-event contract. Recovery can replace state from a verified snapshot in the
@@ -172,6 +192,14 @@ historical head, refusal of direct dispatch and confirmation, independent approv
 The fenced retry case in `feed_broker_retry_cases.rs` covers provider fencing, approval and exact
 replay, prevention of legacy dispatch, rejection of stale and altered receipts, and same-manifest
 retry with a fresh attempt ID. It uses an in-process broker with real PostgreSQL persistence.
+The historical disposition cases in `feed_broker_disposition_cases.rs` exercise both evidence
+paths after a persisted epoch transition. They verify rejection of an uncertain legacy
+attempt and a protected consumer, inspection of an approved retry across the transition,
+independent approval, exact replay, altered-review refusal,
+cursor preservation and retention of the original payload and decision.
+The epoch continuation cases in `feed_epoch_mapping_cases.rs` cover a persisted transition,
+refusal of a changed prefix, an unattested boundary and an unread old-epoch tail, revocation
+of the old lease, successful checkpointing in the new epoch, and an idempotent mapping replay.
 
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with
 `AEQUORA_TEST_POSTGRES_FEED_URL` against a dedicated database. It covers tenant and scope

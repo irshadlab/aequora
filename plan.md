@@ -106,7 +106,7 @@ difference between framework behavior and completed integrations.
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
-| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL scope feeds, reviewed recovery, transactional archive replay and compaction, and durable broker outbox receipts. Cross-epoch mapping, partitioned/global feeds, and deployed broker adapters and scheduling remain. |
+| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL scope feeds, attested epoch continuation, reviewed recovery, transactional archive replay and compaction, and durable broker outbox receipts. Mapping beyond the retained proof limits, partitioned/global feeds, and deployed broker adapters and scheduling remain. |
 | 7 | 29 | [Part 29](docs/schema-operation-registry-developer-governance-completion.md) | `registry` | Signed registry packages, hosted namespace allocation, macros and schema UI are deferred. |
 | 7 | 30 | [Part 30](docs/certification-conformance-ecosystem-completion.md) | `certification` | Target-bound certificates, reviewer keys and publishing/revocation custody. |
 | 8 | 31 | [Part 31](docs/android-ios-mobile-runtime-platform-completion.md) | `mobile` | Application OS bindings and physical Android/iOS target campaigns. |
@@ -149,12 +149,14 @@ difference between framework behavior and completed integrations.
   listener composition and real identity policy.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
-  automatic cross-epoch cursor mapping, partitioned and cross-scope
-  feeds, deployment integration for pin reviews and archive object storage, broker adapters
+  host scheduling for cross-epoch attestations, mapping for larger or compacted prefixes,
+  partitioned and cross-scope feeds, deployment integration for pin reviews and archive object storage, broker adapters
   and receipt lookup, and host scheduling for archive replay and compaction remain. The broker
   outbox supports independently reviewed prior-epoch receipts and retries of current-epoch
-  attempts irreversibly fenced before delivery. Disposition of unresolved prior-epoch rows and
-  integration of production adapters that implement the fencing contract remain open.
+  attempts irreversibly fenced before delivery. Independently reviewed skips can resolve a
+  historical best-effort head that never started or has exact provider fencing evidence.
+  Historical attempts with unresolved delivery and consumers without skip permission remain
+  blocked pending valid reconciliation. Production fencing adapter integration remains open.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
   remain deferred under the database interoperability spec. The per-part reports give the
   remaining host and optional feature boundaries.
@@ -204,6 +206,13 @@ difference between framework behavior and completed integrations.
 - Part 28 adds a reviewed retry for the current outbox head. Durable provider proof must show
   that the original attempt accepted zero events and can no longer accept delivery. An approval
   arms one new attempt without advancing the cursor or allowing legacy dispatch.
+- Part 28 adds a reviewed historical broker disposition for best-effort consumers with audited
+  skip permission. It retains the original publication and exact review under the active authority
+  fence and preserves the cursor.
+- Part 28 adds same-sequence continuation for an opted-in consumer across a direct, durable
+  authority transition. It compares a pre-transition proof of the complete retained prefix
+  before rebinding the cursor, revoking the old lease, and recording the mapping receipt.
+  An eligible worker claim commits continuation and the fresh lease together.
 
 ### November 27, 2026 reconciliation
 

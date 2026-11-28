@@ -64,6 +64,9 @@ with their feed checkpoint. `publish_next_broker_outbox` holds later exports beh
 ambiguous attempt until the host supplies the exact broker receipt. Prior-epoch confirmation
 records the independently approved receipt under the active authority fence. Reviewed retry
 requires a broker that can permanently fence the original attempt before accepting any events.
+Prior-epoch best-effort skips retain the exact approved decision and original publication.
+Opted-in consumers can continue across a direct authority transition with a verified retained
+journal prefix.
 Host runtime composition,
 concrete provider and broker adapters, receipt lookup, result commands, and application
 projectors still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
