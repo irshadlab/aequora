@@ -17,7 +17,9 @@ mod archive;
 mod journal;
 mod recovery;
 pub(crate) mod retention;
-pub(crate) use archive::MIGRATION_0019;
+pub(crate) use archive::{
+    ArchiveCompactionProof, MIGRATION_0019, MIGRATION_0020, archive_compaction_limit,
+};
 pub use archive::{PreparedFeedArchive, PublishedFeedArchive};
 pub use recovery::{
     FeedResetBounds, PostgresFeedReplayProjection, PostgresFeedSnapshotProjection,

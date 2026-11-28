@@ -1,10 +1,12 @@
 //! Governed, scope-bound internal feed archives.
 
 use aequora_adapter_sdk::object::ObjectStore;
+use aequora_authority::AuthorityCommitContext;
 use aequora_protocol::feed::{
     AckRequest, BatchLimits, ChangeFeedEvent, ConsumerCursor, ConsumerId, ConsumerLease,
     ConsumerStorageSurface, FeedArchiveSegment, FeedArchiveSegmentId, FeedBatch, FeedError,
 };
+use aequora_store::StoreError;
 use aequora_types::{AuthorityEpoch, AuthorityId, Sequence, SyncScopeId, TenantId};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,16 @@ CREATE TABLE aequora_feed_archive_receipts (
     through_sequence bigint NOT NULL CHECK (through_sequence > 0),
     receipt bytea NOT NULL CHECK (octet_length(receipt) <= 512),
     PRIMARY KEY (consumer_id, authority_epoch, through_sequence)
+);
+";
+
+pub(crate) const MIGRATION_0020: &str = r"
+CREATE TABLE aequora_feed_archive_requirements (
+    tenant_id uuid NOT NULL,
+    scope_id uuid NOT NULL,
+    consumer_id uuid NOT NULL REFERENCES aequora_feed_consumers(consumer_id),
+    residency_digest bytea NOT NULL CHECK (octet_length(residency_digest)=32),
+    PRIMARY KEY (tenant_id, scope_id)
 );
 ";
 
@@ -47,6 +59,95 @@ struct ArchiveReceipt {
     bytes: u64,
     digest: [u8; 32],
     event_root: [u8; 32],
+}
+
+pub(crate) struct ArchiveCompactionProof {
+    authority: AuthorityCommitContext,
+    receipt: ArchiveReceipt,
+}
+
+impl ArchiveCompactionProof {
+    pub(crate) const fn authority(&self) -> AuthorityCommitContext {
+        self.authority
+    }
+}
+
+/// Checks archive policy under the floor lock before the ordinary retention limits are applied.
+pub(crate) async fn archive_compaction_limit(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    requested: i64,
+    proof: Option<&ArchiveCompactionProof>,
+) -> Result<Option<i64>, StoreError> {
+    let policy: Option<(uuid::Uuid, Vec<u8>)> = sqlx::query_as(
+        "SELECT consumer_id,residency_digest FROM aequora_feed_archive_requirements
+         WHERE tenant_id=$1 AND scope_id=$2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(scope.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::postgres_error)?;
+    let Some((consumer, residency)) = policy else {
+        if proof.is_some() {
+            return Err(StoreError::permanent(
+                "scope has no archive compaction policy",
+            ));
+        }
+        return Ok(Some(requested));
+    };
+    let Some(proof) = proof else { return Ok(None) };
+    let receipt = &proof.receipt;
+    let boundary = receipt.boundary;
+    if boundary.tenant != tenant
+        || boundary.scope != scope
+        || boundary.consumer.as_uuid() != consumer
+        || boundary.residency_digest != residency.as_slice()
+        || boundary.authority != proof.authority.authority_id
+        || boundary.epoch != proof.authority.epoch
+    {
+        return Err(StoreError::permanent(
+            "archive receipt does not match scope policy",
+        ));
+    }
+    let through = crate::to_i64(boundary.through.0, "archive receipt boundary")?;
+    let saved: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT receipt FROM aequora_feed_archive_receipts
+         WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3",
+    )
+    .bind(consumer)
+    .bind(crate::to_i64(
+        boundary.epoch.get(),
+        "archive receipt epoch",
+    )?)
+    .bind(through)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::postgres_error)?;
+    let encoded = encode(receipt).map_err(|error| StoreError::permanent(error.to_string()))?;
+    if saved.as_deref() != Some(encoded.as_slice()) {
+        return Err(StoreError::permanent(
+            "archive receipt changed before compaction",
+        ));
+    }
+    let floor: i64 = sqlx::query_scalar(
+        "SELECT minimum_cursor FROM aequora_journal_floors WHERE tenant_id=$1 AND scope_id=$2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(scope.as_uuid())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::postgres_error)?;
+    if through <= floor || requested <= floor {
+        return Ok(None);
+    }
+    if crate::to_i64(boundary.after.0, "archive receipt start")? > floor {
+        return Err(StoreError::permanent(
+            "archive receipt leaves a gap above the journal floor",
+        ));
+    }
+    Ok(Some(requested.min(through)))
 }
 
 impl ArchiveReceipt {
@@ -189,6 +290,46 @@ impl PostgresFeedProjection for PublishedFeedArchive {
 }
 
 impl PostgresFeedStore {
+    /// Installs an archive requirement for the consumer's exact scope. This trusted host action
+    /// is idempotent for the same consumer and residency policy and rejects a conflicting binding.
+    /// The requirement protects future compaction from the existing retained floor onward.
+    pub async fn require_archive_for_compaction(
+        &self,
+        consumer: ConsumerId,
+        surface: &ConsumerStorageSurface,
+    ) -> Result<(), FeedError> {
+        let digest = verify_surface(surface, consumer)?;
+        let mut tx = self.transaction().await?;
+        let current = lock_consumer(&mut tx, consumer).await?;
+        self.verify_timeline(&current.cursor)?;
+        require_active(current.registration.status)?;
+        require_archive_source(&current)?;
+        if !current.registration.authorization.can_historical_replay {
+            return Err(FeedError::ReplayDenied);
+        }
+        super::retention::lock_scope_floor(&mut tx, current.tenant, current.scope)
+            .await
+            .map_err(|error| super::store_error(&error))?;
+        sqlx::query(
+            "INSERT INTO aequora_feed_archive_requirements (tenant_id,scope_id,consumer_id,residency_digest)
+             VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+        ).bind(current.tenant.as_uuid()).bind(current.scope.as_uuid()).bind(consumer.as_uuid())
+         .bind(digest.as_slice()).execute(&mut *tx).await.map_err(db_error)?;
+        let actual: (uuid::Uuid, Vec<u8>) = sqlx::query_as(
+            "SELECT consumer_id, residency_digest FROM aequora_feed_archive_requirements
+             WHERE tenant_id=$1 AND scope_id=$2",
+        )
+        .bind(current.tenant.as_uuid())
+        .bind(current.scope.as_uuid())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        if actual.0 != consumer.as_uuid() || actual.1 != digest {
+            return Err(FeedError::CheckpointConflict);
+        }
+        tx.commit().await.map_err(db_error)
+    }
+
     /// Prepares one complete prefix for an internal archive. The host provides a registered
     /// storage surface and an object store authorized to hold data for that residency policy.
     pub async fn prepare_archive(
@@ -205,15 +346,7 @@ impl PostgresFeedStore {
         if current.cursor != cursor {
             return Err(FeedError::CheckpointConflict);
         }
-        let filter = &current.registration.filter;
-        if !filter.entity_types.is_empty()
-            || !filter.event_kinds.is_empty()
-            || !filter.operation_kinds.is_empty()
-        {
-            return Err(FeedError::InvalidRegistration(
-                "archive requires an unfiltered scope",
-            ));
-        }
+        require_archive_source(&current)?;
         let batch = journal::read(&mut tx, &current, limits, None).await?;
         tx.commit().await.map_err(db_error)?;
         if batch.events.is_empty() {
@@ -265,14 +398,107 @@ impl PostgresFeedStore {
         surface: &ConsumerStorageSurface,
         objects: &dyn ObjectStore,
     ) -> Result<Vec<ChangeFeedEvent>, FeedError> {
+        let receipt = self.archive_receipt(end, surface).await?;
+        receipt.read_verified(objects).await
+    }
+
+    /// Reads the next verified segment from an exact archive boundary without moving any cursor.
+    /// A later receipt that does not begin at the requested boundary is treated as a gap.
+    pub async fn read_next_archived_prefix(
+        &self,
+        after: ConsumerCursor,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+    ) -> Result<Option<(ConsumerCursor, Vec<ChangeFeedEvent>)>, FeedError> {
+        let residency_digest = verify_surface(surface, after.consumer_id)?;
+        let current = self.archive_reader(after).await?;
+        let next: Option<i64> = sqlx::query_scalar(
+            "SELECT through_sequence FROM aequora_feed_archive_receipts
+             WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence>$3
+             ORDER BY through_sequence LIMIT 1",
+        )
+        .bind(after.consumer_id.as_uuid())
+        .bind(number(after.authority_epoch.get())?)
+        .bind(number(after.sequence.0)?)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let Some(next) = next else { return Ok(None) };
+        let end = ConsumerCursor {
+            sequence: Sequence(super::unsigned(next)?),
+            ..after
+        };
+        let receipt = self
+            .load_archive_receipt(end, &current, residency_digest)
+            .await?;
+        if receipt.boundary.after != after.sequence {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        Ok(Some((end, receipt.read_verified(objects).await?)))
+    }
+
+    /// Re-verifies one immutable archived prefix, then applies normal compaction limits under
+    /// the scope lock. The object read is outside the transaction. The configured store must
+    /// retain immutable objects for as long as their policy requires them.
+    pub async fn compact_archived_journal(
+        &self,
+        end: ConsumerCursor,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+    ) -> Result<u64, FeedError> {
+        self.verify_timeline(&end)?;
+        let receipt = self.archive_receipt(end, surface).await?;
+        receipt.read_verified(objects).await?;
+        let boundary = receipt.boundary;
+        let proof = ArchiveCompactionProof {
+            authority: self.authority,
+            receipt,
+        };
+        crate::compact_scope_journal(
+            &self.pool,
+            boundary.tenant,
+            boundary.scope,
+            end.sequence,
+            Some(&proof),
+        )
+        .await
+        .map_err(|error| super::store_error(&error))
+    }
+
+    async fn archive_receipt(
+        &self,
+        end: ConsumerCursor,
+        surface: &ConsumerStorageSurface,
+    ) -> Result<ArchiveReceipt, FeedError> {
         let residency_digest = verify_surface(surface, end.consumer_id)?;
+        let current = self.archive_reader(end).await?;
+        self.load_archive_receipt(end, &current, residency_digest)
+            .await
+    }
+
+    async fn archive_reader(
+        &self,
+        cursor: ConsumerCursor,
+    ) -> Result<super::ConsumerRow, FeedError> {
         let current = self
-            .load_consumer(end.consumer_id)
+            .load_consumer(cursor.consumer_id)
             .await?
             .ok_or(FeedError::UnknownConsumer)?;
         if !current.registration.authorization.can_historical_replay {
             return Err(FeedError::ReplayDenied);
         }
+        if current.cursor.authority_id != cursor.authority_id {
+            return Err(FeedError::AuthorityRollback);
+        }
+        Ok(current)
+    }
+
+    async fn load_archive_receipt(
+        &self,
+        end: ConsumerCursor,
+        current: &super::ConsumerRow,
+        residency_digest: [u8; 32],
+    ) -> Result<ArchiveReceipt, FeedError> {
         let bytes: Vec<u8> = sqlx::query_scalar(
             "SELECT receipt FROM aequora_feed_archive_receipts
              WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3",
@@ -293,12 +519,24 @@ impl PostgresFeedStore {
             || receipt.boundary.epoch != end.authority_epoch
             || receipt.boundary.through != end.sequence
             || receipt.boundary.residency_digest != residency_digest
-            || current.cursor.authority_id != end.authority_id
         {
             return Err(FeedError::ArchiveVerificationFailed);
         }
-        receipt.read_verified(objects).await
+        Ok(receipt)
     }
+}
+
+fn require_archive_source(current: &super::ConsumerRow) -> Result<(), FeedError> {
+    let filter = &current.registration.filter;
+    if !filter.entity_types.is_empty()
+        || !filter.event_kinds.is_empty()
+        || !filter.operation_kinds.is_empty()
+    {
+        return Err(FeedError::InvalidRegistration(
+            "archive requires an unfiltered scope",
+        ));
+    }
+    Ok(())
 }
 
 fn verify_surface(

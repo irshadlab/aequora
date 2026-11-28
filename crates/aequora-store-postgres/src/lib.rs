@@ -480,7 +480,7 @@ CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
 ";
 
 /// Latest `PostgreSQL` schema revision understood by this Aequora release.
-pub const POSTGRES_SCHEMA_VERSION: u32 = 19;
+pub const POSTGRES_SCHEMA_VERSION: u32 = 20;
 
 /// Versioned role and capability declaration for the built-in `PostgreSQL` authority adapter.
 pub const POSTGRES_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
@@ -656,6 +656,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         version: 19,
         name: "durable_internal_feed_archive_receipts",
         sql: feed_store::MIGRATION_0019,
+    },
+    PostgresMigration {
+        version: 20,
+        name: "required_feed_archive_compaction",
+        sql: feed_store::MIGRATION_0020,
     },
 ];
 
@@ -2568,6 +2573,114 @@ pub trait PostgresBackend: Send + Sync {
     ) -> Result<IntegritySnapshot, StoreError>;
 }
 
+pub(crate) async fn compact_scope_journal(
+    pool: &PgPool,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    through: Sequence,
+    proof: Option<&feed_store::ArchiveCompactionProof>,
+) -> Result<u64, StoreError> {
+    let mut transaction = pool.begin().await.map_err(postgres_error)?;
+    if let Some(proof) = proof {
+        lock_authority_for_write(&mut transaction, proof.authority()).await?;
+    }
+    feed_store::retention::lock_scope_floor(&mut transaction, tenant, scope).await?;
+    let requested = to_i64(through.0, "compaction cursor")?;
+    let Some(requested) =
+        feed_store::archive_compaction_limit(&mut transaction, tenant, scope, requested, proof)
+            .await?
+    else {
+        transaction.commit().await.map_err(postgres_error)?;
+        return Ok(0);
+    };
+    let now_unix_ms: i64 =
+        sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(postgres_error)?;
+    let active_floor = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT MIN(ack_sequence) FROM aequora_retention_leases
+          WHERE tenant_id=$1 AND scope_id=$2 AND lease_expiry_unix_ms>$3",
+    )
+    .bind(tenant.as_uuid())
+    .bind(scope.as_uuid())
+    .bind(now_unix_ms)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
+    let policy = sqlx::query(
+        "SELECT retain_from_sequence,legal_hold FROM aequora_retention_policies
+          WHERE tenant_id=$1 AND scope_id=$2 FOR UPDATE",
+    )
+    .bind(tenant.as_uuid())
+    .bind(scope.as_uuid())
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
+    let mut safe_through = active_floor.map_or(requested, |floor| requested.min(floor));
+    if let Some(feed_floor) =
+        feed_store::retention::minimum_pinning_cursor(&mut transaction, tenant, scope, now_unix_ms)
+            .await?
+    {
+        safe_through = safe_through.min(feed_floor);
+    }
+
+    if let Some(policy) = policy {
+        if policy
+            .try_get::<bool, _>("legal_hold")
+            .map_err(postgres_error)?
+        {
+            safe_through = 0;
+        } else {
+            let retain_from = policy
+                .try_get::<i64, _>("retain_from_sequence")
+                .map_err(postgres_error)?;
+            safe_through = safe_through.min(retain_from.saturating_sub(1).max(0));
+        }
+    }
+    if safe_through > 0 {
+        let bootstrap_available: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM aequora_snapshots
+                 WHERE tenant_id=$1 AND scope_id=$2
+                   AND publication_status='published' AND cursor_sequence >= $3
+             )",
+        )
+        .bind(tenant.as_uuid())
+        .bind(scope.as_uuid())
+        .bind(safe_through)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(postgres_error)?;
+        if !bootstrap_available {
+            return Err(StoreError::permanent(
+                "journal compaction requires a published bootstrap path at the safe floor",
+            ));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO aequora_journal_floors (tenant_id, scope_id, minimum_cursor) VALUES ($1, $2, $3) ON CONFLICT (tenant_id, scope_id) DO UPDATE SET minimum_cursor = GREATEST(aequora_journal_floors.minimum_cursor, EXCLUDED.minimum_cursor)",
+    )
+    .bind(tenant.as_uuid())
+    .bind(scope.as_uuid())
+    .bind(safe_through)
+    .execute(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
+    let removed = sqlx::query(
+        "DELETE FROM aequora_sync_events WHERE tenant_id = $1 AND scope_id = $2 AND sequence <= $3",
+    )
+    .bind(tenant.as_uuid())
+    .bind(scope.as_uuid())
+    .bind(safe_through)
+    .execute(&mut *transaction)
+    .await
+    .map_err(postgres_error)?
+    .rows_affected();
+    transaction.commit().await.map_err(postgres_error)?;
+    Ok(removed)
+}
+
 #[async_trait]
 impl PostgresBackend for SqlxPostgresBackend {
     async fn read_entity(
@@ -2945,99 +3058,7 @@ impl PostgresBackend for SqlxPostgresBackend {
         scope: SyncScopeId,
         through: Sequence,
     ) -> Result<u64, StoreError> {
-        let mut transaction = self.pool.begin().await.map_err(postgres_error)?;
-        feed_store::retention::lock_scope_floor(&mut transaction, tenant, scope).await?;
-        let requested = to_i64(through.0, "compaction cursor")?;
-        let now_unix_ms: i64 =
-            sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(postgres_error)?;
-        let active_floor = sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT MIN(ack_sequence) FROM aequora_retention_leases
-              WHERE tenant_id=$1 AND scope_id=$2 AND lease_expiry_unix_ms>$3",
-        )
-        .bind(tenant.as_uuid())
-        .bind(scope.as_uuid())
-        .bind(now_unix_ms)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(postgres_error)?;
-        let policy = sqlx::query(
-            "SELECT retain_from_sequence,legal_hold FROM aequora_retention_policies
-              WHERE tenant_id=$1 AND scope_id=$2 FOR UPDATE",
-        )
-        .bind(tenant.as_uuid())
-        .bind(scope.as_uuid())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(postgres_error)?;
-        let mut safe_through = active_floor.map_or(requested, |floor| requested.min(floor));
-        if let Some(feed_floor) = feed_store::retention::minimum_pinning_cursor(
-            &mut transaction,
-            tenant,
-            scope,
-            now_unix_ms,
-        )
-        .await?
-        {
-            safe_through = safe_through.min(feed_floor);
-        }
-
-        if let Some(policy) = policy {
-            if policy
-                .try_get::<bool, _>("legal_hold")
-                .map_err(postgres_error)?
-            {
-                safe_through = 0;
-            } else {
-                let retain_from = policy
-                    .try_get::<i64, _>("retain_from_sequence")
-                    .map_err(postgres_error)?;
-                safe_through = safe_through.min(retain_from.saturating_sub(1).max(0));
-            }
-        }
-        if safe_through > 0 {
-            let bootstrap_available: bool = sqlx::query_scalar(
-                "SELECT EXISTS(
-                    SELECT 1 FROM aequora_snapshots
-                     WHERE tenant_id=$1 AND scope_id=$2
-                       AND publication_status='published' AND cursor_sequence >= $3
-                 )",
-            )
-            .bind(tenant.as_uuid())
-            .bind(scope.as_uuid())
-            .bind(safe_through)
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(postgres_error)?;
-            if !bootstrap_available {
-                return Err(StoreError::permanent(
-                    "journal compaction requires a published bootstrap path at the safe floor",
-                ));
-            }
-        }
-        sqlx::query(
-            "INSERT INTO aequora_journal_floors (tenant_id, scope_id, minimum_cursor) VALUES ($1, $2, $3) ON CONFLICT (tenant_id, scope_id) DO UPDATE SET minimum_cursor = GREATEST(aequora_journal_floors.minimum_cursor, EXCLUDED.minimum_cursor)",
-        )
-        .bind(tenant.as_uuid())
-        .bind(scope.as_uuid())
-        .bind(safe_through)
-        .execute(&mut *transaction)
-        .await
-        .map_err(postgres_error)?;
-        let removed = sqlx::query(
-            "DELETE FROM aequora_sync_events WHERE tenant_id = $1 AND scope_id = $2 AND sequence <= $3",
-        )
-        .bind(tenant.as_uuid())
-        .bind(scope.as_uuid())
-        .bind(safe_through)
-        .execute(&mut *transaction)
-        .await
-        .map_err(postgres_error)?
-        .rows_affected();
-        transaction.commit().await.map_err(postgres_error)?;
-        Ok(removed)
+        compact_scope_journal(&self.pool, tenant, scope, through, None).await
     }
 
     async fn read_audit_after(
