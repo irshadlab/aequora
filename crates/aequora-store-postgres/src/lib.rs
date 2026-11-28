@@ -480,7 +480,7 @@ CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
 ";
 
 /// Latest `PostgreSQL` schema revision understood by this Aequora release.
-pub const POSTGRES_SCHEMA_VERSION: u32 = 23;
+pub const POSTGRES_SCHEMA_VERSION: u32 = 25;
 
 /// Versioned role and capability declaration for the built-in `PostgreSQL` authority adapter.
 pub const POSTGRES_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
@@ -676,6 +676,16 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         version: 23,
         name: "reviewed_fenced_broker_retry",
         sql: feed_store::MIGRATION_0023,
+    },
+    PostgresMigration {
+        version: 24,
+        name: "reviewed_prior_epoch_broker_disposition",
+        sql: feed_store::MIGRATION_0024,
+    },
+    PostgresMigration {
+        version: 25,
+        name: "attested_feed_epoch_boundaries",
+        sql: feed_store::MIGRATION_0025,
     },
 ];
 

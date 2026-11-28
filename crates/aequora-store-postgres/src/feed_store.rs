@@ -5,9 +5,10 @@
 use aequora_authority::AuthorityCommitContext;
 use aequora_protocol::feed::{
     AckRequest, BatchLimits, ChangeFeedSource, ConsumerBootstrapMode, ConsumerCursor,
-    ConsumerFencingToken, ConsumerId, ConsumerLease, ConsumerQuarantineRecord,
-    ConsumerRegistration, ConsumerRetentionPolicy, ConsumerStatus, ConsumerStore, ConsumerWorkerId,
-    DeliveryMode, FeedBatch, FeedError, FeedVisibility, QuarantineState, TenantSelector,
+    ConsumerEpochRecoveryPolicy, ConsumerFencingToken, ConsumerId, ConsumerLease,
+    ConsumerQuarantineRecord, ConsumerRegistration, ConsumerRetentionPolicy, ConsumerStatus,
+    ConsumerStore, ConsumerWorkerId, DeliveryMode, FeedBatch, FeedError, FeedVisibility,
+    QuarantineState, TenantSelector,
 };
 use aequora_types::{AuthorityEpoch, AuthorityId, Sequence, SyncScopeId, TenantId};
 use async_trait::async_trait;
@@ -15,6 +16,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
 mod archive;
 mod broker;
+mod epoch_mapping;
 mod journal;
 mod recovery;
 pub(crate) mod retention;
@@ -22,8 +24,12 @@ pub(crate) use archive::{
     ArchiveCompactionProof, MIGRATION_0019, MIGRATION_0020, archive_compaction_limit,
 };
 pub use archive::{PreparedFeedArchive, PublishedFeedArchive};
-pub use broker::{BrokerOutboxRecovery, BrokerRetryReview, PendingBrokerPublication};
-pub(crate) use broker::{MIGRATION_0021, MIGRATION_0022, MIGRATION_0023};
+pub use broker::{
+    BrokerOutboxDisposition, BrokerOutboxRecovery, BrokerRetryReview, BrokerSkipEvidence,
+    PendingBrokerPublication,
+};
+pub(crate) use broker::{MIGRATION_0021, MIGRATION_0022, MIGRATION_0023, MIGRATION_0024};
+pub(crate) use epoch_mapping::MIGRATION_0025;
 pub use recovery::{
     FeedResetBounds, PostgresFeedReplayProjection, PostgresFeedSnapshotProjection,
     PostgresFeedStagedProjection, StagedRebuildPage, StagedRebuildProgress, replay_reset_target,
@@ -378,7 +384,15 @@ impl ConsumerStore for PostgresFeedStore {
             return Err(FeedError::StaleWorker);
         }
         let mut tx = self.transaction().await?;
-        let current = lock_consumer(&mut tx, consumer).await?;
+        let mut current = lock_consumer(&mut tx, consumer).await?;
+        if current.cursor.authority_epoch < self.authority.epoch
+            && current.registration.epoch_recovery == ConsumerEpochRecoveryPolicy::ContinueIfMapped
+        {
+            current.cursor = self
+                .map_feed_epoch(&mut tx, &current, current.cursor)
+                .await?;
+            current.lease = None;
+        }
         self.verify_timeline(&current.cursor)?;
         require_active(current.registration.status)?;
         let now = database_now(&mut tx).await?;

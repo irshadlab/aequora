@@ -11,7 +11,7 @@ enum ProviderState {
 }
 
 #[derive(Default)]
-struct FencedBroker {
+pub(super) struct FencedBroker {
     attempts: Mutex<BTreeMap<Uuid, ProviderState>>,
 }
 
@@ -168,7 +168,7 @@ async fn confirm_replacement(
     Ok(())
 }
 
-async fn approve_retry(
+pub(super) async fn approve_retry(
     pool: sqlx::PgPool,
     authority: AuthorityCommitContext,
     review: BrokerRetryReview,

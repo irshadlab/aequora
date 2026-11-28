@@ -111,6 +111,7 @@ impl PostgresFeedStore {
     }
 
     /// Reads the attempted head for provider reconciliation, without exposing the payload.
+    /// A retry approved in an earlier epoch remains inspectable for historical disposition.
     pub async fn pending_fenced_broker_attempt(
         &self,
         consumer: ConsumerId,
@@ -123,8 +124,12 @@ impl PostgresFeedStore {
                 publication,
                 attempt_id: Some(id),
                 attempting: true,
-                retry_authorized: false,
-            }) => Some(publication.attempt(id)),
+                retry_authorized,
+            }) if !retry_authorized
+                || publication.cursor.authority_epoch < self.authority.epoch =>
+            {
+                Some(publication.attempt(id))
+            }
             _ => None,
         };
         tx.commit().await.map_err(db_error)?;

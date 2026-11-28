@@ -435,7 +435,7 @@ async fn replace_projection(
     projection.replace(tx, cursor, &entities).await
 }
 
-async fn verify_snapshot_tail(
+pub(super) async fn verify_snapshot_tail(
     tx: &mut Transaction<'_, Postgres>,
     tenant: TenantId,
     scope: SyncScopeId,
