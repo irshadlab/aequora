@@ -149,7 +149,6 @@ difference between framework behavior and completed integrations.
   listener composition and real identity policy.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
-  host scheduling for cross-epoch attestations,
   partitioned and cross-scope feeds, deployment integration for pin reviews and archive object storage, broker adapters
   and receipt lookup, and host scheduling for archive replay and compaction remain. The broker
   outbox supports independently reviewed prior-epoch receipts and retries of current-epoch
@@ -215,6 +214,9 @@ difference between framework behavior and completed integrations.
   An eligible worker claim commits continuation and the fresh lease together.
 - Part 28 adds paged epoch proofs and transactional compaction anchors. Older scopes
   compacted without an anchor still require reviewed recovery.
+- Part 28 extends the epoch proof in each eligible PostgreSQL checkpoint transaction
+  and carries version 2 proof into the new epoch. Existing retained cursors can seed
+  automatic updates through an explicit attestation.
 
 ### November 27, 2026 reconciliation
 
