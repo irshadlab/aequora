@@ -669,6 +669,21 @@ pub struct AdminOperationRecord {
     pub approval_id: Option<ApprovalId>,
 }
 
+impl AdminOperationRecord {
+    /// Checks current operator authorization for verified completion recovery.
+    pub fn authorize_completion_recovery(
+        &self,
+        actor: &AdminPrincipal,
+        now_unix_ms: u64,
+    ) -> Result<(), AdminError> {
+        actor.validate(now_unix_ms)?;
+        if actor.assurance == AssuranceLevel::BreakGlass {
+            return Err(AdminError::Forbidden);
+        }
+        authorize_at(actor, &self.action.command, now_unix_ms)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum AdminResultCode {
     Applied,
