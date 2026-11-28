@@ -74,6 +74,15 @@ This document records implementation locations and verification only.
   floor lock, enforces the configured age with database time, and commits the new expiry
   with a migration 0017 receipt. Exact replay returns the recorded expiry without
   extending it. A cursor below the retained floor cannot be pinned again.
+- `PostgresFeedStore::prepare_archive` reads one bounded, unfiltered canonical scope
+  prefix for a governed internal consumer. `PreparedFeedArchive::publish` writes a
+  content-addressed immutable object through the adapter SDK `ObjectStore` and verifies
+  its metadata and bytes. `checkpoint_archive` commits the verified receipt and cursor
+  together through the existing checkpoint transaction. Migration 0019 binds the receipt
+  to the consumer, epoch and boundary. `read_archived_prefix` verifies the object again,
+  including the scope, event digests and original residency policy.
+- `BrokerReceipt::validate` requires a durable receipt for exactly the distinct nonzero
+  event IDs sent to the broker. Partial, duplicate, and overinclusive receipts are rejected.
 
 ## Remaining / Left & Environment Gates
 
@@ -84,10 +93,12 @@ Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
 automatic cursor mapping across epochs, partitioned and
-cross-scope delivery, deployment integration for retention reviews, broker receipt integration, and archive
-storage remain open. Recovery can replace state from a verified snapshot in the
-current epoch of the same authority. Archived and external event delivery still use the minimized
-integration-event contract.
+cross-scope delivery, deployment integration for retention reviews, and durable broker
+receipt integration remain open. The internal archive API requires a host-authorized immutable
+object store, retention policy, and residency controls. Archive-backed consumer replay and
+archive-gated hot-journal compaction remain open. External delivery uses the minimized
+integration-event contract. Recovery can replace state from a verified snapshot in the
+current epoch of the same authority.
 
 **Environment.** Verify tenant residency, live partition/recovery, consumer SLOs, and the
 10–100-consumer load campaign against the deployed store, replicas, and any brokers.
@@ -100,6 +111,10 @@ refusal after compaction removes required history.
 `FeedArchiveSegment::verify` checks actual payload bytes, unique event IDs, complete sequence
 coverage, and the expected epoch in addition to the manifest digest.
 `archive_requires_canonical_complete_ordered_events` covers tampering and malformed ranges.
+`postgres_feed` exercises archive publication through an in-process `ObjectStore` test
+double, PostgreSQL receipt visibility, retry of an existing immutable object, replay checks,
+residency mismatch, and corrupt-object refusal. The protocol regression
+`broker_receipt_requires_exactly_the_published_events` covers duplicate, missing and extra IDs.
 
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with
 `AEQUORA_TEST_POSTGRES_FEED_URL` against a dedicated database. It covers tenant and scope
