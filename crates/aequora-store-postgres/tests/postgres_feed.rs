@@ -146,7 +146,7 @@ async fn postgres_feed_commits_canonical_effect_and_offset_together() -> TestRes
     feed_recovery_cases::verify(&backend, authority).await?;
     verify_retention_pin(&backend, &reopened, authority).await?;
     feed_archive_cases::verify(&backend, authority).await?;
-    feed_broker_cases::verify(&backend, authority).await?;
+    Box::pin(feed_broker_cases::verify(&backend, authority)).await?;
     Ok(())
 }
 

@@ -2,6 +2,8 @@
 
 use aequora_protocol::feed::{ConsumerCursor, ConsumerEpochRecoveryPolicy, FeedError};
 use sqlx::{Postgres, Row, Transaction};
+mod prefix;
+pub(crate) use prefix::{MIGRATION_0026, preserve_compacted_prefix};
 
 use super::{
     ConsumerRow, PostgresFeedStore, db_error, encode, journal, lock_consumer, number,
@@ -38,13 +40,14 @@ impl PostgresFeedStore {
         }
         verify_policy(&current)?;
         let registration = registration_digest(&current)?;
-        let prefix = prefix_digest(&mut tx, &current).await?;
+        let prefix = prefix::digest(&mut tx, &current).await?;
         sqlx::query(
             "INSERT INTO aequora_feed_epoch_boundaries
-             (consumer_id,source_epoch,boundary,prefix_digest,registration_digest) VALUES ($1,$2,$3,$4,$5)
+             (consumer_id,source_epoch,boundary,prefix_digest,registration_digest,digest_version)
+             VALUES ($1,$2,$3,$4,$5,2)
              ON CONFLICT (consumer_id,source_epoch) DO UPDATE
              SET boundary=EXCLUDED.boundary,prefix_digest=EXCLUDED.prefix_digest,
-                 registration_digest=EXCLUDED.registration_digest
+                 registration_digest=EXCLUDED.registration_digest,digest_version=EXCLUDED.digest_version
              WHERE aequora_feed_epoch_boundaries.mapped_epoch IS NULL",
         )
         .bind(expected.consumer_id.as_uuid())
@@ -91,7 +94,7 @@ impl PostgresFeedStore {
             ..source
         };
         let proof = sqlx::query(
-            "SELECT boundary,prefix_digest,registration_digest,mapped_epoch
+            "SELECT boundary,prefix_digest,registration_digest,mapped_epoch,digest_version
              FROM aequora_feed_epoch_boundaries WHERE consumer_id=$1 AND source_epoch=$2",
         )
         .bind(source.consumer_id.as_uuid())
@@ -128,7 +131,15 @@ impl PostgresFeedStore {
             return Err(FeedError::MissingRecoveryBoundary);
         }
         let saved_prefix: &[u8] = proof.try_get("prefix_digest").map_err(db_error)?;
-        if saved_prefix != prefix_digest(tx, current).await? {
+        let observed = match proof
+            .try_get::<i16, _>("digest_version")
+            .map_err(db_error)?
+        {
+            1 => legacy_prefix_digest(tx, current).await?,
+            2 => prefix::digest(tx, current).await?,
+            _ => return Err(FeedError::MissingRecoveryBoundary),
+        };
+        if saved_prefix != observed {
             return Err(FeedError::MissingRecoveryBoundary);
         }
         let (_, head) = journal::bounds(tx, current.tenant, current.scope).await?;
@@ -181,7 +192,7 @@ fn registration_digest(current: &ConsumerRow) -> Result<[u8; 32], FeedError> {
     ))
 }
 
-async fn prefix_digest(
+async fn legacy_prefix_digest(
     tx: &mut Transaction<'_, Postgres>,
     current: &ConsumerRow,
 ) -> Result<[u8; 32], FeedError> {

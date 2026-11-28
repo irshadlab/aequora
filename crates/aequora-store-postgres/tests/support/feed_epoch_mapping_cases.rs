@@ -13,6 +13,8 @@ pub(super) struct MappingCases {
     changed: MappingCase,
     old_tail: MappingCase,
     unattested: MappingCase,
+    paged_compacted: MappingCase,
+    missing_anchor: MappingCase,
 }
 
 pub(super) async fn stage(
@@ -24,17 +26,37 @@ pub(super) async fn stage(
     let changed = prepare(backend, authority, &store).await?;
     let old_tail = prepare(backend, authority, &store).await?;
     let unattested = prepare(backend, authority, &store).await?;
+    let missing_anchor = prepare(backend, authority, &store).await?;
+    let paged_compacted = prepare_large_prefix(backend, authority, &store).await?;
     for case in [&matching, &changed, &old_tail] {
         store.attest_feed_epoch_boundary(case.cursor).await?;
     }
     backend
         .commit_operation(commit(authority, old_tail.tenant, old_tail.scope, 2)?)
         .await?;
+    store
+        .attest_feed_epoch_boundary(missing_anchor.cursor)
+        .await?;
+    publish_snapshot(backend, authority, &missing_anchor).await?;
+    assert_eq!(
+        backend
+            .compact_journal(missing_anchor.tenant, missing_anchor.scope, Sequence(1))
+            .await?,
+        1
+    );
+    // Simulate a scope compacted before anchor support.
+    sqlx::query("DELETE FROM aequora_feed_compacted_prefixes WHERE tenant_id=$1 AND scope_id=$2")
+        .bind(missing_anchor.tenant.as_uuid())
+        .bind(missing_anchor.scope.as_uuid())
+        .execute(backend.pool())
+        .await?;
     Ok(MappingCases {
         matching,
         changed,
         old_tail,
         unattested,
+        paged_compacted,
+        missing_anchor,
     })
 }
 
@@ -87,7 +109,12 @@ pub(super) async fn verify(
     .bind(cases.changed.scope.as_uuid())
     .execute(backend.pool())
     .await?;
-    for case in [cases.changed, cases.old_tail, cases.unattested] {
+    for case in [
+        cases.changed,
+        cases.old_tail,
+        cases.unattested,
+        cases.missing_anchor,
+    ] {
         assert_eq!(
             store.continue_feed_epoch(case.cursor).await,
             Err(FeedError::MissingRecoveryBoundary)
@@ -104,7 +131,16 @@ pub(super) async fn verify(
         );
     }
 
-    let case = cases.matching;
+    verify_continuation(backend, authority, &store, cases.matching).await?;
+    verify_continuation(backend, authority, &store, cases.paged_compacted).await
+}
+
+async fn verify_continuation(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    store: &PostgresFeedStore,
+    case: MappingCase,
+) -> TestResult {
     backend
         .commit_operation(commit(authority, case.tenant, case.scope, 2)?)
         .await?;
@@ -138,8 +174,96 @@ pub(super) async fn verify(
             &Projection { fail: false },
         )
         .await?;
-    assert_eq!(checkpoint.sequence, Sequence(2));
+    assert_eq!(checkpoint.sequence, Sequence(mapped.sequence.0 + 1));
     assert_eq!(store.continue_feed_epoch(case.cursor).await?, mapped);
     assert_eq!(store.cursor(mapped.consumer_id).await?, Some(checkpoint));
+    Ok(())
+}
+
+async fn prepare_large_prefix(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    store: &PostgresFeedStore,
+) -> TestResult<MappingCase> {
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let mut registration = registration(tenant)?;
+    registration.epoch_recovery = ConsumerEpochRecoveryPolicy::ContinueIfMapped;
+    registration.batch.max_events = 128;
+    registration.batch.max_bytes = 4 * 1024 * 1024;
+    let mut cursor = store.register(&registration, tenant, scope).await?;
+    let end = Sequence(530);
+    for _ in 0..end.0 {
+        let mut operation = commit(authority, tenant, scope, 2)?;
+        operation.payload.resize(17 * 1024, 1);
+        operation.command_digest = *blake3::hash(&operation.payload).as_bytes();
+        backend.commit_operation(operation).await?;
+    }
+    let lease = store
+        .claim(cursor.consumer_id, ConsumerWorkerId::new(), 0, 120_000)
+        .await?;
+    while cursor.sequence < end {
+        let batch = store
+            .scan(&registration, cursor, registration.batch)
+            .await?;
+        cursor = store
+            .checkpoint_with(
+                ack(cursor, &batch, &lease),
+                &batch,
+                &lease,
+                &Projection { fail: false },
+            )
+            .await?;
+    }
+    let case = MappingCase {
+        registration,
+        cursor,
+        lease,
+        tenant,
+        scope,
+    };
+    store.attest_feed_epoch_boundary(cursor).await?;
+    let epoch = i64::try_from(cursor.authority_epoch.get())?;
+    let read_digest = || {
+        sqlx::query_scalar::<_,Vec<u8>>(
+        "SELECT prefix_digest FROM aequora_feed_epoch_boundaries WHERE consumer_id=$1 AND source_epoch=$2",
+    )
+    .bind(cursor.consumer_id.as_uuid())
+    .bind(epoch)
+    .fetch_one(backend.pool())
+    };
+    let before = read_digest().await?;
+    publish_snapshot(backend, authority, &case).await?;
+    assert_eq!(
+        backend
+            .compact_journal(tenant, scope, Sequence(300))
+            .await?,
+        300
+    );
+    store.attest_feed_epoch_boundary(cursor).await?;
+    assert_eq!(read_digest().await?, before);
+    assert_eq!(
+        backend
+            .compact_journal(tenant, scope, Sequence(515))
+            .await?,
+        215
+    );
+    Ok(case)
+}
+
+async fn publish_snapshot(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    case: &MappingCase,
+) -> TestResult {
+    backend
+        .create_snapshot_in_timeline(
+            case.tenant,
+            case.scope,
+            &[],
+            authority.authority_id,
+            authority.epoch,
+        )
+        .await?;
     Ok(())
 }

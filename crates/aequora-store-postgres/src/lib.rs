@@ -480,7 +480,7 @@ CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
 ";
 
 /// Latest `PostgreSQL` schema revision understood by this Aequora release.
-pub const POSTGRES_SCHEMA_VERSION: u32 = 25;
+pub const POSTGRES_SCHEMA_VERSION: u32 = 26;
 
 /// Versioned role and capability declaration for the built-in `PostgreSQL` authority adapter.
 pub const POSTGRES_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
@@ -686,6 +686,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         version: 25,
         name: "attested_feed_epoch_boundaries",
         sql: feed_store::MIGRATION_0025,
+    },
+    PostgresMigration {
+        version: 26,
+        name: "compaction_safe_feed_epoch_prefixes",
+        sql: feed_store::MIGRATION_0026,
     },
 ];
 
@@ -2683,13 +2688,34 @@ pub(crate) async fn compact_scope_journal(
             ));
         }
     }
+    let removed =
+        delete_compacted_scope_prefix(&mut transaction, tenant, scope, safe_through).await?;
+    transaction.commit().await.map_err(postgres_error)?;
+    Ok(removed)
+}
+
+async fn delete_compacted_scope_prefix(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    safe_through: i64,
+) -> Result<u64, StoreError> {
+    feed_store::preserve_compacted_prefix(tx, tenant, scope, safe_through)
+        .await
+        .map_err(|error| match error {
+            aequora_protocol::feed::FeedError::StoreUnavailable
+            | aequora_protocol::feed::FeedError::CheckpointConflict => {
+                StoreError::transient(error.to_string())
+            }
+            _ => StoreError::permanent(error.to_string()),
+        })?;
     sqlx::query(
         "INSERT INTO aequora_journal_floors (tenant_id, scope_id, minimum_cursor) VALUES ($1, $2, $3) ON CONFLICT (tenant_id, scope_id) DO UPDATE SET minimum_cursor = GREATEST(aequora_journal_floors.minimum_cursor, EXCLUDED.minimum_cursor)",
     )
     .bind(tenant.as_uuid())
     .bind(scope.as_uuid())
     .bind(safe_through)
-    .execute(&mut *transaction)
+    .execute(&mut **tx)
     .await
     .map_err(postgres_error)?;
     let removed = sqlx::query(
@@ -2698,11 +2724,10 @@ pub(crate) async fn compact_scope_journal(
     .bind(tenant.as_uuid())
     .bind(scope.as_uuid())
     .bind(safe_through)
-    .execute(&mut *transaction)
+    .execute(&mut **tx)
     .await
     .map_err(postgres_error)?
     .rows_affected();
-    transaction.commit().await.map_err(postgres_error)?;
     Ok(removed)
 }
 
