@@ -28,6 +28,10 @@ an Axum load sampler for the shared admission controller.
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) added a local worker
 loop and bounded schedule and outbox passes. [Part 24](operational-control-plane-admin-api-completion.md)
 added atomic recovery of verified admin completion and its audit event.
+[Part 23](background-jobs-durable-workflows-side-effects-completion.md) also records durable
+workflow event receipts and delayed jobs in the same transaction as their transitions.
+[Part 28](multi-consumer-change-feed-completion.md) added reviewed staging for large initial
+feed snapshots, with cursor installation gated on publication.
 
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
 PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed

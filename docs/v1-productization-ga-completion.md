@@ -62,7 +62,7 @@ dispatch and reconciliation, and the outstanding host integrations and provider 
 [Part 24](operational-control-plane-admin-api-completion.md) records durable PostgreSQL admin
 storage and the remaining host and deployment acceptance.
 [Part 28](multi-consumer-change-feed-completion.md) records atomic PostgreSQL feed checkpoints,
-reviewed reset modes, resumable bounded rebuild passes, time-bounded retention pins, archive segment verification,
+reviewed reset modes, resumable initial bootstrap and rebuild passes, time-bounded retention pins, archive segment verification,
 and the outstanding production feed and broker evidence.
 The [supply-chain report](supply-chain-governance-completion.md) records the current lockfile
 audit and the open bundled SQLite advisory.

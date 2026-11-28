@@ -43,6 +43,12 @@ another poll. `PostgresScheduleStore::materialize_due` runs one bounded schedule
 intents through the existing fenced transaction. The job factories run outside the transaction
 and perform no external effects.
 
+`PostgresWorkflowStore::apply_event_once` accepts a stable delivery `OperationId` scoped
+to the tenant and workflow. Migration 0015 stores the event digest and exact committed result
+with the transition and child jobs. Exact retries return the saved result even after later
+transitions. Changed events under the same identity are rejected. PostgreSQL requires a
+workflow-linked pending job with the exact due time for every `WaitUntil` action.
+
 For a fixed interval, `RunImmediately` materializes the oldest due instant and coalescing uses
 the latest due instant. `Skip` advances a backlog without materializing it. `RunAll` consumes
 the oldest due instants in bounded batches of at most 64, keeping the remainder durable.
@@ -52,7 +58,8 @@ policy when needed.
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, scheduler and outbox
-poll cadence and discovery, workflow timers and events, provider adapters and bulkheads, tenant and provider routing, and
+poll cadence and discovery, authenticated workflow event sources and timer handlers,
+provider adapters and bulkheads, tenant and provider routing, and
 command mapping and submission through its authority operation pipeline. Expired external jobs
 remain quarantined until released through the reviewed admin path.
 The workflow store rejects transition actions that would emit an authoritative operation
@@ -72,6 +79,8 @@ recovery and capacity against the deployed stores and providers.
 a bounded claim, fenced completion, and stop-claiming. The `postgres_jobs` suite exercises
 scheduler factory failure, competing scheduler passes, and provider job projection from a
 committed intent before provider execution.
+The same suite covers rollback for a child timer with the wrong due time, concurrent delivery
+of one workflow event, replay after the workflow advances, and refusal of a changed event.
 
 ```text
 CARGO_BUILD_JOBS=1 cargo test -p aequora-authority

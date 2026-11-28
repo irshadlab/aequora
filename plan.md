@@ -101,12 +101,12 @@ difference between framework behavior and completed integrations.
 | 5 | 20 | [Part 20](docs/resource-constrained-client-architecture-completion.md) | `client-resource` | Native service bridges. Device background, power and storage pressure evidence. |
 | 6 | 21 | [Part 21](docs/protocol-negotiation-compatibility-governance-completion.md) | `compatibility` | Release-policy signing and mixed-version fleet rollout. |
 | 6 | 22 | [Part 22](docs/sync-metadata-schema-internal-persistence-completion.md) | `metadata` | Physical mappings and conformance for each declared adapter profile. |
-| 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Durable jobs, workflows, a local worker loop, and bounded schedule and outbox projection. Host runtime composition, workflow triggers, concrete providers and command mappings remain. |
+| 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Durable workflow event receipts and timers, a local worker loop, and bounded schedule and outbox projection. Host event sources, timer handlers, provider adapters and command mappings remain. |
 | 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin` | PostgreSQL persists plans, operations, atomic approvals, audit, policy and verified completion recovery under the authority fence. Host executors, recovery evidence, private listener and authorization remain. |
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
-| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL internal scope feed, atomic checkpoints, reviewed resets, resumable staged rebuilds, and time-bounded retention pins. Cross-epoch mapping, partitioned/global feeds, brokers and archive adapters remain. |
+| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL internal scope feed, atomic checkpoints, reviewed resets, resumable initial bootstrap and rebuilds, and retention pins. Cross-epoch mapping, partitioned/global feeds, brokers and archive adapters remain. |
 | 7 | 29 | [Part 29](docs/schema-operation-registry-developer-governance-completion.md) | `registry` | Signed registry packages, hosted namespace allocation, macros and schema UI are deferred. |
 | 7 | 30 | [Part 30](docs/certification-conformance-ecosystem-completion.md) | `certification` | Target-bound certificates, reviewer keys and publishing/revocation custody. |
 | 8 | 31 | [Part 31](docs/android-ios-mobile-runtime-platform-completion.md) | `mobile` | Application OS bindings and physical Android/iOS target campaigns. |
@@ -141,7 +141,7 @@ difference between framework behavior and completed integrations.
 - Part 16 still needs deployment-specific promotion orchestration and witness provisioning. Part 18
   still needs host-specific pressure sources and worker execution over the shared dispatch API.
 - Part 23 still needs host runtime composition, scheduler and outbox polling policy,
-  workflow events and timers, concrete
+  authenticated workflow event sources and timer handlers, concrete
   provider adapters and routing, and application command mappings for authoritative results.
   PostgreSQL provides bounded projection reads, fenced dispatch and reconciliation, and stable
   result operation identities.
@@ -149,7 +149,7 @@ difference between framework behavior and completed integrations.
   listener composition and real identity policy.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
-  large initial bootstrap, automatic cross-epoch cursor mapping, partitioned and cross-scope
+  automatic cross-epoch cursor mapping, partitioned and cross-scope
   feeds, retention-review renewal tooling, broker receipts and archive adapters remain.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
   remain deferred under the database interoperability spec. The per-part reports give the
@@ -182,6 +182,10 @@ difference between framework behavior and completed integrations.
 - Part 24 adds an authority-fenced PostgreSQL path for recording verified interrupted completion
   and its audit event in the same transaction.
 - Part 28 adds a bounded staging pass that resumes from a reviewed rebuild's committed offset.
+- Part 23 adds PostgreSQL workflow event receipts and commits durable timed jobs with
+  `WaitUntil` transitions.
+- Part 28 adds reviewed staging for large initial feed snapshots. The consumer stays paused
+  with no installed cursor until the snapshot projection and cursor publish together.
 
 ### November 27, 2026 reconciliation
 
