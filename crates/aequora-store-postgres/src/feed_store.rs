@@ -29,7 +29,7 @@ pub use broker::{
     PendingBrokerPublication,
 };
 pub(crate) use broker::{MIGRATION_0021, MIGRATION_0022, MIGRATION_0023, MIGRATION_0024};
-pub(crate) use epoch_mapping::MIGRATION_0025;
+pub(crate) use epoch_mapping::{MIGRATION_0025, MIGRATION_0026, preserve_compacted_prefix};
 pub use recovery::{
     FeedResetBounds, PostgresFeedReplayProjection, PostgresFeedSnapshotProjection,
     PostgresFeedStagedProjection, StagedRebuildPage, StagedRebuildProgress, replay_reset_target,
