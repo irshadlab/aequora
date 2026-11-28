@@ -13,9 +13,12 @@ use aequora_types::{AuthorityEpoch, AuthorityId, Sequence, SyncScopeId, TenantId
 use async_trait::async_trait;
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
+mod archive;
 mod journal;
 mod recovery;
 pub(crate) mod retention;
+pub(crate) use archive::MIGRATION_0019;
+pub use archive::{PreparedFeedArchive, PublishedFeedArchive};
 pub use recovery::{
     FeedResetBounds, PostgresFeedReplayProjection, PostgresFeedSnapshotProjection,
     PostgresFeedStagedProjection, StagedRebuildPage, StagedRebuildProgress, replay_reset_target,
