@@ -520,6 +520,89 @@ async fn verify_atomic_workflow(jobs: &Arc<PostgresJobStore>, epoch: AuthorityEp
     );
     jobs.request_cancel(child.job.job_id, tenant).await?;
     jobs.request_cancel(second.job.job_id, tenant).await?;
+    verify_timer_delivery(&store, jobs, updated, child).await?;
+    Ok(())
+}
+
+async fn verify_timer_delivery(
+    store: &PostgresWorkflowStore,
+    jobs: &PostgresJobStore,
+    workflow: WorkflowRecord,
+    mut timer: NewJob,
+) -> TestResult {
+    let id = workflow.workflow_id;
+    let tenant = workflow.tenant_id;
+    let event = WorkflowEvent::ExternalResult {
+        kind: 1,
+        payload: vec![3],
+    };
+    let delivery = OperationId::new();
+    let due_at = workflow.updated_at_unix_ms + 600_000;
+    timer.job.job_id = JobId::new();
+    timer.job.state = JobState::Pending;
+    timer.job.next_run_at_unix_ms = Some(due_at);
+    let transition = WorkflowTransition {
+        expected_row_version: workflow.row_version,
+        next_state: WorkflowState::Waiting,
+        checkpoint: workflow.checkpoint.clone(),
+        actions: vec![WorkflowAction::WaitUntil { unix_ms: due_at }],
+    };
+    let mut early = timer.clone();
+    early.job.next_run_at_unix_ms = Some(due_at - 1);
+    assert!(
+        store
+            .apply_event_once(id, tenant, delivery, event.clone(), |_, _| {
+                Ok((transition.clone(), vec![early]))
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(store.load(id, tenant).await?, workflow);
+    assert_eq!(
+        jobs.status(timer.job.job_id, tenant).await,
+        Err(JobStoreError::NotFound)
+    );
+    let prepare = |current: &WorkflowRecord, _: &WorkflowEvent| {
+        assert_eq!(current, &workflow);
+        Ok((transition.clone(), vec![timer.clone()]))
+    };
+    let (left, right) = tokio::join!(
+        store.apply_event_once(id, tenant, delivery, event.clone(), prepare),
+        store.apply_event_once(id, tenant, delivery, event.clone(), prepare)
+    );
+    let updated = left?;
+    assert_eq!(updated, right?);
+    assert_eq!(updated.child_count, workflow.child_count + 1);
+    assert_eq!(
+        jobs.status(timer.job.job_id, tenant).await?.state,
+        JobState::Pending
+    );
+    let later = WorkflowTransition {
+        expected_row_version: updated.row_version,
+        next_state: WorkflowState::Running,
+        checkpoint: updated.checkpoint.clone(),
+        actions: Vec::new(),
+    };
+    store
+        .apply(id, tenant, WorkflowEvent::Started, later)
+        .await?;
+    assert_eq!(
+        store
+            .apply_event_once(id, tenant, delivery, event, |_, _| panic!(
+                "replanned committed delivery"
+            ))
+            .await?,
+        updated
+    );
+    assert!(
+        store
+            .apply_event_once(id, tenant, delivery, WorkflowEvent::Started, |_, _| {
+                panic!("replanned a mismatched event")
+            })
+            .await
+            .is_err()
+    );
+    jobs.request_cancel(timer.job.job_id, tenant).await?;
     Ok(())
 }
 

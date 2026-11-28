@@ -97,13 +97,14 @@ pub(super) async fn verify(
            FROM generate_series(1,2050) AS position",
     ).bind(tenant.as_uuid()).bind(snapshot.snapshot_id.as_uuid()).execute(&pool).await?;
 
-    for cancel in [false, true] {
+    for (bootstrap, cancel) in [(false, false), (false, true), (true, false), (true, true)] {
         verify_plan(
             pool.clone(),
             authority,
             tenant,
             scope,
             snapshot.snapshot_id,
+            bootstrap,
             cancel,
         )
         .await?;
@@ -117,18 +118,53 @@ async fn verify_plan(
     tenant: TenantId,
     scope: SyncScopeId,
     snapshot_id: aequora_types::SnapshotId,
+    bootstrap: bool,
     cancel: bool,
 ) -> TestResult {
     let feed = PostgresFeedStore::new(pool.clone(), authority);
     let mut spec = registration(tenant)?;
     spec.filter.operation_kinds.clear();
-    let cursor = feed.register(&spec, tenant, scope).await?;
-    feed.transition_status(
-        cursor.consumer_id,
-        ConsumerStatus::Active,
-        ConsumerStatus::Paused,
-    )
-    .await?;
+    let cursor = if bootstrap {
+        spec.bootstrap = ConsumerBootstrapMode::SnapshotAndTail;
+        let cursor = feed
+            .prepare_staged_bootstrap(&spec, tenant, scope, snapshot_id)
+            .await?;
+        assert_eq!(
+            feed.prepare_staged_bootstrap(&spec, tenant, scope, snapshot_id)
+                .await?,
+            cursor
+        );
+        assert_eq!(feed.cursor(cursor.consumer_id).await?, None);
+        assert_eq!(
+            feed.claim(cursor.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
+                .await,
+            Err(FeedError::InvalidStatusTransition)
+        );
+        assert_eq!(
+            feed.prepare_staged_bootstrap(&spec, tenant, scope, aequora_types::SnapshotId::new())
+                .await,
+            Err(FeedError::ConsumerIdentityReused)
+        );
+        assert_eq!(
+            feed.transition_status(
+                cursor.consumer_id,
+                ConsumerStatus::Paused,
+                ConsumerStatus::Active
+            )
+            .await,
+            Err(FeedError::InvalidStatusTransition)
+        );
+        cursor
+    } else {
+        let cursor = feed.register(&spec, tenant, scope).await?;
+        feed.transition_status(
+            cursor.consumer_id,
+            ConsumerStatus::Active,
+            ConsumerStatus::Paused,
+        )
+        .await?;
+        cursor
+    };
     let plan = ConsumerResetPlan {
         plan_id: ConsumerResetPlanId::new(),
         consumer_id: cursor.consumer_id,
@@ -150,6 +186,7 @@ async fn verify_plan(
             handle: handle.clone(),
             plan,
             cancel,
+            bootstrap,
         });
         let admin = Arc::new(PostgresAdminStore::new(pool, authority, Runtime(handle)));
         approve_review(
@@ -171,6 +208,7 @@ struct StageExecutor {
     handle: Handle,
     plan: ConsumerResetPlan,
     cancel: bool,
+    bootstrap: bool,
 }
 
 impl AdminCommandExecutor for StageExecutor {
@@ -266,7 +304,7 @@ impl StageExecutor {
         assert_eq!(page.next_offset, 2051);
         assert_eq!(
             reopened.cursor(plan.consumer_id).await?,
-            Some(plan.expected_cursor)
+            (!self.bootstrap).then_some(plan.expected_cursor)
         );
         assert_eq!(self.active_rows().await?, None);
         self.verify_publish(&reopened, &good, page.cursor).await?;
@@ -284,8 +322,20 @@ impl StageExecutor {
             .await?;
         assert_eq!(
             store.cursor(plan.consumer_id).await?,
-            Some(plan.expected_cursor)
+            (!self.bootstrap).then_some(plan.expected_cursor)
         );
+        if self.bootstrap {
+            assert_eq!(
+                store
+                    .transition_status(
+                        plan.consumer_id,
+                        ConsumerStatus::Paused,
+                        ConsumerStatus::Active
+                    )
+                    .await,
+                Err(FeedError::InvalidStatusTransition)
+            );
+        }
         assert_eq!(self.active_rows().await?, None);
         assert_eq!(
             store.begin_staged_rebuild(plan, Some(DIGEST)).await,
@@ -332,6 +382,7 @@ impl StageExecutor {
             .finish_staged_rebuild(plan, Some(DIGEST), good)
             .await?;
         assert_eq!(published, cursor);
+        assert_eq!(reopened.cursor(plan.consumer_id).await?, Some(cursor));
         assert_eq!(self.active_rows().await?, Some(2051));
         assert_eq!(
             reopened

@@ -43,7 +43,7 @@ mod staged;
 pub use cursor_reset::{
     FeedResetBounds, PostgresFeedReplayProjection, replay_reset_target, skip_reset_target,
 };
-pub(crate) use staged::MIGRATION_0014;
+pub(crate) use staged::{MIGRATION_0014, MIGRATION_0016};
 pub use staged::{PostgresFeedStagedProjection, StagedRebuildPage, StagedRebuildProgress};
 
 #[derive(Clone, Copy, Default)]
@@ -105,6 +105,64 @@ fn reset_target(
 }
 
 impl PostgresFeedStore {
+    /// Registers a non-delivering snapshot-and-tail consumer for a reviewed staged rebuild.
+    /// The returned zero offset is the expected cursor for review. The installed cursor is
+    /// unavailable to readers until the selected snapshot is published with its projection.
+    /// Retrying the exact preparation before publication returns the same review boundary.
+    pub async fn prepare_staged_bootstrap(
+        &self,
+        registration: &ConsumerRegistration,
+        tenant: TenantId,
+        scope: SyncScopeId,
+        snapshot: SnapshotId,
+    ) -> Result<ConsumerCursor, FeedError> {
+        verify_registration(registration, tenant, scope)?;
+        require_active(registration.status)?;
+        if registration.bootstrap != ConsumerBootstrapMode::SnapshotAndTail
+            || registration.rebuildability != Rebuildability::CanRebuild
+        {
+            return Err(FeedError::InvalidRegistration(
+                "staged snapshot bootstrap mode",
+            ));
+        }
+        verify_snapshot_filter(registration)?;
+        let mut waiting = registration.clone();
+        waiting.status = ConsumerStatus::Paused;
+        let cursor = ConsumerCursor {
+            consumer_id: waiting.consumer_id,
+            authority_id: self.authority.authority_id,
+            authority_epoch: self.authority.epoch,
+            sequence: Sequence(0),
+        };
+        let mut tx = self.transaction().await?;
+        match insert_consumer(&mut tx, &waiting, tenant, scope, cursor).await {
+            Ok(()) => {
+                self.snapshot_plan(&mut tx, &waiting, tenant, scope, snapshot, None)
+                    .await?;
+                sqlx::query("UPDATE aequora_feed_consumers SET bootstrap_snapshot_id=$2 WHERE consumer_id=$1")
+                    .bind(cursor.consumer_id.as_uuid()).bind(snapshot.as_uuid())
+                    .execute(&mut *tx).await.map_err(db_error)?;
+            }
+            Err(FeedError::ConsumerIdentityReused) => {
+                let mut saved = lock_consumer(&mut tx, cursor.consumer_id).await?;
+                if saved.registration.status == ConsumerStatus::Rebuilding {
+                    saved.registration.status = ConsumerStatus::Paused;
+                }
+                if saved.registration != waiting
+                    || saved.tenant != tenant
+                    || saved.scope != scope
+                    || saved.cursor != cursor
+                    || saved.bootstrap_snapshot != Some(snapshot)
+                {
+                    return Err(FeedError::ConsumerIdentityReused);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(cursor)
+    }
+
     /// Installs a retained snapshot for a new snapshot-and-tail consumer. The projection
     /// and initial consumer cursor become visible together.
     pub async fn bootstrap_snapshot(
@@ -269,6 +327,12 @@ fn require_reset_ready(
     if current.cursor != plan.expected_cursor {
         return Err(FeedError::CheckpointConflict);
     }
+    if current
+        .bootstrap_snapshot
+        .is_some_and(|snapshot| plan.mode != ConsumerResetMode::RebuildFromSnapshot(snapshot))
+    {
+        return Err(FeedError::MissingRecoveryBoundary);
+    }
     if !matches!(
         current.registration.status,
         ConsumerStatus::Paused | ConsumerStatus::Failed
@@ -288,7 +352,7 @@ async fn apply_reset_cursor(
     registration.status = registration.status.transition(ConsumerStatus::Paused)?;
     sqlx::query(
         "UPDATE aequora_feed_consumers SET authority_epoch=$2,offset_sequence=$3,
-             registration=$4,worker_id=NULL,expires_ms=NULL WHERE consumer_id=$1",
+             registration=$4,worker_id=NULL,expires_ms=NULL,bootstrap_snapshot_id=NULL WHERE consumer_id=$1",
     )
     .bind(cursor.consumer_id.as_uuid())
     .bind(number(cursor.authority_epoch.get())?)
