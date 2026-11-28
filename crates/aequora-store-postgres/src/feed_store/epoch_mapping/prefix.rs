@@ -112,9 +112,19 @@ async fn through_prefix(
         return Ok(None);
     }
     let end = number(through.0)?;
-    let Some(mut prefix) = load_floor(tx, tenant, scope, number(floor.0)?).await? else {
+    let Some(prefix) = load_floor(tx, tenant, scope, number(floor.0)?).await? else {
         return Ok(None);
     };
+    extend_prefix(tx, tenant, scope, prefix, end).await
+}
+
+async fn extend_prefix(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    mut prefix: Prefix,
+    end: i64,
+) -> Result<Option<Prefix>, FeedError> {
     while prefix.through < end {
         let rows = sqlx::query(
             "WITH page AS MATERIALIZED (
@@ -156,6 +166,47 @@ async fn through_prefix(
         }
     }
     Ok(Some(prefix))
+}
+
+/// Extends only the hot checkpoint suffix. Missing history leaves the checkpoint eligible
+/// to commit without an attestation.
+pub(super) async fn checkpoint_digest(
+    tx: &mut Transaction<'_, Postgres>,
+    current: &ConsumerRow,
+    through: Sequence,
+    saved: Option<[u8; 32]>,
+) -> Result<Option<[u8; 32]>, FeedError> {
+    let cursor = current.cursor;
+    let (floor, head) = journal::bounds(tx, current.tenant, current.scope).await?;
+    if cursor.sequence < floor || through > head {
+        return Ok(None);
+    }
+    let authority = cursor.authority_id.as_uuid();
+    let epoch = number(cursor.authority_epoch.get())?;
+    let seed = if let Some(digest) = saved {
+        Some(Prefix {
+            through: number(cursor.sequence.0)?,
+            authority: Some(authority),
+            epoch,
+            digest,
+        })
+    } else if cursor.sequence == floor {
+        load_floor(tx, current.tenant, current.scope, number(floor.0)?).await?
+    } else {
+        None
+    };
+    let Some(mut seed) = seed else {
+        return Ok(None);
+    };
+    if seed.authority.is_some_and(|id| id != authority) || seed.epoch > epoch {
+        return Ok(None);
+    }
+    seed.authority = Some(authority);
+    seed.epoch = epoch;
+    let prefix = extend_prefix(tx, current.tenant, current.scope, seed, number(through.0)?).await?;
+    Ok(prefix
+        .filter(|prefix| prefix.epoch == epoch)
+        .map(|prefix| prefix.digest))
 }
 
 pub(super) async fn digest(

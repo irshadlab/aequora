@@ -26,8 +26,8 @@ const MAX_MAPPING_EVENTS: u64 = 512;
 const MAX_MAPPING_BYTES: i64 = 8 * 1024 * 1024;
 
 impl PostgresFeedStore {
-    /// Captures the exact processed boundary under the source authority fence. Refresh this
-    /// evidence after a checkpoint if the consumer advances before the authority changes.
+    /// Captures the exact processed boundary under the source authority fence. This can
+    /// seed automatic checkpoint attestations for a consumer with a retained prefix.
     pub async fn attest_feed_epoch_boundary(
         &self,
         expected: ConsumerCursor,
@@ -41,23 +41,7 @@ impl PostgresFeedStore {
         verify_policy(&current)?;
         let registration = registration_digest(&current)?;
         let prefix = prefix::digest(&mut tx, &current).await?;
-        sqlx::query(
-            "INSERT INTO aequora_feed_epoch_boundaries
-             (consumer_id,source_epoch,boundary,prefix_digest,registration_digest,digest_version)
-             VALUES ($1,$2,$3,$4,$5,2)
-             ON CONFLICT (consumer_id,source_epoch) DO UPDATE
-             SET boundary=EXCLUDED.boundary,prefix_digest=EXCLUDED.prefix_digest,
-                 registration_digest=EXCLUDED.registration_digest,digest_version=EXCLUDED.digest_version
-             WHERE aequora_feed_epoch_boundaries.mapped_epoch IS NULL",
-        )
-        .bind(expected.consumer_id.as_uuid())
-        .bind(number(expected.authority_epoch.get())?)
-        .bind(number(expected.sequence.0)?)
-        .bind(prefix.as_slice())
-        .bind(registration.as_slice())
-        .execute(&mut *tx)
-        .await
-        .map_err(db_error)?;
+        save_attestation(&mut tx, expected, &prefix, &registration).await?;
         tx.commit().await.map_err(db_error)
     }
 
@@ -131,10 +115,8 @@ impl PostgresFeedStore {
             return Err(FeedError::MissingRecoveryBoundary);
         }
         let saved_prefix: &[u8] = proof.try_get("prefix_digest").map_err(db_error)?;
-        let observed = match proof
-            .try_get::<i16, _>("digest_version")
-            .map_err(db_error)?
-        {
+        let version: i16 = proof.try_get("digest_version").map_err(db_error)?;
+        let observed = match version {
             1 => legacy_prefix_digest(tx, current).await?,
             2 => prefix::digest(tx, current).await?,
             _ => return Err(FeedError::MissingRecoveryBoundary),
@@ -171,8 +153,70 @@ impl PostgresFeedStore {
         .execute(&mut **tx)
         .await
         .map_err(db_error)?;
+        if version == 2 {
+            save_attestation(tx, target, &observed, saved_registration).await?;
+        }
         Ok(target)
     }
+}
+
+pub(super) async fn attest_checkpoint(
+    tx: &mut Transaction<'_, Postgres>,
+    current: &ConsumerRow,
+    target: ConsumerCursor,
+) -> Result<(), FeedError> {
+    if current.registration.epoch_recovery != ConsumerEpochRecoveryPolicy::ContinueIfMapped
+        || target.sequence <= current.cursor.sequence
+    {
+        return Ok(());
+    }
+    let registration = registration_digest(current)?;
+    let cursor = current.cursor;
+    let saved: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT prefix_digest FROM aequora_feed_epoch_boundaries
+         WHERE consumer_id=$1 AND source_epoch=$2 AND boundary=$3 AND registration_digest=$4
+               AND digest_version=2 AND mapped_epoch IS NULL",
+    )
+    .bind(cursor.consumer_id.as_uuid())
+    .bind(number(cursor.authority_epoch.get())?)
+    .bind(number(cursor.sequence.0)?)
+    .bind(registration.as_slice())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    let saved = saved
+        .map(|bytes| bytes.try_into().map_err(|_| FeedError::CorruptJournalEvent))
+        .transpose()?;
+    if let Some(prefix) = prefix::checkpoint_digest(tx, current, target.sequence, saved).await? {
+        save_attestation(tx, target, &prefix, &registration).await?;
+    }
+    Ok(())
+}
+
+async fn save_attestation(
+    tx: &mut Transaction<'_, Postgres>,
+    cursor: ConsumerCursor,
+    prefix: &[u8; 32],
+    registration: &[u8],
+) -> Result<(), FeedError> {
+    sqlx::query(
+            "INSERT INTO aequora_feed_epoch_boundaries
+             (consumer_id,source_epoch,boundary,prefix_digest,registration_digest,digest_version)
+             VALUES ($1,$2,$3,$4,$5,2)
+             ON CONFLICT (consumer_id,source_epoch) DO UPDATE
+             SET boundary=EXCLUDED.boundary,prefix_digest=EXCLUDED.prefix_digest,
+                 registration_digest=EXCLUDED.registration_digest,digest_version=EXCLUDED.digest_version
+             WHERE aequora_feed_epoch_boundaries.mapped_epoch IS NULL",
+        )
+        .bind(cursor.consumer_id.as_uuid())
+        .bind(number(cursor.authority_epoch.get())?)
+        .bind(number(cursor.sequence.0)?)
+        .bind(prefix.as_slice())
+        .bind(registration)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(())
 }
 
 fn verify_policy(current: &ConsumerRow) -> Result<(), FeedError> {

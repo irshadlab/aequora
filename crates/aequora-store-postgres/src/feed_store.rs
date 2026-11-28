@@ -316,6 +316,7 @@ async fn apply_projection_checkpoint(
             .await?;
         broker::verify_checkpoint_handoff(tx, target, batch).await?;
     }
+    epoch_mapping::attest_checkpoint(tx, current, target).await?;
     let finished = database_now(tx).await?;
     if !lease.is_active(finished) {
         return Err(FeedError::StaleWorker);
