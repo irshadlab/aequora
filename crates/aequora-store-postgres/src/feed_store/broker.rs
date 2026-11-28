@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
+mod disposition;
 mod retry;
+pub(crate) use disposition::MIGRATION_0024;
+pub use disposition::{BrokerOutboxDisposition, BrokerSkipEvidence};
 pub use retry::BrokerRetryReview;
 pub(crate) use retry::MIGRATION_0023;
 
@@ -313,7 +316,8 @@ impl PostgresFeedStore {
         let current = lock_consumer(&mut tx, boundary.consumer_id).await?;
         self.verify_timeline(&current.cursor)?;
         let row = sqlx::query(
-            "SELECT payload,digest,attempting,attempt_id,retry_authorized,receipt FROM aequora_feed_broker_outbox
+            "SELECT payload,digest,attempting,attempt_id,retry_authorized,receipt,disposition_operation_id
+             FROM aequora_feed_broker_outbox
              WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3 FOR UPDATE",
         )
         .bind(boundary.consumer_id.as_uuid())
@@ -328,6 +332,10 @@ impl PostgresFeedStore {
             return Err(FeedError::VisibilityDenied);
         }
         if !row.try_get::<bool, _>("attempting").map_err(db_error)?
+            || row
+                .try_get::<Option<Uuid>, _>("disposition_operation_id")
+                .map_err(db_error)?
+                .is_some()
             || row
                 .try_get::<Option<Uuid>, _>("attempt_id")
                 .map_err(db_error)?
@@ -385,7 +393,7 @@ impl PostgresFeedStore {
             return Err(FeedError::TenantDenied);
         }
         let row = sqlx::query(
-            "SELECT payload,digest,receipt,recovery_operation_id,recovery_digest
+            "SELECT payload,digest,receipt,recovery_operation_id,recovery_digest,disposition_operation_id
              FROM aequora_feed_broker_outbox
              WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3 FOR UPDATE",
         )
@@ -396,6 +404,13 @@ impl PostgresFeedStore {
         .await
         .map_err(db_error)?
         .ok_or(FeedError::MissingRecoveryBoundary)?;
+        if row
+            .try_get::<Option<Uuid>, _>("disposition_operation_id")
+            .map_err(db_error)?
+            .is_some()
+        {
+            return Err(FeedError::UnsafeSkip);
+        }
         let publication = decode_publication(&row, boundary)?;
         if publication.destination != review.destination || publication.manifest != review.manifest
         {
@@ -537,7 +552,8 @@ async fn load_head(
 ) -> Result<Option<BrokerHead>, FeedError> {
     let row = sqlx::query(
         "SELECT authority_epoch,through_sequence,payload,digest,attempting,attempt_id,retry_authorized FROM aequora_feed_broker_outbox
-         WHERE consumer_id=$1 AND receipt IS NULL ORDER BY authority_epoch,through_sequence LIMIT 1 FOR UPDATE",
+         WHERE consumer_id=$1 AND receipt IS NULL AND disposition_operation_id IS NULL
+         ORDER BY authority_epoch,through_sequence LIMIT 1 FOR UPDATE",
     ).bind(cursor.consumer_id.as_uuid()).fetch_optional(&mut **tx).await.map_err(db_error)?;
     let Some(row) = row else { return Ok(None) };
     let epoch = AuthorityEpoch::new(unsigned(row.try_get("authority_epoch").map_err(db_error)?)?)

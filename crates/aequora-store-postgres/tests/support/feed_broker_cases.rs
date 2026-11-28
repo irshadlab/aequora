@@ -19,6 +19,10 @@ use std::{
 };
 use tokio::runtime::Handle;
 
+#[path = "feed_broker_disposition_cases.rs"]
+mod disposition_cases;
+#[path = "feed_epoch_mapping_cases.rs"]
+mod epoch_mapping_cases;
 #[path = "feed_broker_retry_cases.rs"]
 mod retry_cases;
 
@@ -60,6 +64,9 @@ pub(super) async fn verify(
     let mut spec = registration(tenant)?;
     spec.filter.operation_kinds.clear();
     spec.batch.max_events = 1;
+    spec.retention = ConsumerRetentionPolicy::BestEffort;
+    spec.failure = ConsumerFailurePolicy::SkipWithAudit;
+    spec.authorization.can_skip_history = true;
     let start = store.register(&spec, tenant, scope).await?;
     backend
         .commit_operation(commit(authority, tenant, scope, 1)?)
@@ -87,7 +94,15 @@ pub(super) async fn verify(
         .commit_operation(commit(authority, tenant, scope, 4)?)
         .await?;
     let fourth = enqueue(&store, third, &lease, &spec, &policy).await?;
-    verify_prior_epoch_recovery(backend, authority, fourth, tenant).await
+    backend
+        .commit_operation(commit(authority, tenant, scope, 5)?)
+        .await?;
+    let fifth = enqueue(&store, fourth, &lease, &spec, &policy).await?;
+    let fenced = disposition_cases::stage_historical_publications(
+        backend, authority, spec, policy, tenant, scope,
+    )
+    .await?;
+    verify_prior_epoch_recovery(backend, authority, fourth, fifth, tenant, fenced).await
 }
 
 async fn enqueue(
@@ -239,7 +254,9 @@ async fn verify_prior_epoch_recovery(
     backend: &SqlxPostgresBackend,
     authority: AuthorityCommitContext,
     boundary: ConsumerCursor,
+    tail: ConsumerCursor,
     tenant: TenantId,
+    fenced: disposition_cases::HistoricalPublications,
 ) -> TestResult {
     let pool = backend.pool().clone();
     let old = PostgresFeedStore::new(pool.clone(), authority);
@@ -253,7 +270,8 @@ async fn verify_prior_epoch_recovery(
         Err(FeedError::StoreUnavailable)
     );
     let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
-    let current = restore_test_authority(backend, boundary.sequence, now).await?;
+    let mapping = epoch_mapping_cases::stage(backend, authority).await?;
+    let current = restore_test_authority(backend, tail.sequence, now).await?;
     let feed = PostgresFeedStore::new(pool.clone(), current);
     let pending = feed
         .pending_broker_outbox(boundary.consumer_id)
@@ -261,6 +279,7 @@ async fn verify_prior_epoch_recovery(
         .ok_or("missing restored outbox head")?;
     assert_eq!(pending.cursor, boundary);
     assert!(pending.attempting);
+    disposition_cases::reject_unsafe_skip(&feed, tenant, &pending).await?;
     let review = BrokerOutboxRecovery {
         boundary,
         tenant,
@@ -314,18 +333,15 @@ async fn verify_prior_epoch_recovery(
     .await?
     .map_err(|error| -> Box<dyn std::error::Error> { error })?;
     feed.recover_broker_outbox(&review).await?;
-    assert_eq!(feed.cursor(boundary.consumer_id).await?, Some(boundary));
-    assert_eq!(
-        feed.pending_broker_outbox(boundary.consumer_id).await?,
-        None
-    );
+    assert_eq!(feed.cursor(boundary.consumer_id).await?, Some(tail));
     let mut altered = review;
     altered.receipt.publication_id.push_str("-altered");
     assert_eq!(
         feed.recover_broker_outbox(&altered).await,
         Err(FeedError::ResetNotAuthorized)
     );
-    Ok(())
+    disposition_cases::verify(backend, current, tail, tenant, fenced).await?;
+    epoch_mapping_cases::verify(backend, current, mapping).await
 }
 
 struct BrokerRecoveryExecutor {
