@@ -137,6 +137,13 @@ This document records implementation locations and verification only.
   old lease revocation, and the idempotent mapping receipt commit together. An eligible worker
   claim performs the same check and records the new lease within that transaction. This path applies
   to projections restored with the feed store that can continue at the proven boundary.
+- Migration 0026 versions the proof. New attestations extend a scope-bound rolling digest
+  in pages of up to 512 events and 8 MiB of payload, with a single oversized event processed
+  in its own page. The total prefix can span any number of pages. PostgreSQL hashes event
+  metadata and payloads in the database. `compact_scope_journal` stores the exact rolling
+  digest at the new floor in the same transaction as floor advancement and deletion.
+  Continuation extends that anchor over the retained suffix and checks the original
+  attestation. Ordinary and archive-gated compaction use the same path.
 
 ## Remaining / Left & Environment Gates
 
@@ -146,10 +153,11 @@ and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebui
 Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-cross-epoch attestation scheduling, continuation beyond 512 events or 8 MiB and after
-prefix compaction, partitioned and cross-scope delivery, and deployment integration for
-retention reviews remain open. A missing or mismatched proof requires an existing reviewed
-recovery path. Broker
+cross-epoch attestation scheduling, partitioned and cross-scope delivery, and deployment
+integration for retention reviews remain open. Scopes whose prefix was deleted before a
+floor anchor was recorded require reviewed recovery. Version 1 attestations remain readable
+with their original retained-prefix limits. Refresh them in the source epoch to use floor
+anchors. A missing or mismatched proof requires an existing reviewed recovery path. Broker
 hosts provide authorized event minimization, real destination adapters, timeouts, and receipt
 lookup. Broker retry requires a destination that can atomically and durably exclude acceptance
 before fencing the old ID. Legacy attempted rows can only be confirmed with positive delivery
@@ -200,6 +208,9 @@ cursor preservation and retention of the original payload and decision.
 The epoch continuation cases in `feed_epoch_mapping_cases.rs` cover a persisted transition,
 refusal of a changed prefix, an unattested boundary and an unread old-epoch tail, revocation
 of the old lease, successful checkpointing in the new epoch, and an idempotent mapping replay.
+The large-prefix case attests 530 events totaling more than 8 MiB, compares the proof
+before and after compaction, compacts again, and resumes at the same sequence in the new
+epoch. A scope with a missing floor anchor is refused.
 
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with
 `AEQUORA_TEST_POSTGRES_FEED_URL` against a dedicated database. It covers tenant and scope
