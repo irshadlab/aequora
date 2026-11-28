@@ -32,6 +32,7 @@ added atomic recovery of verified admin completion and its audit event.
 workflow event receipts and delayed jobs in the same transaction as their transitions.
 [Part 28](multi-consumer-change-feed-completion.md) added reviewed staging for large initial
 feed snapshots, with cursor installation gated on publication.
+The Part 23 and Part 28 reports also record durable timer delivery and reviewed pin renewal.
 
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
 PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed

@@ -48,6 +48,14 @@ to the tenant and workflow. Migration 0015 stores the event digest and exact com
 with the transition and child jobs. Exact retries return the saved result even after later
 transitions. Changed events under the same identity are rejected. PostgreSQL requires a
 workflow-linked pending job with the exact due time for every `WaitUntil` action.
+Migration 0018 binds newly armed timer jobs to their exact workflow version and action number.
+`PostgresWorkflowStore::deliver_completed_timer` checks the tenant, durable job completion,
+and database time before constructing `TimerFired`. It commits the resulting transition
+and the timer's delivery receipt together. Replays return the original result. The planner
+receives the arming version to decide whether later workflow state superseded the timer.
+Generic event submission rejects `TimerFired`. Timer jobs created before migration 0018
+require host reconciliation because their exact arming links cannot be recovered from
+the earlier records.
 
 For a fixed interval, `RunImmediately` materializes the oldest due instant and coalescing uses
 the latest due instant. `Skip` advances a backlog without materializing it. `RunAll` consumes
@@ -58,7 +66,7 @@ policy when needed.
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, scheduler and outbox
-poll cadence and discovery, authenticated workflow event sources and timer handlers,
+poll cadence and discovery, authenticated workflow event sources and timer delivery scheduling,
 provider adapters and bulkheads, tenant and provider routing, and
 command mapping and submission through its authority operation pipeline. Expired external jobs
 remain quarantined until released through the reviewed admin path.
@@ -81,6 +89,8 @@ scheduler factory failure, competing scheduler passes, and provider job projecti
 committed intent before provider execution.
 The same suite covers rollback for a child timer with the wrong due time, concurrent delivery
 of one workflow event, replay after the workflow advances, and refusal of a changed event.
+It also covers incomplete and cross-tenant timer refusal, fenced job completion, and concurrent
+delivery of one timer event.
 
 ```text
 CARGO_BUILD_JOBS=1 cargo test -p aequora-authority
