@@ -212,6 +212,7 @@ impl WorkflowTransition {
                     action,
                     WorkflowAction::ScheduleJob { .. }
                         | WorkflowAction::ScheduleCompensation { .. }
+                        | WorkflowAction::WaitUntil { .. }
                 )
             })
             .count();
