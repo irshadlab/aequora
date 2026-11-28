@@ -35,6 +35,7 @@ feed snapshots, with cursor installation gated on publication.
 The Part 23 and Part 28 reports also record durable timer delivery and reviewed pin renewal.
 [Part 28](multi-consumer-change-feed-completion.md) records governed internal archive publication,
 atomic archive checkpoints, and exact broker receipt validation.
+It also records exact-boundary archive reads and the verified archive compaction gate.
 
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
 PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed
