@@ -1,5 +1,7 @@
 //! Thin Axum boundary for framed Postcard exchanges.
 
+pub mod admission;
+
 use aequora_authority::executor::AuthContext;
 use aequora_codec::{
     CodecError, Compression, DecodeLimits, EncodeOptions, HEADER_LEN, MessageKind, inspect_header,
