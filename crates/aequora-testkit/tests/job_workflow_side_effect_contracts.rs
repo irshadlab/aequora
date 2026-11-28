@@ -17,7 +17,8 @@ use aequora_authority::workflow::{
     WorkflowTransition, WorkflowVersion,
 };
 use aequora_server::jobs::{
-    JobServerError, JobWorkerConfig, JobWorkerPlanner, LocalJobHandler, WorkerShutdown,
+    JobServerError, JobWorkerConfig, JobWorkerPlanner, LocalJobHandler, LocalJobWorkerHost,
+    WorkerShutdown,
 };
 use aequora_types::scheduler::WorkClass;
 use aequora_types::{AuthorityEpoch, CorrelationId, JobId, OperationId, TenantId};
@@ -25,7 +26,11 @@ use async_trait::async_trait;
 use proptest::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Duration,
 };
 
 fn kind(value: u32) -> JobKind {
@@ -373,6 +378,97 @@ async fn worker_executes_local_attempts_with_permits_timeout_and_fence()
         Some(JobRunOutcome::Retryable {
             error: ErrorClass::InfrastructureTransient,
             retry_after_ms: None
+        })
+    );
+    Ok(())
+}
+
+struct LoopHost(Arc<AtomicU8>);
+
+struct StopAfterRelease(Arc<AtomicU8>);
+
+impl Drop for StopAfterRelease {
+    fn drop(&mut self) {
+        assert_eq!(self.0.swap(2, Ordering::SeqCst), 1);
+    }
+}
+
+impl LocalJobWorkerHost for LoopHost {
+    type Permit = StopAfterRelease;
+
+    fn shutdown(&self) -> WorkerShutdown {
+        if self.0.load(Ordering::SeqCst) == 2 {
+            WorkerShutdown::StopClaiming
+        } else {
+            WorkerShutdown::Running
+        }
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        assert_eq!(self.0.load(Ordering::SeqCst), 1);
+        10
+    }
+
+    fn try_reserve(&self, class: ConcurrencyClass) -> Option<Self::Permit> {
+        assert_eq!(class, ConcurrencyClass::DatabaseLight);
+        (self.0.load(Ordering::SeqCst) == 1).then(|| StopAfterRelease(Arc::clone(&self.0)))
+    }
+
+    fn sleep(&self, _: Duration) -> impl Future<Output = ()> + Send {
+        std::future::pending()
+    }
+
+    async fn wait_to_poll(&self, interval: Duration) {
+        assert_eq!(interval, Duration::from_millis(10));
+        assert_eq!(self.0.swap(1, Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn local_worker_waits_for_capacity_and_drains_its_fenced_attempt()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = JobRegistry::new();
+    registry.register(descriptor())?;
+    let config = worker_config(30_000, [(ConcurrencyClass::DatabaseLight, 1)].into());
+    let planner = JobWorkerPlanner::new(&registry, &config)?;
+    let mut job = job(JobId::new());
+    job.checkpoint = Some(JobCheckpoint {
+        bytes: vec![8],
+        completed_units: 1,
+        total_units: Some(2),
+    });
+    let payload = job.payload.clone();
+    let store = ClaimStore {
+        limit: Mutex::new(None),
+        finished: Mutex::new(None),
+        claims: vec![ClaimedJob {
+            lease: JobLease {
+                job_id: job.job_id,
+                worker_id: config.worker_id,
+                fencing_token: FencingToken::new(17)?,
+                expires_at_unix_ms: 30_010,
+            },
+            job,
+        }],
+    };
+    let host = LoopHost(Arc::new(AtomicU8::new(0)));
+    let handler = LocalJobHandler {
+        kind: kind(1),
+        handler: &CheckpointHandler,
+    };
+    planner.run_local_worker(&store, handler, &host).await?;
+    assert_eq!(host.shutdown(), WorkerShutdown::StopClaiming);
+    assert_eq!(
+        *store.limit.lock().map_err(|_| JobStoreError::Unavailable)?,
+        Some(1)
+    );
+    assert_eq!(
+        *store
+            .finished
+            .lock()
+            .map_err(|_| JobStoreError::Unavailable)?,
+        Some(JobRunOutcome::Completed {
+            result: Some(payload)
         })
     );
     Ok(())
