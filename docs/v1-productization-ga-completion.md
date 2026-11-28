@@ -63,7 +63,8 @@ dispatch and reconciliation, and the outstanding host integrations and provider 
 storage and the remaining host and deployment acceptance.
 [Part 28](multi-consumer-change-feed-completion.md) records atomic PostgreSQL feed checkpoints,
 reviewed resets, resumable rebuilds, retention pins, archive replay and compaction, and
-durable broker receipts including independently reviewed prior-epoch confirmation. It
+durable broker receipts including independently reviewed prior-epoch confirmation and fenced
+retry for current-epoch attempts with verified non-delivery. It
 also records the outstanding production feed and broker evidence.
 The [supply-chain report](supply-chain-governance-completion.md) records the current lockfile
 audit and the open bundled SQLite advisory.

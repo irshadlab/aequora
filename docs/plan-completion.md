@@ -40,6 +40,8 @@ The internal replay path now applies archive batches through the transactional f
 The PostgreSQL broker outbox records minimized checkpoint handoffs, delivery attempts,
 and reconciled receipts. Prior-epoch confirmation records the independently reviewed
 receipt and approval evidence together under the current authority fence.
+Reviewed current-epoch retry holds the original head and records immutable provider proof
+that the old attempt accepted zero events and can never accept a delayed request.
 
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
 PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed

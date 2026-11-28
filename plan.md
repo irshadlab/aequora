@@ -152,9 +152,9 @@ difference between framework behavior and completed integrations.
   automatic cross-epoch cursor mapping, partitioned and cross-scope
   feeds, deployment integration for pin reviews and archive object storage, broker adapters
   and receipt lookup, and host scheduling for archive replay and compaction remain. The broker
-  outbox still needs reviewed retry after confirmed non-delivery and a disposition policy for
-  unattempted prior-epoch rows. An independently approved exact receipt now resolves an
-  attempted prior-epoch head without changing the consumer cursor.
+  outbox supports independently reviewed prior-epoch receipts and retries of current-epoch
+  attempts irreversibly fenced before delivery. Disposition of unresolved prior-epoch rows and
+  integration of production adapters that implement the fencing contract remain open.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
   remain deferred under the database interoperability spec. The per-part reports give the
   remaining host and optional feature boundaries.
@@ -162,6 +162,7 @@ difference between framework behavior and completed integrations.
 ### Open environment and release gates
 
 - Qualify hosted PostgreSQL/Neon and deployment-specific HA, failover, PITR, upgrades, and restore.
+- Qualify deployed brokers for durable attempt fencing under delayed requests and lost responses.
 - Exercise physical desktop/mobile devices and filesystems, air-gapped deployments, mixed load,
   capacity and soak on supported configurations.
 - Supply independently verifiable signing, promotion, pilot and supported-upgrade evidence for the
@@ -200,6 +201,9 @@ difference between framework behavior and completed integrations.
   publication that stops at an ambiguous attempt.
 - Part 28 adds reviewed reconciliation of a prior-epoch broker receipt under the current
   authority fence. The approval and receipt commit together without advancing the cursor.
+- Part 28 adds a reviewed retry for the current outbox head. Durable provider proof must show
+  that the original attempt accepted zero events and can no longer accept delivery. An approval
+  arms one new attempt without advancing the cursor or allowing legacy dispatch.
 
 ### November 27, 2026 reconciliation
 
