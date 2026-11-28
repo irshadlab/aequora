@@ -37,6 +37,8 @@ The Part 23 and Part 28 reports also record durable timer delivery and reviewed 
 atomic archive checkpoints, and exact broker receipt validation.
 It also records exact-boundary archive reads and the verified archive compaction gate.
 The internal replay path now applies archive batches through the transactional feed checkpoint.
+The PostgreSQL broker outbox records minimized checkpoint handoffs, delivery attempts,
+and reconciled receipts.
 
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
 PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed

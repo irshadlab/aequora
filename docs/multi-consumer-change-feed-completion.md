@@ -99,6 +99,15 @@ This document records implementation locations and verification only.
   pins, and legal hold still cap deletion.
 - `BrokerReceipt::validate` requires a durable receipt for exactly the distinct nonzero
   event IDs sent to the broker. Partial, duplicate, and overinclusive receipts are rejected.
+- Migration 0021 and `PostgresFeedStore::checkpoint_broker_outbox` bind a dedicated internal
+  consumer to one broker destination. The exact canonical source boundary and its bounded,
+  minimized outbound events commit with the checkpoint. Later ordinary checkpoints require
+  a matching handoff. `publish_next_broker_outbox` records the attempt before lower-priority
+  rows can run and calls the broker outside the database transaction.
+- `pending_broker_outbox` exposes the unresolved head for reconciliation.
+  `confirm_broker_outbox` stores the exact verified receipt. Ambiguous attempts remain durable,
+  block subsequent publications, and are never automatically resent. Exact confirmation
+  replay preserves the original receipt.
 
 ## Remaining / Left & Environment Gates
 
@@ -109,8 +118,11 @@ Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
 automatic cursor mapping across epochs, partitioned and
-cross-scope delivery, deployment integration for retention reviews, and durable broker
-receipt integration remain open. The internal archive API requires a host-authorized immutable
+cross-scope delivery and deployment integration for retention reviews remain open. Broker
+hosts provide authorized event minimization, real destination adapters, timeouts, and receipt
+lookup. The current reconciliation API requires positive delivery evidence. A reviewed retry
+after confirmed non-delivery and recovery of unresolved prior-epoch broker rows remain open.
+An unresolved row blocks later publication. The internal archive API requires a host-authorized immutable
 object store, retention policy, and residency controls. Host scheduling for archive replay
 and compaction remains open. External delivery uses the minimized
 integration-event contract. Recovery can replace state from a verified snapshot in the
@@ -135,6 +147,10 @@ prefix, and archive replay after hot-journal deletion. The replay case covers a 
 prefix, stale leases, cross-scope refusal, projection rollback and return to the hot feed.
 The protocol regression
 `broker_receipt_requires_exactly_the_published_events` covers duplicate, missing and extra IDs.
+The live PostgreSQL broker outbox case uses a test broker and checks canonical enqueue,
+refusal of ordinary checkpoints after route adoption, rejected cross-tenant events and
+wrong destinations, ambiguous-delivery preservation across reopen, receipt reconciliation,
+and release of the next publication in order.
 
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with
 `AEQUORA_TEST_POSTGRES_FEED_URL` against a dedicated database. It covers tenant and scope

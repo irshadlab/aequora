@@ -59,8 +59,11 @@ event receipts, timer jobs, and timer delivery receipts with their respective tr
 honors the recorded ambiguity policy. Verified interrupted admin completion and its audit event
 commit together under the authority fence. PostgreSQL internal change-feed projections can commit their effects and
 offsets together, recover through reviewed reset plans and staged rebuilds, and pin journal retention for a
-bounded period. Host runtime composition, concrete provider adapters, result commands, and
-application projectors still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
+bounded period. `PostgresFeedStore::checkpoint_broker_outbox` queues minimized publications
+with their feed checkpoint. `publish_next_broker_outbox` holds later exports behind an
+ambiguous attempt until the host supplies the exact broker receipt. Host runtime composition,
+concrete provider and broker adapters, receipt lookup, result commands, and application
+projectors still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
 [Part 24](operational-control-plane-admin-api-completion.md), and [Part 28](multi-consumer-change-feed-completion.md).
 
 ### Production evidence
