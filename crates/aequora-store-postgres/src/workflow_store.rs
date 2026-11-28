@@ -8,7 +8,7 @@ use aequora_authority::{
     },
 };
 use aequora_store::StoreErrorKind;
-use aequora_types::{OperationId, TenantId};
+use aequora_types::{JobId, OperationId, TenantId};
 use async_trait::async_trait;
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use std::sync::Arc;
@@ -29,6 +29,27 @@ CREATE TABLE aequora_runtime_workflow_event_receipts (
 );
 ";
 
+pub(crate) const MIGRATION_0018: &str = r"
+CREATE TABLE aequora_runtime_workflow_timers (
+    tenant_id uuid NOT NULL,
+    job_id uuid NOT NULL,
+    workflow_id uuid NOT NULL,
+    armed_version bigint NOT NULL,
+    action_number integer NOT NULL CHECK (action_number > 0),
+    due_ms bigint NOT NULL CHECK (due_ms > 0),
+    result_version bigint,
+    result bytea CHECK (octet_length(result) <= 524288),
+    PRIMARY KEY (tenant_id,job_id),
+    UNIQUE (tenant_id,workflow_id,armed_version,action_number),
+    CHECK ((result_version IS NULL) = (result IS NULL)),
+    FOREIGN KEY (tenant_id,job_id) REFERENCES aequora_runtime_jobs(tenant_id,job_id),
+    FOREIGN KEY (tenant_id,workflow_id,armed_version)
+        REFERENCES aequora_runtime_workflow_transitions(tenant_id,workflow_id,row_version),
+    FOREIGN KEY (tenant_id,workflow_id,result_version)
+        REFERENCES aequora_runtime_workflow_transitions(tenant_id,workflow_id,row_version)
+);
+";
+
 /// Stores workflow transitions alongside their durable child jobs on the fenced authority.
 pub struct PostgresWorkflowStore {
     jobs: Arc<PostgresJobStore>,
@@ -41,6 +62,7 @@ impl PostgresWorkflowStore {
     }
 
     /// Commits the workflow transition, event, and exact ordered child jobs in one transaction.
+    /// Deliver timer events through [`Self::deliver_completed_timer`].
     ///
     /// # Errors
     /// Rejects stale versions, unsupported actions, mismatching children, and storage failures.
@@ -52,7 +74,7 @@ impl PostgresWorkflowStore {
         transition: WorkflowTransition,
         children: Vec<NewJob>,
     ) -> Result<WorkflowRecord, WorkflowStoreError> {
-        let event = encode_event(&event)?;
+        let event = encode_external_event(&event)?;
         let mut tx = self.jobs.transaction().await.map_err(job_error)?;
         let current = locked_workflow(&mut tx, id, tenant).await?;
         let updated = self
@@ -84,7 +106,7 @@ impl PostgresWorkflowStore {
         if operation_id.as_uuid().is_nil() {
             return Err(WorkflowStoreError::Invalid(WorkflowError::InvalidEvent));
         }
-        let bytes = encode_event(&event)?;
+        let bytes = encode_external_event(&event)?;
         let digest = blake3::hash(&bytes);
         let mut tx = self.jobs.transaction().await.map_err(job_error)?;
         let current = locked_workflow(&mut tx, id, tenant).await?;
@@ -119,6 +141,80 @@ impl PostgresWorkflowStore {
         Ok(updated)
     }
 
+    /// Delivers the event for a successfully completed timer job and saves its original result.
+    /// The job and its arming transition are looked up in the tenant's durable store. The
+    /// planner receives the arming version, so it can reject a timer superseded by later state.
+    /// The callback runs under the workflow lock and must be bounded and pure.
+    ///
+    /// # Errors
+    /// Rejects unknown timers, incomplete or premature jobs, stale authority, and failed planning.
+    pub async fn deliver_completed_timer(
+        &self,
+        tenant: TenantId,
+        timer_job_id: JobId,
+        plan: impl FnOnce(
+            &WorkflowRecord,
+            u64,
+            &WorkflowEvent,
+        ) -> Result<(WorkflowTransition, Vec<NewJob>), WorkflowStoreError>
+        + Send,
+    ) -> Result<WorkflowRecord, WorkflowStoreError> {
+        let mut tx = self.jobs.transaction().await.map_err(job_error)?;
+        let id = timer_workflow(&mut tx, tenant, timer_job_id).await?;
+        let current = locked_workflow(&mut tx, id, tenant).await?;
+        let timer = sqlx::query(
+            "SELECT timer.armed_version,timer.action_number,timer.due_ms,
+                    timer.result_version AS row_version,timer.result AS record,
+                    job.state='completed' AS completed
+             FROM aequora_runtime_workflow_timers AS timer
+             JOIN aequora_runtime_jobs AS job USING (tenant_id,job_id)
+             WHERE timer.tenant_id=$1 AND timer.job_id=$2
+             FOR UPDATE OF timer",
+        )
+        .bind(tenant.as_uuid())
+        .bind(timer_job_id.as_uuid())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        if timer
+            .try_get::<Option<i64>, _>("row_version")
+            .map_err(db_error)?
+            .is_some()
+        {
+            let result = decode(&timer, id, tenant)?;
+            tx.commit().await.map_err(db_error)?;
+            return Ok(result);
+        }
+        if !timer.try_get::<bool, _>("completed").map_err(db_error)?
+            || number(database_now(&mut tx).await.map_err(job_error)?)?
+                < timer.try_get::<i64, _>("due_ms").map_err(db_error)?
+        {
+            return Err(WorkflowStoreError::Invalid(WorkflowError::InvalidEvent));
+        }
+        let armed_version =
+            u64::try_from(timer.try_get::<i64, _>("armed_version").map_err(db_error)?)
+                .map_err(|_| WorkflowStoreError::Invalid(WorkflowError::InvalidRecord))?;
+        let timer_id = u32::try_from(timer.try_get::<i32, _>("action_number").map_err(db_error)?)
+            .map_err(|_| WorkflowStoreError::Invalid(WorkflowError::InvalidEvent))?;
+        let event = WorkflowEvent::TimerFired { timer_id };
+        let (transition, children) = plan(&current, armed_version, &event)?;
+        let updated = self
+            .persist_transition(
+                &mut tx,
+                current,
+                &encode_event(&event)?,
+                transition,
+                children,
+            )
+            .await?;
+        sqlx::query("UPDATE aequora_runtime_workflow_timers SET result_version=$3,result=$4 WHERE tenant_id=$1 AND job_id=$2")
+            .bind(tenant.as_uuid()).bind(timer_job_id.as_uuid()).bind(number(updated.row_version)?)
+            .bind(postcard::to_allocvec(&updated).map_err(|error| encoding_error(&error))?)
+            .execute(&mut *tx).await.map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(updated)
+    }
+
     async fn persist_transition(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -136,7 +232,7 @@ impl PostgresWorkflowStore {
                 WorkflowStoreError::Invalid(error)
             }
         })?;
-        verify_children(&current, &transition.actions, &children)?;
+        let timers = verify_children(&current, &transition.actions, &children)?;
         let mut action_buffer = vec![0; 1024 * 1024];
         let actions: &[u8] =
             postcard::to_slice(&transition.actions, &mut action_buffer).map_err(|error| {
@@ -193,6 +289,7 @@ impl PostgresWorkflowStore {
              (tenant_id,workflow_id,row_version,event,actions,occurred_ms) VALUES ($1,$2,$3,$4,$5,$6)",
         ).bind(tenant.as_uuid()).bind(id.as_uuid()).bind(number(new_version)?)
             .bind(event).bind(actions).bind(number(now)?).execute(&mut **tx).await.map_err(db_error)?;
+        write_timers(tx, &updated, &timers).await?;
         Ok(updated)
     }
 }
@@ -245,13 +342,20 @@ impl WorkflowStore for PostgresWorkflowStore {
     }
 }
 
+struct ArmedTimer {
+    job: JobId,
+    action_number: i32,
+    due_ms: i64,
+}
+
 fn verify_children(
     workflow: &WorkflowRecord,
     actions: &[WorkflowAction],
     children: &[NewJob],
-) -> Result<(), WorkflowStoreError> {
+) -> Result<Vec<ArmedTimer>, WorkflowStoreError> {
     let mut jobs = children.iter();
-    for action in actions {
+    let mut timers = Vec::new();
+    for (index, action) in actions.iter().enumerate() {
         let child = match action {
             WorkflowAction::ScheduleJob { kind, payload, .. }
             | WorkflowAction::ScheduleCompensation { kind, payload, .. } => {
@@ -285,9 +389,49 @@ fn verify_children(
         {
             return Err(WorkflowStoreError::Invalid(WorkflowError::InvalidRecord));
         }
+        if let WorkflowAction::WaitUntil { unix_ms } = action {
+            let action_number = i32::try_from(index + 1)
+                .map_err(|_| WorkflowStoreError::Invalid(WorkflowError::ActionLimit))?;
+            timers.push(ArmedTimer {
+                job: child.job_id,
+                action_number,
+                due_ms: number(*unix_ms)?,
+            });
+        }
     }
     if jobs.next().is_some() {
         return Err(WorkflowStoreError::Invalid(WorkflowError::InvalidRecord));
+    }
+    Ok(timers)
+}
+
+async fn timer_workflow(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    job: JobId,
+) -> Result<WorkflowId, WorkflowStoreError> {
+    let id = sqlx::query_scalar(
+        "SELECT workflow_id FROM aequora_runtime_workflow_timers WHERE tenant_id=$1 AND job_id=$2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(job.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_error)?
+    .ok_or(WorkflowStoreError::NotFound)?;
+    Ok(WorkflowId::from_uuid(id))
+}
+
+async fn write_timers(
+    tx: &mut Transaction<'_, Postgres>,
+    workflow: &WorkflowRecord,
+    timers: &[ArmedTimer],
+) -> Result<(), WorkflowStoreError> {
+    for timer in timers {
+        sqlx::query("INSERT INTO aequora_runtime_workflow_timers (tenant_id,job_id,workflow_id,armed_version,action_number,due_ms) VALUES ($1,$2,$3,$4,$5,$6)")
+            .bind(workflow.tenant_id.as_uuid()).bind(timer.job.as_uuid()).bind(workflow.workflow_id.as_uuid())
+            .bind(number(workflow.row_version)?).bind(timer.action_number).bind(timer.due_ms)
+            .execute(&mut **tx).await.map_err(db_error)?;
     }
     Ok(())
 }
@@ -295,6 +439,13 @@ fn verify_children(
 fn encode_event(event: &WorkflowEvent) -> Result<Vec<u8>, WorkflowStoreError> {
     event.verify().map_err(WorkflowStoreError::Invalid)?;
     postcard::to_allocvec(event).map_err(|error| encoding_error(&error))
+}
+
+fn encode_external_event(event: &WorkflowEvent) -> Result<Vec<u8>, WorkflowStoreError> {
+    if matches!(event, WorkflowEvent::TimerFired { .. }) {
+        return Err(WorkflowStoreError::Invalid(WorkflowError::InvalidEvent));
+    }
+    encode_event(event)
 }
 
 async fn locked_workflow(

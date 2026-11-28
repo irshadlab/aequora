@@ -17,8 +17,8 @@ use aequora_protocol::{
 use aequora_store_postgres::{
     admin_store::{AdminBlockingRuntime, PostgresAdminStore},
     feed_store::{
-        PostgresFeedReplayProjection, PostgresFeedSnapshotProjection, replay_reset_target,
-        skip_reset_target, snapshot_reset_target,
+        PostgresFeedReplayProjection, PostgresFeedSnapshotProjection, RetentionPinRenewal,
+        replay_reset_target, skip_reset_target, snapshot_reset_target,
     },
 };
 use std::{
@@ -280,11 +280,26 @@ fn approve_review(
     plan: &ConsumerResetPlan,
     target: aequora_authority::admin::AdminTarget,
 ) -> RecoveryResult {
-    let now = plan.expires_at_unix_ms - 60_000;
-    let requester = principal("requester", now);
-    let reviewer = principal("reviewer", now);
     let operation_id =
         AdminOperationId::from_uuid(plan.audit_event_id.ok_or("missing admin operation")?);
+    approve_consumer_action(
+        admin,
+        executor,
+        operation_id,
+        target,
+        plan.expires_at_unix_ms - 60_000,
+    )
+}
+
+fn approve_consumer_action(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    executor: Arc<impl AdminCommandExecutor>,
+    operation_id: AdminOperationId,
+    target: aequora_authority::admin::AdminTarget,
+    now: u64,
+) -> RecoveryResult {
+    let requester = principal("requester", now);
+    let reviewer = principal("reviewer", now);
     let command = AdminCommand::ResetConsumer { target };
     let service = AdminService::new(admin.clone(), executor, admin);
     let review = service.plan(&requester, &command, now)?;
@@ -293,7 +308,7 @@ fn approve_review(
             admin_operation_id: operation_id,
             actor: requester,
             reason: AdminReasonCode::PlannedMaintenance,
-            reason_note: Some("review the projection reset".to_owned()),
+            reason_note: Some("review the consumer maintenance action".to_owned()),
             command,
             plan: Some(PlanReference {
                 plan_id: review.plan_id,
@@ -308,6 +323,112 @@ fn approve_review(
         AdminOperationStatus::Completed
     );
     Ok(())
+}
+
+pub(super) async fn verify_pin_renewal(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    cursor: ConsumerCursor,
+    history_lost: bool,
+) -> TestResult {
+    let pool = backend.pool().clone();
+    let feed = PostgresFeedStore::new(pool.clone(), authority);
+    let expected = feed.retention_pin_boundary(cursor.consumer_id).await?;
+    assert_eq!(expected.cursor, cursor);
+    let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+    let review = RetentionPinRenewal {
+        expected,
+        new_expires_at_unix_ms: now + 30_000,
+        admin_operation_id: AdminOperationId::new(),
+        authorized_by: "requester".to_owned(),
+    };
+    assert_eq!(
+        feed.renew_retention_pin(&review).await,
+        Err(FeedError::ResetNotAuthorized)
+    );
+    let runtime = Handle::current();
+    let approval = review.clone();
+    let applied = tokio::task::spawn_blocking(move || {
+        let admin = Arc::new(PostgresAdminStore::new(
+            pool.clone(),
+            authority,
+            Runtime(runtime.clone()),
+        ));
+        let executor = Arc::new(PinExecutor {
+            feed: PostgresFeedStore::new(pool, authority),
+            runtime,
+            review: approval.clone(),
+            history_lost,
+        });
+        approve_consumer_action(
+            admin,
+            executor,
+            approval.admin_operation_id,
+            approval.admin_target()?,
+            now,
+        )
+    })
+    .await?;
+    if history_lost {
+        let error = applied.err().ok_or("renewal unexpectedly succeeded")?;
+        assert_eq!(
+            error.downcast_ref::<AdminError>(),
+            Some(&AdminError::PostconditionNotVerified)
+        );
+        assert_eq!(
+            feed.retention_pin_boundary(cursor.consumer_id).await?,
+            expected
+        );
+        return Ok(());
+    }
+    applied.map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    assert_eq!(
+        feed.renew_retention_pin(&review).await?,
+        review.new_expires_at_unix_ms
+    );
+    let renewed = feed.retention_pin_boundary(cursor.consumer_id).await?;
+    assert_eq!(renewed.cursor, cursor);
+    assert_eq!(renewed.expires_at_unix_ms, review.new_expires_at_unix_ms);
+    let mut changed = review;
+    changed.new_expires_at_unix_ms += 1;
+    assert_eq!(
+        feed.renew_retention_pin(&changed).await,
+        Err(FeedError::ResetNotAuthorized)
+    );
+    Ok(())
+}
+
+struct PinExecutor {
+    feed: PostgresFeedStore,
+    runtime: Handle,
+    review: RetentionPinRenewal,
+    history_lost: bool,
+}
+
+impl AdminCommandExecutor for PinExecutor {
+    fn safety_snapshot(&self, _: &AdminCommand) -> Result<SafetySnapshot, AdminError> {
+        Ok(SafetySnapshot {
+            authority_epoch: self.review.expected.cursor.authority_epoch,
+            policy_generation: ConfigGeneration::INITIAL,
+            governance_generation: 1,
+            target_version: 1,
+        })
+    }
+
+    fn execute(&self, _: &AdminAction) -> Result<ExecutionResult, AdminError> {
+        let result = self
+            .runtime
+            .block_on(self.feed.renew_retention_pin(&self.review));
+        if self.history_lost {
+            assert_eq!(result, Err(FeedError::PinnedHistoryLost));
+        }
+        result.map_err(|_| AdminError::PostconditionNotVerified)?;
+        Ok(ExecutionResult {
+            result_code: AdminResultCode::Applied,
+            job_id: None,
+            postcondition_verified: true,
+        })
+    }
 }
 
 async fn verify_cursor_resets(
