@@ -246,7 +246,7 @@ impl PostgresFeedStore {
             .filter(|saved| saved == lease)
             .ok_or(FeedError::StaleWorker)?;
         let now = database_now(&mut tx).await?;
-        let target = request.validate(batch, &saved, now)?;
+        request.validate(batch, &saved, now)?;
         let canonical = journal::read(
             &mut tx,
             &current,
@@ -257,26 +257,9 @@ impl PostgresFeedStore {
         if canonical != *batch {
             return Err(FeedError::CheckpointConflict);
         }
-        match projection {
-            Some(projection) if !canonical.events.is_empty() => {
-                projection.apply(&mut tx, &canonical).await?;
-            }
-            None if !canonical.events.is_empty() => return Err(FeedError::EffectNotDurable),
-            _ => {}
-        }
-        let finished_at = database_now(&mut tx).await?;
-        if !saved.is_active(finished_at) {
-            return Err(FeedError::StaleWorker);
-        }
-        if finished_at.saturating_sub(now) > current.registration.batch.max_processing_ms {
-            return Err(FeedError::LimitExceeded("checkpoint processing time"));
-        }
-        sqlx::query("UPDATE aequora_feed_consumers SET offset_sequence=$2 WHERE consumer_id=$1")
-            .bind(current.cursor.consumer_id.as_uuid())
-            .bind(number(target.sequence.0)?)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_error)?;
+        let target =
+            apply_projection_checkpoint(&mut tx, &current, saved, now, &canonical, projection)
+                .await?;
         tx.commit().await.map_err(db_error)?;
         Ok(target)
     }
@@ -303,6 +286,40 @@ impl PostgresFeedStore {
             .map(decode_consumer)
             .transpose()
     }
+}
+
+async fn apply_projection_checkpoint(
+    tx: &mut Transaction<'_, Postgres>,
+    current: &ConsumerRow,
+    lease: ConsumerLease,
+    started: u64,
+    batch: &FeedBatch,
+    projection: Option<&dyn PostgresFeedProjection>,
+) -> Result<ConsumerCursor, FeedError> {
+    if !batch.events.is_empty() {
+        projection
+            .ok_or(FeedError::EffectNotDurable)?
+            .apply(tx, batch)
+            .await?;
+    }
+    let finished = database_now(tx).await?;
+    if !lease.is_active(finished) {
+        return Err(FeedError::StaleWorker);
+    }
+    if finished.saturating_sub(started) > current.registration.batch.max_processing_ms {
+        return Err(FeedError::LimitExceeded("checkpoint processing time"));
+    }
+    let target = ConsumerCursor {
+        sequence: batch.through(),
+        ..current.cursor
+    };
+    sqlx::query("UPDATE aequora_feed_consumers SET offset_sequence=$2 WHERE consumer_id=$1")
+        .bind(current.cursor.consumer_id.as_uuid())
+        .bind(number(target.sequence.0)?)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(target)
 }
 
 #[async_trait]

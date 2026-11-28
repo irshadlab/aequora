@@ -242,6 +242,12 @@ async fn verify_archive_compaction(
     location: (TenantId, SyncScopeId),
 ) -> TestResult {
     let (tenant, scope) = location;
+    let mut replay_spec = registration(tenant)?;
+    replay_spec.batch.max_events = 1;
+    let replay_start = feed.register(&replay_spec, tenant, scope).await?;
+    let wrong_scope = feed
+        .register(&registration(tenant)?, tenant, SyncScopeId::new())
+        .await?;
     {
         let mut object = objects.0.lock().map_err(|_| "test object lock")?;
         object.as_mut().ok_or("test object missing")?.1[0] ^= 1;
@@ -292,6 +298,86 @@ async fn verify_archive_compaction(
     assert_eq!(
         feed.read_next_archived_prefix(end, surface, objects)
             .await?,
+        None
+    );
+    let wrong_lease = feed
+        .claim(wrong_scope.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
+        .await?;
+    assert_eq!(
+        feed.replay_archived_prefix(
+            end,
+            wrong_scope,
+            &wrong_lease,
+            surface,
+            objects,
+            &Projection { fail: false }
+        )
+        .await,
+        Err(FeedError::ReplayDenied)
+    );
+    verify_archive_replay(feed, end, replay_start, &replay_spec, surface, objects).await?;
+    Ok(())
+}
+
+async fn verify_archive_replay(
+    feed: &PostgresFeedStore,
+    end: ConsumerCursor,
+    start: ConsumerCursor,
+    registration: &ConsumerRegistration,
+    surface: &ConsumerStorageSurface,
+    objects: &Objects,
+) -> TestResult {
+    let lease = feed
+        .claim(start.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
+        .await?;
+    let incomplete = Projection { fail: true };
+    let complete = Projection { fail: false };
+    // The first archived event is excluded by the target's operation-kind filter.
+    let middle = feed
+        .replay_archived_prefix(end, start, &lease, surface, objects, &incomplete)
+        .await?;
+    assert_eq!(middle.sequence, Sequence(1));
+    let stale = ConsumerLease {
+        worker_id: ConsumerWorkerId::new(),
+        ..lease
+    };
+    assert_eq!(
+        feed.replay_archived_prefix(end, middle, &stale, surface, objects, &complete)
+            .await,
+        Err(FeedError::StaleWorker)
+    );
+    assert_eq!(
+        feed.replay_archived_prefix(end, middle, &lease, surface, objects, &incomplete)
+            .await,
+        Err(FeedError::EffectNotDurable)
+    );
+    assert_eq!(feed.cursor(start.consumer_id).await?, Some(middle));
+    let installed = feed
+        .replay_next_archived_prefix(end.consumer_id, middle, &lease, surface, objects, &complete)
+        .await?
+        .ok_or("archive receipt not discovered")?;
+    assert_eq!(installed.sequence, end.sequence);
+    assert_eq!(feed.cursor(start.consumer_id).await?, Some(installed));
+    assert_eq!(
+        feed.replay_archived_prefix(end, middle, &lease, surface, objects, &complete)
+            .await,
+        Err(FeedError::CheckpointConflict)
+    );
+    let hot = feed
+        .scan(registration, installed, registration.batch)
+        .await?;
+    assert_eq!(hot.through(), installed.sequence);
+    assert_eq!(hot.events, Vec::new());
+    assert_eq!(
+        feed.replay_next_archived_prefix(
+            end.consumer_id,
+            installed,
+            &lease,
+            surface,
+            objects,
+            &complete
+        )
+        .await?,
         None
     );
     Ok(())
