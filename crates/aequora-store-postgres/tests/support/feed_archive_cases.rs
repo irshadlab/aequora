@@ -100,6 +100,17 @@ pub(super) async fn verify(
         Err(FeedError::GovernanceCoverageMissing)
     ));
     surface.governance_registered = true;
+    feed.require_archive_for_compaction(cursor.consumer_id, &surface)
+        .await?;
+    feed.require_archive_for_compaction(cursor.consumer_id, &surface)
+        .await?;
+    backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(2)).await?,
+        0
+    );
     let archive = feed
         .prepare_archive(cursor, &surface, registration.batch)
         .await?
@@ -150,14 +161,138 @@ pub(super) async fn verify(
             .await,
         Err(FeedError::ArchiveVerificationFailed),
     );
+    verify_archive_compaction(
+        backend,
+        &reopened,
+        &surface,
+        &objects,
+        cursor,
+        end,
+        (tenant, scope),
+    )
+    .await?;
+    verify_archive_gap(backend, authority).await?;
+    Ok(())
+}
+
+async fn verify_archive_gap(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let feed = PostgresFeedStore::new(backend.pool().clone(), authority);
+    backend
+        .commit_operation(commit(authority, tenant, scope, 1)?)
+        .await?;
+    let mut spec = registration(tenant)?;
+    spec.filter.operation_kinds.clear();
+    spec.bootstrap = ConsumerBootstrapMode::CurrentOnly;
+    spec.authorization.can_skip_history = true;
+    spec.retention = ConsumerRetentionPolicy::BestEffort;
+    let start = feed.register(&spec, tenant, scope).await?;
+    assert_eq!(start.sequence, Sequence(1));
+    let surface = ConsumerStorageSurface {
+        consumer_id: start.consumer_id,
+        contains_governed_tenant_data: true,
+        governance_registered: true,
+        residency_policy_id: Some("test-region-policy".to_owned()),
+        region: None,
+    };
+    feed.require_archive_for_compaction(start.consumer_id, &surface)
+        .await?;
+    backend
+        .commit_operation(commit(authority, tenant, scope, 2)?)
+        .await?;
+    backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    let archive = feed
+        .prepare_archive(start, &surface, spec.batch)
+        .await?
+        .ok_or("archive missing")?;
+    let objects = Objects::default();
+    let proof = archive.publish(&objects).await?;
+    let lease = feed
+        .claim(start.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
+        .await?;
+    let batch = archive.batch();
+    let end = feed
+        .checkpoint_archive(ack(start, batch, &lease), batch, &lease, &proof)
+        .await?;
+    assert!(
+        feed.compact_archived_journal(end, &surface, &objects)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        backend.minimum_retained_cursor(tenant, scope).await?,
+        Sequence(0)
+    );
+    Ok(())
+}
+
+async fn verify_archive_compaction(
+    backend: &SqlxPostgresBackend,
+    feed: &PostgresFeedStore,
+    surface: &ConsumerStorageSurface,
+    objects: &Objects,
+    start: ConsumerCursor,
+    end: ConsumerCursor,
+    location: (TenantId, SyncScopeId),
+) -> TestResult {
+    let (tenant, scope) = location;
     {
         let mut object = objects.0.lock().map_err(|_| "test object lock")?;
         object.as_mut().ok_or("test object missing")?.1[0] ^= 1;
     }
     assert_eq!(
-        reopened.read_archived_prefix(end, &surface, &objects).await,
+        feed.read_archived_prefix(end, surface, objects).await,
         Err(FeedError::ArchiveVerificationFailed)
     );
-    assert_eq!(reopened.cursor(cursor.consumer_id).await?, Some(end));
+    assert_eq!(feed.cursor(start.consumer_id).await?, Some(end));
+    assert_eq!(
+        feed.compact_archived_journal(end, surface, objects).await,
+        Err(FeedError::ArchiveVerificationFailed)
+    );
+    {
+        let mut object = objects.0.lock().map_err(|_| "test object lock")?;
+        object.as_mut().ok_or("test object missing")?.1[0] ^= 1;
+    }
+    assert_eq!(
+        backend.minimum_retained_cursor(tenant, scope).await?,
+        Sequence(0)
+    );
+    assert_eq!(
+        feed.compact_archived_journal(end, surface, objects).await?,
+        2
+    );
+    assert_eq!(
+        backend.minimum_retained_cursor(tenant, scope).await?,
+        end.sequence
+    );
+    assert_eq!(
+        feed.compact_archived_journal(end, surface, objects).await?,
+        0
+    );
+    assert_eq!(
+        feed.read_next_archived_prefix(start, surface, objects)
+            .await?,
+        Some((end, feed.read_archived_prefix(end, surface, objects).await?))
+    );
+    let wrong = ConsumerCursor {
+        sequence: Sequence(1),
+        ..start
+    };
+    assert_eq!(
+        feed.read_next_archived_prefix(wrong, surface, objects)
+            .await,
+        Err(FeedError::MissingRecoveryBoundary)
+    );
+    assert_eq!(
+        feed.read_next_archived_prefix(end, surface, objects)
+            .await?,
+        None
+    );
     Ok(())
 }
