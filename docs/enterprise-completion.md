@@ -62,7 +62,9 @@ offsets together, recover through reviewed reset plans and staged rebuilds, and 
 bounded period. `PostgresFeedStore::checkpoint_broker_outbox` queues minimized publications
 with their feed checkpoint. `publish_next_broker_outbox` holds later exports behind an
 ambiguous attempt until the host supplies the exact broker receipt. Prior-epoch confirmation
-records the independently approved receipt under the active authority fence. Host runtime composition,
+records the independently approved receipt under the active authority fence. Reviewed retry
+requires a broker that can permanently fence the original attempt before accepting any events.
+Host runtime composition,
 concrete provider and broker adapters, receipt lookup, result commands, and application
 projectors still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
 [Part 24](operational-control-plane-admin-api-completion.md), and [Part 28](multi-consumer-change-feed-completion.md).

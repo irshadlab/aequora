@@ -113,6 +113,13 @@ This document records implementation locations and verification only.
   destination, manifest and exact receipt to an independently approved admin operation.
   `PostgresFeedStore::recover_broker_outbox` records the receipt and approval digest together
   under the current authority fence. It leaves the consumer cursor unchanged and performs no delivery.
+- Migration 0023 adds attempt IDs and durable retry reviews. Hosts implementing
+  `FencedBrokerAdapter` call `publish_next_fenced_broker_outbox` and reconcile the exact
+  `pending_fenced_broker_attempt`. `BrokerRetryReview::admin_target` binds the provider proof
+  and attempt to an independent review. `authorize_fenced_broker_retry` atomically saves the
+  proof and arms one retry after the broker permanently fences the original ID with zero
+  accepted events. Replacement uses a fresh ID for the same manifest and body. Exact review
+  replay, legacy dispatch, and stale confirmations cannot cause delivery or cursor movement.
 
 ## Remaining / Left & Environment Gates
 
@@ -125,8 +132,9 @@ the bounded rebuild pass,
 automatic cursor mapping across epochs, partitioned and
 cross-scope delivery and deployment integration for retention reviews remain open. Broker
 hosts provide authorized event minimization, real destination adapters, timeouts, and receipt
-lookup. The reconciliation API requires positive delivery evidence. Reviewed retry after
-confirmed non-delivery and the disposition of unattempted prior-epoch publications remain open.
+lookup. Broker retry requires a destination that can atomically and durably exclude acceptance
+before fencing the old ID. Legacy attempted rows can only be confirmed with positive delivery
+evidence. Disposition of prior-epoch rows without a positive receipt remains open.
 An unresolved row blocks later publication. The internal archive API requires a host-authorized immutable
 object store, retention policy, and residency controls. Host scheduling for archive replay
 and compaction remains open. External delivery uses the minimized
@@ -134,7 +142,9 @@ integration-event contract. Recovery can replace state from a verified snapshot 
 current epoch of the same authority.
 
 **Environment.** Verify tenant residency, live partition/recovery, consumer SLOs, and the
-10–100-consumer load campaign against the deployed store, replicas, and any brokers.
+10–100-consumer load campaign against the deployed store, replicas, and any brokers. Qualify
+broker fencing under delayed requests, partial delivery and lost responses on each deployed
+adapter that opts into retries.
 
 ## Verification record
 
@@ -159,6 +169,9 @@ and release of the next publication in order.
 `verify_prior_epoch_recovery` exercises a persisted authority transition, inspection of the
 historical head, refusal of direct dispatch and confirmation, independent approval through
 `AdminService`, altered-review refusal, and exact replay with the original cursor preserved.
+The fenced retry case in `feed_broker_retry_cases.rs` covers provider fencing, approval and exact
+replay, prevention of legacy dispatch, rejection of stale and altered receipts, and same-manifest
+retry with a fresh attempt ID. It uses an in-process broker with real PostgreSQL persistence.
 
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with
 `AEQUORA_TEST_POSTGRES_FEED_URL` against a dedicated database. It covers tenant and scope
