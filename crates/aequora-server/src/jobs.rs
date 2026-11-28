@@ -3,9 +3,10 @@
 #![allow(clippy::missing_errors_doc)]
 
 use aequora_authority::jobs::{
-    AdminAction, ClaimRequest, ClaimedJob, ConcurrencyClass, ErrorClass, FencedUpdate, JobError,
-    JobExecutionRegionPolicy, JobHandler, JobHandlerContext, JobKind, JobRegistry, JobRunOutcome,
-    JobState, JobStatus, JobStore, JobStoreError, MAX_CLAIM_BATCH, WorkerCapability, WorkerId,
+    AdminAction, ClaimRequest, ClaimedJob, ConcurrencyClass, ErrorClass, FencedUpdate,
+    JobDescriptor, JobError, JobExecutionRegionPolicy, JobHandler, JobHandlerContext, JobKind,
+    JobRegistry, JobRunOutcome, JobState, JobStatus, JobStore, JobStoreError, MAX_CLAIM_BATCH,
+    WorkerCapability, WorkerId,
 };
 use aequora_types::{JobId, RegionId, TenantId};
 use async_trait::async_trait;
@@ -49,7 +50,7 @@ pub enum WorkerShutdown {
     Forced,
 }
 
-/// Pure planner that never treats a wake notification as durable state.
+/// Plans and executes bounded attempts using the host's runtime and the durable store.
 pub struct JobWorkerPlanner<'a> {
     registry: &'a JobRegistry,
     config: &'a JobWorkerConfig,
@@ -147,26 +148,9 @@ impl<'a> JobWorkerPlanner<'a> {
         if shutdown != WorkerShutdown::Running || class_permits == 0 {
             return Ok(None);
         }
-        let descriptor = self
-            .registry
-            .descriptor(handler.kind)
-            .ok_or(JobServerError::UnknownClaimedKind(handler.kind))?;
-        if descriptor.requires_external_idempotency {
-            return Err(JobServerError::ExternalHandlerRequired);
-        }
-        if !self
-            .config
-            .class_concurrency
-            .contains_key(&descriptor.concurrency_class)
-        {
+        let Some(descriptor) = self.local_descriptor(handler.kind)? else {
             return Ok(None);
-        }
-        if !descriptor
-            .required_capabilities
-            .is_subset(&self.config.capabilities)
-        {
-            return Err(JobServerError::MissingCapability);
-        }
+        };
         let started = Instant::now();
         let mut request = self
             .claim_request(now_unix_ms, 1)
@@ -212,6 +196,76 @@ impl<'a> JobWorkerPlanner<'a> {
         Ok(Some(claim.job.job_id))
     }
 
+    /// Polls one registered local handler until the host stops claims or a permanent error occurs.
+    ///
+    /// Shutdown is checked before each claim. Once started, an attempt can finish within its
+    /// existing lease and timeout budget. Store unavailability and lost fences back off without
+    /// modifying the durable claim. All other errors are returned for the host to handle.
+    pub async fn run_local_worker(
+        &self,
+        store: &(impl JobStore + ?Sized),
+        handler: LocalJobHandler<'_>,
+        host: &impl LocalJobWorkerHost,
+    ) -> Result<(), JobServerError> {
+        let class = self
+            .local_descriptor(handler.kind)?
+            .ok_or(JobServerError::InvalidWorkerConfig)?
+            .concurrency_class;
+        let idle = Duration::from_millis(self.config.idle_backoff_ms);
+        let failure = Duration::from_millis(self.config.failure_backoff_ms);
+        while host.shutdown() == WorkerShutdown::Running {
+            let Some(permit) = host.try_reserve(class) else {
+                host.wait_to_poll(idle).await;
+                continue;
+            };
+            let shutdown = host.shutdown();
+            if shutdown != WorkerShutdown::Running {
+                return Ok(());
+            }
+            let attempt = self
+                .run_one_local(store, handler, shutdown, host.now_unix_ms(), 1, |budget| {
+                    host.sleep(budget)
+                })
+                .await;
+            drop(permit);
+            match attempt {
+                Ok(Some(_)) => {}
+                Ok(None) => host.wait_to_poll(idle).await,
+                Err(JobServerError::Store(
+                    JobStoreError::Unavailable
+                    | JobStoreError::LeaseLost
+                    | JobStoreError::StaleFence,
+                )) => host.sleep(failure).await,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn local_descriptor(&self, kind: JobKind) -> Result<Option<&JobDescriptor>, JobServerError> {
+        let descriptor = self
+            .registry
+            .descriptor(kind)
+            .ok_or(JobServerError::UnknownClaimedKind(kind))?;
+        if descriptor.requires_external_idempotency {
+            return Err(JobServerError::ExternalHandlerRequired);
+        }
+        if !self
+            .config
+            .class_concurrency
+            .contains_key(&descriptor.concurrency_class)
+        {
+            return Ok(None);
+        }
+        if !descriptor
+            .required_capabilities
+            .is_subset(&self.config.capabilities)
+        {
+            return Err(JobServerError::MissingCapability);
+        }
+        Ok(Some(descriptor))
+    }
+
     fn verify_polled_claims(
         &self,
         claims: &[ClaimedJob],
@@ -246,6 +300,23 @@ impl<'a> JobWorkerPlanner<'a> {
 pub struct LocalJobHandler<'a> {
     pub kind: JobKind,
     pub handler: &'a dyn JobHandler,
+}
+
+/// Runtime hooks for a local worker. The host shares class capacity across its workers.
+pub trait LocalJobWorkerHost: Sync {
+    /// An owned permit that releases its reservation when dropped.
+    type Permit: Send;
+
+    fn shutdown(&self) -> WorkerShutdown;
+    fn now_unix_ms(&self) -> u64;
+    fn try_reserve(&self, class: ConcurrencyClass) -> Option<Self::Permit>;
+
+    /// A cancellation-safe monotonic timer that runs for the full duration.
+    fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send;
+
+    /// Waits for a wake hint, a shutdown signal, or the fallback poll interval.
+    /// A wake hint only triggers another fenced store poll.
+    fn wait_to_poll(&self, interval: Duration) -> impl Future<Output = ()> + Send;
 }
 
 fn elapsed_wall_ms(initial: u64, started: Instant) -> u64 {
