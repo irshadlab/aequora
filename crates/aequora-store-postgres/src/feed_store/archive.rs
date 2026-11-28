@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 
 use super::{
-    PostgresFeedProjection, PostgresFeedStore, db_error, encode, journal, lock_consumer, number,
-    require_active,
+    PostgresFeedProjection, PostgresFeedStore, apply_projection_checkpoint, database_now, db_error,
+    encode, journal, lock_consumer, number, require_active,
 };
 
 pub(crate) const MIGRATION_0019: &str = r"
@@ -290,6 +290,107 @@ impl PostgresFeedProjection for PublishedFeedArchive {
 }
 
 impl PostgresFeedStore {
+    /// Discovers one candidate archive receipt covering the target's next sequence, then
+    /// applies it with the normal replay checks. Returns `None` when no later receipt exists.
+    pub async fn replay_next_archived_prefix(
+        &self,
+        source: ConsumerId,
+        expected: ConsumerCursor,
+        lease: &ConsumerLease,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+        projection: &dyn PostgresFeedProjection,
+    ) -> Result<Option<ConsumerCursor>, FeedError> {
+        let source_after = ConsumerCursor {
+            consumer_id: source,
+            ..expected
+        };
+        let _ = verify_surface(surface, source)?;
+        self.verify_timeline(&expected)?;
+        let Some(end) = self.next_archive_end(source_after).await? else {
+            self.archive_reader(source_after).await?;
+            return Ok(None);
+        };
+        self.replay_archived_prefix(end, expected, lease, surface, objects, projection)
+            .await
+            .map(Some)
+    }
+
+    /// Applies one bounded archived batch to a lagging consumer in the same scope and epoch.
+    /// Only the archived prefix at or below the hot journal floor is eligible. The caller can
+    /// resume from the returned cursor or continue with the normal hot journal scan at the floor.
+    /// The object is read outside the transaction. The projection and offset commit together.
+    pub async fn replay_archived_prefix(
+        &self,
+        source_end: ConsumerCursor,
+        expected: ConsumerCursor,
+        lease: &ConsumerLease,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+        projection: &dyn PostgresFeedProjection,
+    ) -> Result<ConsumerCursor, FeedError> {
+        self.verify_timeline(&source_end)?;
+        self.verify_timeline(&expected)?;
+        let receipt = self.archive_receipt(source_end, surface).await?;
+        let events = receipt.read_verified(objects).await?;
+        let mut tx = self.transaction().await?;
+        let current = lock_consumer(&mut tx, expected.consumer_id).await?;
+        if current.cursor != expected {
+            return Err(FeedError::CheckpointConflict);
+        }
+        require_active(current.registration.status)?;
+        let boundary = receipt.boundary;
+        if current.tenant != boundary.tenant
+            || current.scope != boundary.scope
+            || !current.registration.authorization.can_historical_replay
+        {
+            return Err(FeedError::ReplayDenied);
+        }
+        if expected.sequence < boundary.after || expected.sequence >= boundary.through {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        let receipt_present: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM aequora_feed_archive_receipts
+                WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3 AND receipt=$4
+             )",
+        )
+        .bind(source_end.consumer_id.as_uuid())
+        .bind(number(source_end.authority_epoch.get())?)
+        .bind(number(source_end.sequence.0)?)
+        .bind(encode(&receipt)?)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        if !receipt_present {
+            return Err(FeedError::ArchiveVerificationFailed);
+        }
+        let saved = current
+            .lease
+            .filter(|saved| saved == lease)
+            .ok_or(FeedError::StaleWorker)?;
+        let started = database_now(&mut tx).await?;
+        if !saved.is_active(started) {
+            return Err(FeedError::StaleWorker);
+        }
+        let (floor, _) = journal::bounds(&mut tx, current.tenant, current.scope).await?;
+        if expected.sequence >= floor {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        let batch = bounded_replay_batch(&current, events, floor)?;
+        let cursor = apply_projection_checkpoint(
+            &mut tx,
+            &current,
+            saved,
+            started,
+            &batch,
+            Some(projection),
+        )
+        .await?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(cursor)
+    }
+
     /// Installs an archive requirement for the consumer's exact scope. This trusted host action
     /// is idempotent for the same consumer and residency policy and rejects a conflicting binding.
     /// The requirement protects future compaction from the existing retained floor onward.
@@ -412,6 +513,22 @@ impl PostgresFeedStore {
     ) -> Result<Option<(ConsumerCursor, Vec<ChangeFeedEvent>)>, FeedError> {
         let residency_digest = verify_surface(surface, after.consumer_id)?;
         let current = self.archive_reader(after).await?;
+        let Some(end) = self.next_archive_end(after).await? else {
+            return Ok(None);
+        };
+        let receipt = self
+            .load_archive_receipt(end, &current, residency_digest)
+            .await?;
+        if receipt.boundary.after != after.sequence {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        Ok(Some((end, receipt.read_verified(objects).await?)))
+    }
+
+    async fn next_archive_end(
+        &self,
+        after: ConsumerCursor,
+    ) -> Result<Option<ConsumerCursor>, FeedError> {
         let next: Option<i64> = sqlx::query_scalar(
             "SELECT through_sequence FROM aequora_feed_archive_receipts
              WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence>$3
@@ -423,18 +540,13 @@ impl PostgresFeedStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db_error)?;
-        let Some(next) = next else { return Ok(None) };
-        let end = ConsumerCursor {
-            sequence: Sequence(super::unsigned(next)?),
-            ..after
-        };
-        let receipt = self
-            .load_archive_receipt(end, &current, residency_digest)
-            .await?;
-        if receipt.boundary.after != after.sequence {
-            return Err(FeedError::MissingRecoveryBoundary);
-        }
-        Ok(Some((end, receipt.read_verified(objects).await?)))
+        next.map(|end| {
+            Ok(ConsumerCursor {
+                sequence: Sequence(super::unsigned(end)?),
+                ..after
+            })
+        })
+        .transpose()
     }
 
     /// Re-verifies one immutable archived prefix, then applies normal compaction limits under
@@ -537,6 +649,35 @@ fn require_archive_source(current: &super::ConsumerRow) -> Result<(), FeedError>
         ));
     }
     Ok(())
+}
+
+fn bounded_replay_batch(
+    current: &super::ConsumerRow,
+    events: Vec<ChangeFeedEvent>,
+    floor: Sequence,
+) -> Result<FeedBatch, FeedError> {
+    let limits = current.registration.batch;
+    let mut scanned = Vec::new();
+    let mut bytes = 0usize;
+    for event in events
+        .into_iter()
+        .filter(|event| event.sequence > current.cursor.sequence)
+    {
+        if event.sequence > floor || scanned.len() == limits.max_events {
+            break;
+        }
+        bytes = bytes
+            .checked_add(event.payload.len())
+            .ok_or(FeedError::ArithmeticOverflow)?;
+        if bytes > limits.max_bytes {
+            break;
+        }
+        scanned.push(event);
+    }
+    if scanned.is_empty() {
+        return Err(FeedError::LimitExceeded("archive replay batch"));
+    }
+    FeedBatch::build(current.cursor, scanned, &current.registration)
 }
 
 fn verify_surface(
