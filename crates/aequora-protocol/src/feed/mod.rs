@@ -1085,7 +1085,7 @@ pub fn calculate_lag(
     })
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IntegrationEvent {
     pub kind: String,
     pub schema_version: u32,
@@ -1212,7 +1212,7 @@ impl ConsumerStorageSurface {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FeedBatchManifest {
     pub consumer_id: ConsumerId,
     pub authority_epoch: AuthorityEpoch,
@@ -1290,7 +1290,7 @@ pub trait BrokerAdapter: Send + Sync {
     ) -> Result<BrokerReceipt, FeedError>;
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct BrokerReceipt {
     pub publication_id: String,
     pub accepted_event_ids: BTreeSet<EventId>,
