@@ -18,6 +18,10 @@ The governing specification is [Part 18](../sys-arch/18-backpressure-admission-f
   to `HierarchicalAdmission::observe_load`. Hysteresis and admission use one shared state.
 - `SqlxPostgresBackend::pool_pressure_permille` samples busy slots against configured pool
   capacity without querying the database. Hosts can feed the sample into `LoadSignals::database`.
+- `aequora_axum::admission::run_load_sampler` polls a host-supplied pressure source at the
+  configured cadence and applies samples to the shared controller. It preserves load state
+  when observations are unavailable, skips missed ticks, and exits on the host's shutdown
+  signal. The host supplies a common monotonic clock origin for sampler restarts.
 - `FairQueue::dispatch` reserves capacity before removing work. Failed reservations preserve
   order and accounting, and another tenant or class can still dispatch. Hosts use
   `HierarchicalAdmission::try_admit_optional` for explicitly optional work and hold the
@@ -38,12 +42,15 @@ The governing specification is [Part 18](../sys-arch/18-backpressure-admission-f
 - `cargo test -p aequora-axum --lib` and `cargo xtask check axum-server` cover transport
   admission and bounded request handling. The stable invariant registry contains
   `AEQ-INV-LOAD001`–`LOAD009`. Part 39 conformance evidence covers the HTTP integration.
+- `sampler_updates_shared_state_and_skips_missing_samples` exercises live state updates,
+  unavailable samples, and shutdown before sampling.
 
 ## Remaining / Left & Environment Gates
 
-**Repository and host integration.** PostgreSQL pool sampling and permit-backed worker queue
-dispatch are available. Hosts still own the sampling cadence, system pressure sources beyond
-the pool, durable discovery, and execution for their background, blob, and snapshot workers.
+**Repository and host integration.** The Axum sampling loop, PostgreSQL pool signal and
+permit-backed worker queue dispatch are available. Hosts choose the sampling cadence,
+compose system pressure sources beyond the pool, and own durable discovery and execution for
+their background, blob, and snapshot workers.
 
 **Environment.** Validate configured limits and workload fairness with production-shaped mixed
 traffic, connection surges, slow consumers, storage/pool saturation, and soak runs.
