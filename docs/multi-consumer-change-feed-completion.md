@@ -144,6 +144,12 @@ This document records implementation locations and verification only.
   digest at the new floor in the same transaction as floor advancement and deletion.
   Continuation extends that anchor over the retained suffix and checks the original
   attestation. Ordinary and archive-gated compaction use the same path.
+- `apply_projection_checkpoint` extends a version 2 attestation for opted-in consumers
+  from genesis, a matching compaction floor, or a proof at the exact previous cursor.
+  It hashes the newly checkpointed unfiltered rows and commits the proof with the
+  projection and cursor. Version 2 continuation seeds the new epoch at the proved
+  boundary. Use `attest_feed_epoch_boundary` to seed an existing retained cursor when
+  no incremental proof is available.
 
 ## Remaining / Left & Environment Gates
 
@@ -153,7 +159,7 @@ and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebui
 Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-cross-epoch attestation scheduling, partitioned and cross-scope delivery, and deployment
+partitioned and cross-scope delivery, and deployment
 integration for retention reviews remain open. Scopes whose prefix was deleted before a
 floor anchor was recorded require reviewed recovery. Version 1 attestations remain readable
 with their original retained-prefix limits. Refresh them in the source epoch to use floor
@@ -211,6 +217,8 @@ of the old lease, successful checkpointing in the new epoch, and an idempotent m
 The large-prefix case attests 530 events totaling more than 8 MiB, compares the proof
 before and after compaction, compacts again, and resumes at the same sequence in the new
 epoch. A scope with a missing floor anchor is refused.
+The same suite verifies rollback leaves no automatic attestation, matches the
+checkpoint-built proof to a full attestation, and extends the proof after continuation.
 
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with
 `AEQUORA_TEST_POSTGRES_FEED_URL` against a dedicated database. It covers tenant and scope

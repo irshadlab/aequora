@@ -47,6 +47,7 @@ approved skip decision for best-effort publications with verified non-delivery.
 The epoch continuation path verifies paged journal prefixes across a durable authority
 transition before rebinding the cursor at the same sequence. Compaction preserves the
 proof at the journal floor in the same transaction as deletion.
+Eligible PostgreSQL feed checkpoints extend and commit the proof with the cursor.
 
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
 PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed

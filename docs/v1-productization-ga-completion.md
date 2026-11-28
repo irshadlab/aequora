@@ -65,7 +65,7 @@ storage and the remaining host and deployment acceptance.
 reviewed resets, resumable rebuilds, retention pins, archive replay and compaction, and
 durable broker receipts including independently reviewed prior-epoch confirmation and fenced
 retry for current-epoch attempts with verified non-delivery, reviewed historical disposition,
-and paged epoch continuation with compaction anchors. It
+and paged epoch continuation with compaction anchors and automatic checkpoint attestations. It
 also records the outstanding production feed and broker evidence.
 The [supply-chain report](supply-chain-governance-completion.md) records the current lockfile
 audit and the open bundled SQLite advisory.
