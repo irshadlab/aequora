@@ -10,7 +10,7 @@ use aequora_protocol::{
 use aequora_types::{Sequence, SyncScopeId, TenantId};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 
-const MAX_SCAN_EVENTS: usize = 512;
+pub(super) const MAX_SCAN_EVENTS: usize = 512;
 const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) async fn bounds(

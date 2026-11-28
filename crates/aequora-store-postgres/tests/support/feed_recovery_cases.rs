@@ -171,7 +171,7 @@ async fn verify_recovery(
     Ok(())
 }
 
-struct Runtime(Handle);
+pub(super) struct Runtime(pub(super) Handle);
 impl AdminBlockingRuntime for Runtime {
     fn wait<T>(
         &self,
@@ -291,7 +291,7 @@ fn approve_review(
     )
 }
 
-fn approve_consumer_action(
+pub(super) fn approve_consumer_action(
     admin: Arc<PostgresAdminStore<Runtime>>,
     executor: Arc<impl AdminCommandExecutor>,
     operation_id: AdminOperationId,
