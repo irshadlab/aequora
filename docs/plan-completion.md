@@ -22,6 +22,9 @@ The November 28, 2026 update raised the workspace minimum to Rust 1.88 and verif
 [Part 28](multi-consumer-change-feed-completion.md) added strict archive segment verification.
 [Part 49](supply-chain-governance-completion.md) refreshed both lockfiles against RustSec
 and records the open bundled SQLite advisory.
+[Part 16](authority-failover-timeline-epochs-fork-detection-completion.md) added serialized
+witness reservations. [Part 18](backpressure-admission-fairness-overload-completion.md) added
+an Axum load sampler for the shared admission controller.
 
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
 PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed

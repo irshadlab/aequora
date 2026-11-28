@@ -29,6 +29,10 @@ The governing specification is [Part 16](../sys-arch/16-authority-failover-timel
   witness table on a separate control-plane pool. `PostgresEpochWitness::refresh` publishes an
   expiring, authority-bound view for request handling. Failed refreshes invalidate the view
   while preserving its process-local high-water mark.
+- `epoch_witness::reserve_next_epoch` serializes approved epoch allocations on the witness
+  authority row. It commits the new high-water mark and the reservation's stable `OperationId`
+  together. Exact retries recover the same epoch while it remains current. A changed baseline,
+  competing operation with a stale baseline, or superseded reservation fails closed.
 - `AuthorityController::promote_to_recorded_epoch` supports backups restored multiple epochs
   behind the witness. `SqlxPostgresBackend::record_restore_epoch_transition` persists the new
   fence and manifest in read-only verification mode. `complete_restore_recovery` uses the
@@ -55,13 +59,16 @@ The governing specification is [Part 16](../sys-arch/16-authority-failover-timel
   entry points and verifies that the rejected exchange produces no authoritative effect.
 - `postgres_epoch_witness` verifies monotonic updates, reopening the witness, fail-closed refresh,
   multi-epoch restore, durable recovery, and a PostgreSQL lock conflict while Tx B is open.
-  The suite passed on two local PostgreSQL 18.7 clusters.
+  `witness_reservations_are_serialized_and_replay_safe` covers competing operation IDs, replay
+  after reopening, and rejection of changed inputs and superseded reservations. The restore
+  case uses the reserved epoch through the normal recovery and transaction fences. All three
+  tests passed against two disposable PostgreSQL clusters on November 28, 2026.
 
 ## Remaining / Left & Environment Gates
 
-**Repository and host integration.** The PostgreSQL reference witness and restore state
-transitions are available. The host still supplies infrastructure automation for physical
-fencing, serialized operator-approved epoch allocation, an independent production witness
+**Repository and host integration.** The PostgreSQL reference witness owns serialized allocation
+and restore state transitions. The host still supplies operator approval and stable operation
+identities, infrastructure automation for physical fencing, an independent production witness
 deployment, and its refresh schedule and credential policy. SQLite store-wide epoch trust is
 on hold pending explicit authorization.
 
