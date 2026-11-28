@@ -104,7 +104,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 27: Dedicated Security Threat Model and Abuse Resistance Architecture](27-security-threat-model-abuse-resistance.md)**  
   Threat vectors, Byzantine fault mitigations, rate exhaustion defenses, Sybil protections, and penetration test guidelines.
 - **[Part 28: Multi-Consumer Change Feed Architecture](28-multi-consumer-change-feed-architecture.md)**  
-  Kafka/streaming integration, consumer group offsets, at-least-once delivery semantics, and event fan-out. [PostgreSQL projection evidence](../docs/multi-consumer-change-feed-completion.md).
+  Consumer offsets, transactional projections, archive replay, and durable broker publication handoff. [Implementation evidence and remaining integrations](../docs/multi-consumer-change-feed-completion.md).
 - **[Part 29: Schema, Operation Registry, and Developer Governance Architecture](29-schema-operation-registry-developer-governance.md)**  
   Schema registry contracts, automated linting, CI/CD breaking change detection, and developer SDK tooling.
 - **[Part 30: Certification, Conformance, and Ecosystem Architecture](30-certification-conformance-ecosystem-architecture.md)**  
