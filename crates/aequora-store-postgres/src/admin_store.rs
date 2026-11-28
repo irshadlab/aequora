@@ -4,9 +4,9 @@ use aequora_authority::{
     AuthorityCommitContext,
     admin::{
         AdminApproval, AdminAuditEvent, AdminAuditEventKind, AdminAuditSink, AdminError,
-        AdminOperationId, AdminOperationRecord, AdminOperationStatus, AdminPlan, AdminStore,
-        ApprovalId, ApprovalStatus, BeginOperation, ConfigGeneration, MaintenanceState,
-        MaintenanceStateStore, PlanId, requires_approval, requires_plan,
+        AdminOperationId, AdminOperationRecord, AdminOperationStatus, AdminPlan, AdminPrincipal,
+        AdminResultCode, AdminStore, ApprovalId, ApprovalStatus, BeginOperation, ConfigGeneration,
+        MaintenanceState, MaintenanceStateStore, PlanId, requires_approval, requires_plan,
     },
 };
 use aequora_store::{StoreError, StoreErrorReason};
@@ -85,6 +85,72 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
             .await
             .map_err(|error| store_error(&error))?;
         Ok(tx)
+    }
+
+    /// Records verified completion without invoking the action executor again.
+    /// The verifier must read durable subsystem evidence for this exact operation and confirm
+    /// that the original execution or its linked job has completed successfully. It runs
+    /// outside the transaction and may be called concurrently by more than one operator.
+    ///
+    /// # Errors
+    /// Rejects unauthorized operators, a non-executing record, missing execution audit,
+    /// unverified completion, stale state or authority, and storage failures.
+    pub fn recover_verified_completion(
+        &self,
+        id: AdminOperationId,
+        actor: &AdminPrincipal,
+        now_unix_ms: u64,
+        verify: impl FnOnce(&AdminOperationRecord) -> Result<bool, AdminError>,
+    ) -> Result<AdminOperationRecord, AdminError> {
+        use AdminOperationStatus::{Completed, Executing};
+        let observed = self.operation(id)?.ok_or(AdminError::StoreContract)?;
+        observed.authorize_completion_recovery(actor, now_unix_ms)?;
+        if observed.status == Completed {
+            return Ok(observed);
+        }
+        if observed.status != Executing || now_unix_ms < observed.created_at_unix_ms {
+            return Err(AdminError::StoreContract);
+        }
+        if !verify(&observed)? {
+            return Err(AdminError::PostconditionNotVerified);
+        }
+        self.runtime.wait(async {
+            let mut tx = self.transaction().await?;
+            lock_audit_operation(&mut tx, id).await?;
+            let mut record = lock_operation(&mut tx, id).await?;
+            if record.status == Completed {
+                tx.commit().await.map_err(db_error)?;
+                return Ok(record);
+            }
+            if record != observed {
+                return Err(AdminError::StoreContract);
+            }
+            require_audit(&mut tx, id, AdminAuditEventKind::Executing).await?;
+            let finished = crate::job_store::database_now(&mut tx)
+                .await
+                .map_err(|_| AdminError::StoreUnavailable)?;
+            record.authorize_completion_recovery(actor, finished)?;
+            if finished < record.created_at_unix_ms {
+                return Err(AdminError::StoreContract);
+            }
+            record.status = Completed;
+            record.result_code = Some(AdminResultCode::Applied);
+            record.completed_at_unix_ms = Some(finished);
+            update_operation(&mut tx, id, &record).await?;
+            insert_audit(
+                &mut tx,
+                &AdminAuditEvent {
+                    admin_operation_id: id,
+                    actor_id: actor.principal_id.clone(),
+                    action_kind: record.action.command.kind(),
+                    event_kind: AdminAuditEventKind::Completed,
+                    at_unix_ms: finished,
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(db_error)?;
+            Ok(record)
+        })
     }
 
     /// Creates initial maintenance state or returns the existing durable state.
@@ -373,27 +439,46 @@ impl<R: AdminBlockingRuntime> AdminStore for PostgresAdminStore<R> {
 
 impl<R: AdminBlockingRuntime> AdminAuditSink for PostgresAdminStore<R> {
     fn record(&self, event: AdminAuditEvent) -> Result<(), AdminError> {
-        let content = encode(&event)?;
         self.runtime.wait(async {
             let mut tx = self.transaction().await?;
             // A per-operation lock keeps page sequence order consistent with commit order,
             // including denied requests for which there is no operation record to lock.
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 824291))")
-                .bind(event.admin_operation_id.as_uuid())
-                .execute(&mut *tx)
-                .await
-                .map_err(db_error)?;
+            lock_audit_operation(&mut tx, event.admin_operation_id).await?;
             if event.event_kind != AdminAuditEventKind::Denied {
                 verify_audit_actor(&mut tx, &event).await?;
             }
-            sqlx::query(
-                "INSERT INTO aequora_admin_audit_events (operation_id,kind,record) VALUES ($1,$2,$3)",
-            )
-            .bind(event.admin_operation_id.as_uuid()).bind(event_kind(event.event_kind)).bind(content)
-            .execute(&mut *tx).await.map_err(db_error)?;
+            insert_audit(&mut tx, &event).await?;
             tx.commit().await.map_err(db_error)
         })
     }
+}
+
+async fn lock_audit_operation(
+    tx: &mut Transaction<'_, Postgres>,
+    id: AdminOperationId,
+) -> Result<(), AdminError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 824291))")
+        .bind(id.as_uuid())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(())
+}
+
+async fn insert_audit(
+    tx: &mut Transaction<'_, Postgres>,
+    event: &AdminAuditEvent,
+) -> Result<(), AdminError> {
+    sqlx::query(
+        "INSERT INTO aequora_admin_audit_events (operation_id,kind,record) VALUES ($1,$2,$3)",
+    )
+    .bind(event.admin_operation_id.as_uuid())
+    .bind(event_kind(event.event_kind))
+    .bind(encode(event)?)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    Ok(())
 }
 
 impl<R: AdminBlockingRuntime> MaintenanceStateStore for PostgresAdminStore<R> {

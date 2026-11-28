@@ -193,6 +193,27 @@ impl PostgresSideEffectStore {
             .collect()
     }
 
+    /// Projects one bounded page of durable intents into jobs for a single tenant.
+    /// The factory must produce a stable job identity for each intent and perform no external
+    /// effects. Each projection commits separately. A later failure leaves earlier projections
+    /// committed, and the next pass reads the remaining unprojected intents in ID order.
+    ///
+    /// # Errors
+    /// Returns invalid limits, errors from the job factory, or failed fenced job projection.
+    pub async fn project_pending_jobs(
+        &self,
+        tenant: TenantId,
+        limit: u16,
+        mut build_job: impl FnMut(&SideEffectIntent) -> Result<NewJob, SideEffectStoreError>,
+    ) -> Result<usize, SideEffectStoreError> {
+        let mut projected = 0;
+        for intent in self.pending_intents(tenant, None, limit).await? {
+            let job = build_job(&intent)?;
+            projected += usize::from(self.materialize_job(intent.intent_id, tenant, job).await?);
+        }
+        Ok(projected)
+    }
+
     /// Loads the persisted provider state for a tenant's intent.
     ///
     /// # Errors

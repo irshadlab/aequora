@@ -211,6 +211,30 @@ impl PostgresScheduleStore {
             .collect()
     }
 
+    /// Materializes one bounded pass of due schedules with jobs supplied by the application.
+    /// The job factory performs no external effects. It runs outside the database transaction.
+    /// Earlier schedules remain committed if a later schedule fails. The next pass reads
+    /// the remaining due work from the database.
+    ///
+    /// # Errors
+    /// Returns invalid limits, errors from the job factory, or failed materialization.
+    pub async fn materialize_due(
+        &self,
+        limit: usize,
+        mut build_job: impl FnMut(&RecurringSchedule, u64) -> Result<NewJob, JobStoreError>,
+    ) -> Result<usize, JobStoreError> {
+        let mut advanced = 0;
+        for due in self.due(limit).await? {
+            let children = due
+                .scheduled_instants()
+                .iter()
+                .map(|&instant| build_job(due.schedule(), instant))
+                .collect::<Result<Vec<_>, _>>()?;
+            advanced += usize::from(self.materialize(&due, children).await?);
+        }
+        Ok(advanced)
+    }
+
     /// Commits cursor advancement, occurrence identities, and all child jobs together.
     /// Returns false when another scheduler or a pause has superseded the observation.
     ///

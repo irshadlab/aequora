@@ -76,6 +76,7 @@ pub struct StagedRebuildProgress {
 
 const MAX_PAGE_ROWS: i64 = 256;
 const MAX_PAGE_BYTES: i64 = 4 * 1024 * 1024;
+const MAX_REBUILD_BATCH_PAGES: u8 = 16;
 
 impl PostgresFeedStore {
     /// Creates or resumes durable staging for an exact reviewed snapshot reset.
@@ -122,6 +123,31 @@ impl PostgresFeedStore {
             next_offset: 0,
             complete: false,
         })
+    }
+
+    /// Resumes a reviewed rebuild and stages at most 16 pages in one worker pass.
+    /// Each page commits independently. A failed page leaves the last successful offset
+    /// durable. Publication remains a separate reviewed transaction.
+    pub async fn stage_rebuild_batch(
+        &self,
+        plan: &ConsumerResetPlan,
+        expected_digest: Option<[u8; 32]>,
+        max_pages: u8,
+        projection: &dyn PostgresFeedStagedProjection,
+    ) -> Result<StagedRebuildProgress, FeedError> {
+        if !(1..=MAX_REBUILD_BATCH_PAGES).contains(&max_pages) {
+            return Err(FeedError::LimitExceeded("staged rebuild page batch"));
+        }
+        let mut progress = self.begin_staged_rebuild(plan, expected_digest).await?;
+        for _ in 0..max_pages {
+            if progress.complete {
+                break;
+            }
+            progress = self
+                .stage_rebuild_page(plan, expected_digest, progress.next_offset, projection)
+                .await?;
+        }
+        Ok(progress)
     }
 
     /// Stages one bounded page and commits its progress atomically with the shadow writes.

@@ -122,6 +122,12 @@ async fn verify_recurring_schedules(
     store
         .set_enabled(tenant, schedule.schedule_id, true)
         .await?;
+    assert_eq!(
+        store
+            .materialize_due(1, |_, _| Err(JobStoreError::Unavailable))
+            .await,
+        Err(JobStoreError::Unavailable)
+    );
 
     let a = new_job(tenant, epoch)?;
     let b = new_job(tenant, epoch)?;
@@ -140,10 +146,16 @@ async fn verify_recurring_schedules(
         Err(JobStoreError::NotFound)
     );
     let (left, right) = tokio::join!(
-        store.materialize(&due, vec![a.clone(), b.clone()]),
+        store.materialize_due(1, |_, instant| {
+            Ok(if instant == first {
+                a.clone()
+            } else {
+                b.clone()
+            })
+        }),
         store.materialize(&due, vec![a.clone(), b.clone()]),
     );
-    assert_ne!(left?, right?);
+    assert_eq!(left? + usize::from(right?), 1);
     assert!(store.due(1).await?.is_empty());
     let ids: Vec<Vec<u8>> = sqlx::query_scalar(
         "SELECT occurrence_id FROM aequora_runtime_schedule_occurrences
