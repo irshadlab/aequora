@@ -81,6 +81,15 @@ This document records implementation locations and verification only.
   together through the existing checkpoint transaction. Migration 0019 binds the receipt
   to the consumer, epoch and boundary. `read_archived_prefix` verifies the object again,
   including the scope, event digests and original residency policy.
+- `PostgresFeedStore::read_next_archived_prefix` reads one verified segment starting at
+  the exact caller-supplied boundary. A gap or overlap requires explicit recovery.
+  The reader leaves consumer cursors unchanged.
+- `PostgresFeedStore::require_archive_for_compaction` installs a scope requirement bound
+  to its archive consumer and residency policy. Migration 0020 makes ordinary compaction
+  preserve protected scopes. `compact_archived_journal` verifies the object outside the
+  database transaction, then rechecks the durable receipt, current authority fence, and
+  contiguous coverage under the scope floor lock. Published snapshots, leases, retention
+  pins, and legal hold still cap deletion.
 - `BrokerReceipt::validate` requires a durable receipt for exactly the distinct nonzero
   event IDs sent to the broker. Partial, duplicate, and overinclusive receipts are rejected.
 
@@ -95,8 +104,8 @@ the bounded rebuild pass,
 automatic cursor mapping across epochs, partitioned and
 cross-scope delivery, deployment integration for retention reviews, and durable broker
 receipt integration remain open. The internal archive API requires a host-authorized immutable
-object store, retention policy, and residency controls. Archive-backed consumer replay and
-archive-gated hot-journal compaction remain open. External delivery uses the minimized
+object store, retention policy, and residency controls. Host orchestration for archive-to-consumer
+replay and archive compaction scheduling remain open. External delivery uses the minimized
 integration-event contract. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority.
 
@@ -113,7 +122,9 @@ coverage, and the expected epoch in addition to the manifest digest.
 `archive_requires_canonical_complete_ordered_events` covers tampering and malformed ranges.
 `postgres_feed` exercises archive publication through an in-process `ObjectStore` test
 double, PostgreSQL receipt visibility, retry of an existing immutable object, replay checks,
-residency mismatch, and corrupt-object refusal. The protocol regression
+residency mismatch, and corrupt-object refusal. The same suite exercises protected compaction
+without proof, rejection of corrupt objects, compaction and repeat execution from a verified
+prefix, and archive replay after hot-journal deletion. The protocol regression
 `broker_receipt_requires_exactly_the_published_events` covers duplicate, missing and extra IDs.
 
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with
