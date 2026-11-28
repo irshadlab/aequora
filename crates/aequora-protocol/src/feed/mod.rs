@@ -1299,11 +1299,13 @@ pub struct BrokerReceipt {
 
 impl BrokerReceipt {
     pub fn validate(&self, events: &[IntegrationEvent]) -> Result<(), FeedError> {
+        let expected: BTreeSet<_> = events.iter().map(|event| event.event_id).collect();
         if !self.durable
-            || self.publication_id.is_empty()
-            || events
-                .iter()
-                .any(|event| !self.accepted_event_ids.contains(&event.event_id))
+            || self.publication_id.trim().is_empty()
+            || expected.is_empty()
+            || expected.len() != events.len()
+            || expected.iter().any(|id| id.as_uuid().is_nil())
+            || self.accepted_event_ids != expected
         {
             return Err(FeedError::BrokerPublicationNotDurable);
         }
@@ -1668,6 +1670,38 @@ mod tests {
         assert_eq!(
             integration.validate(&registration(tenant)),
             Err(FeedError::VisibilityDenied)
+        );
+    }
+
+    #[test]
+    fn broker_receipt_requires_exactly_the_published_events() {
+        let event = IntegrationEvent {
+            kind: "record.updated".to_owned(),
+            schema_version: 1,
+            visibility: FeedVisibility::PublicIntegration,
+            tenant_id: TenantId::new(),
+            event_id: EventId::new(),
+            minimized_payload: vec![1],
+        };
+        let mut receipt = BrokerReceipt {
+            publication_id: "durable-offset".to_owned(),
+            accepted_event_ids: [event.event_id].into(),
+            durable: true,
+        };
+        assert_eq!(receipt.validate(std::slice::from_ref(&event)), Ok(()));
+        assert_eq!(
+            receipt.validate(&[event.clone(), event.clone()]),
+            Err(FeedError::BrokerPublicationNotDurable)
+        );
+        receipt.accepted_event_ids.insert(EventId::new());
+        assert_eq!(
+            receipt.validate(std::slice::from_ref(&event)),
+            Err(FeedError::BrokerPublicationNotDurable)
+        );
+        receipt.accepted_event_ids.clear();
+        assert_eq!(
+            receipt.validate(std::slice::from_ref(&event)),
+            Err(FeedError::BrokerPublicationNotDurable)
         );
     }
 
