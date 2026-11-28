@@ -195,6 +195,15 @@ async fn verify_retention_pin(
         .bind(cursor.consumer_id.as_uuid())
         .execute(backend.pool())
         .await?;
+    feed_recovery_cases::verify_pin_renewal(backend, authority, progress, false).await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(2)).await?,
+        0
+    );
+    sqlx::query("UPDATE aequora_feed_retention_pins SET expires_ms=1 WHERE consumer_id=$1")
+        .bind(cursor.consumer_id.as_uuid())
+        .execute(backend.pool())
+        .await?;
     assert_eq!(
         backend.compact_journal(tenant, scope, Sequence(2)).await?,
         1
@@ -203,6 +212,7 @@ async fn verify_retention_pin(
         store.scan(&spec, progress, spec.batch).await,
         Err(FeedError::PinnedHistoryLost)
     );
+    feed_recovery_cases::verify_pin_renewal(backend, authority, progress, true).await?;
     assert_eq!(store.cursor(cursor.consumer_id).await?, Some(progress));
     spec.consumer_id = ConsumerId::new();
     assert_eq!(

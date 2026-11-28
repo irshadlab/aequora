@@ -286,6 +286,7 @@ async fn verify_claim_and_reclaim(
         store.checkpoint(update(first), checkpoint.clone()).await,
         Err(JobStoreError::LeaseLost)
     );
+    await_job_unlock(backend, job.job.job_id).await?;
 
     let second = store
         .claim_ready(claim_request(first.lease.worker_id, 1)?)
@@ -365,6 +366,10 @@ fn job_registry(version: u16) -> TestResult<Arc<JobRegistry>> {
     };
     registry.register(descriptor.clone())?;
     registry.register(JobDescriptor {
+        kind: JobKind::new(3)?,
+        ..descriptor.clone()
+    })?;
+    registry.register(JobDescriptor {
         kind: JobKind::new(2)?,
         requires_external_idempotency: true,
         ..descriptor
@@ -428,6 +433,15 @@ fn update(claim: &ClaimedJob) -> FencedUpdate {
         expected_state: JobState::Running,
         now_unix_ms: 0,
     }
+}
+
+async fn await_job_unlock(backend: &SqlxPostgresBackend, job: JobId) -> TestResult {
+    // SQLx defers rollback of rejected updates. Wait for the row lock before a SKIP LOCKED poll.
+    sqlx::query("SELECT job_id FROM aequora_runtime_jobs WHERE job_id=$1 FOR NO KEY UPDATE")
+        .bind(job.as_uuid())
+        .fetch_one(backend.pool())
+        .await?;
+    Ok(())
 }
 
 async fn verify_atomic_workflow(jobs: &Arc<PostgresJobStore>, epoch: AuthorityEpoch) -> TestResult {
@@ -537,8 +551,9 @@ async fn verify_timer_delivery(
         payload: vec![3],
     };
     let delivery = OperationId::new();
-    let due_at = workflow.updated_at_unix_ms + 600_000;
+    let due_at = workflow.updated_at_unix_ms;
     timer.job.job_id = JobId::new();
+    timer.job.kind = JobKind::new(3)?;
     timer.job.state = JobState::Pending;
     timer.job.next_run_at_unix_ms = Some(due_at);
     let transition = WorkflowTransition {
@@ -577,15 +592,7 @@ async fn verify_timer_delivery(
         jobs.status(timer.job.job_id, tenant).await?.state,
         JobState::Pending
     );
-    let later = WorkflowTransition {
-        expected_row_version: updated.row_version,
-        next_state: WorkflowState::Running,
-        checkpoint: updated.checkpoint.clone(),
-        actions: Vec::new(),
-    };
-    store
-        .apply(id, tenant, WorkflowEvent::Started, later)
-        .await?;
+    verify_completed_timer(store, jobs, &updated, &timer).await?;
     assert_eq!(
         store
             .apply_event_once(id, tenant, delivery, event, |_, _| panic!(
@@ -602,7 +609,78 @@ async fn verify_timer_delivery(
             .await
             .is_err()
     );
-    jobs.request_cancel(timer.job.job_id, tenant).await?;
+    Ok(())
+}
+
+async fn verify_completed_timer(
+    store: &PostgresWorkflowStore,
+    jobs: &PostgresJobStore,
+    armed: &WorkflowRecord,
+    timer: &NewJob,
+) -> TestResult {
+    let tenant = armed.tenant_id;
+    let id = timer.job.job_id;
+    assert!(
+        store
+            .apply_event_once(
+                armed.workflow_id,
+                tenant,
+                OperationId::new(),
+                WorkflowEvent::TimerFired { timer_id: 1 },
+                |_, _| panic!("timer event without durable proof"),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .deliver_completed_timer(tenant, id, |_, _, _| panic!("incomplete timer"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .deliver_completed_timer(TenantId::new(), id, |_, _, _| panic!("foreign timer"))
+            .await,
+        Err(WorkflowStoreError::NotFound)
+    );
+    let mut claim = claim_request(WorkerId::new(), 1)?;
+    claim.supported_kinds = [timer.job.kind].into();
+    let claims = jobs.claim_ready(claim).await?;
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].job.job_id, id);
+    jobs.finish(
+        update(&claims[0]),
+        JobRunOutcome::Completed { result: None },
+    )
+    .await?;
+    let plan = |current: &WorkflowRecord, armed_version, event: &WorkflowEvent| {
+        assert_eq!(current, armed);
+        assert_eq!(armed_version, armed.row_version);
+        assert_eq!(*event, WorkflowEvent::TimerFired { timer_id: 1 });
+        Ok((
+            WorkflowTransition {
+                expected_row_version: current.row_version,
+                next_state: WorkflowState::Running,
+                checkpoint: current.checkpoint.clone(),
+                actions: Vec::new(),
+            },
+            Vec::new(),
+        ))
+    };
+    let (left, right) = tokio::join!(
+        store.deliver_completed_timer(tenant, id, plan),
+        store.deliver_completed_timer(tenant, id, plan)
+    );
+    let delivered = left?;
+    assert_eq!(delivered, right?);
+    assert_eq!(delivered.row_version, armed.row_version + 1);
+    assert_eq!(
+        store
+            .deliver_completed_timer(tenant, id, |_, _, _| panic!("replayed timer"))
+            .await?,
+        delivered
+    );
     Ok(())
 }
 
@@ -839,6 +917,7 @@ async fn verify_side_effect_execution(
             .await,
         Err(SideEffectStoreError::StateConflict)
     );
+    await_job_unlock(backend, job.job.job_id).await?;
     assert_eq!(jobs.claim_ready(request).await?, Vec::new());
     assert_eq!(
         jobs.status(job.job.job_id, tenant).await?.state,

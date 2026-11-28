@@ -22,6 +22,7 @@ pub use recovery::{
     skip_reset_target, snapshot_reset_target,
 };
 pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012, MIGRATION_0014, MIGRATION_0016};
+pub use retention::{RetentionPinBoundary, RetentionPinRenewal};
 
 pub(crate) const MIGRATION_0010: &str = r"
 CREATE TABLE aequora_feed_consumers (

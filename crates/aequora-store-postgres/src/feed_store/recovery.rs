@@ -477,6 +477,16 @@ async fn verify_admin_review(
         .audit_event_id
         .filter(|value| !value.is_nil())
         .ok_or(FeedError::ResetNotAuthorized)?;
+    verify_consumer_admin_review(tx, admin, &plan.authorized_by, target).await?;
+    Ok(admin)
+}
+
+pub(super) async fn verify_consumer_admin_review(
+    tx: &mut Transaction<'_, Postgres>,
+    admin: Uuid,
+    authorized_by: &str,
+    target: AdminTarget,
+) -> Result<(), FeedError> {
     let row = sqlx::query(
         "SELECT operation.record,
          EXISTS(SELECT 1 FROM aequora_admin_audit_events AS audit
@@ -495,7 +505,7 @@ async fn verify_admin_review(
     if !row.try_get::<bool, _>("audited").map_err(db_error)?
         || action.status != AdminOperationStatus::Executing
         || action.action.admin_operation_id.as_uuid() != admin
-        || action.action.actor.principal_id != plan.authorized_by
+        || action.action.actor.principal_id != authorized_by
         || action.action.command != (AdminCommand::ResetConsumer { target })
         || action
             .action
@@ -506,7 +516,7 @@ async fn verify_admin_review(
         || Some(approval.approval_id) != action.approval_id
         || approval.admin_operation_id.as_uuid() != admin
         || approval.action_digest != action.payload_digest
-        || approval.requestor != plan.authorized_by
+        || approval.requestor != authorized_by
         || approval
             .approver
             .as_ref()
@@ -514,7 +524,7 @@ async fn verify_admin_review(
     {
         return Err(FeedError::ResetNotAuthorized);
     }
-    Ok(admin)
+    Ok(())
 }
 
 async fn recovery_receipt(
