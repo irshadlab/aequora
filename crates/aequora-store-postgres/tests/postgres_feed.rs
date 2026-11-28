@@ -1,3 +1,5 @@
+#[path = "support/feed_archive_cases.rs"]
+mod feed_archive_cases;
 #[path = "support/feed_recovery_cases.rs"]
 mod feed_recovery_cases;
 
@@ -141,6 +143,7 @@ async fn postgres_feed_commits_canonical_effect_and_offset_together() -> TestRes
     verify_floor(&backend, &reopened, tenant, scope).await?;
     feed_recovery_cases::verify(&backend, authority).await?;
     verify_retention_pin(&backend, &reopened, authority).await?;
+    feed_archive_cases::verify(&backend, authority).await?;
     Ok(())
 }
 
