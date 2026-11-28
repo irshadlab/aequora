@@ -25,6 +25,9 @@ and records the open bundled SQLite advisory.
 [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md) added serialized
 witness reservations. [Part 18](backpressure-admission-fairness-overload-completion.md) added
 an Axum load sampler for the shared admission controller.
+[Part 23](background-jobs-durable-workflows-side-effects-completion.md) added a local worker
+loop and bounded schedule and outbox passes. [Part 24](operational-control-plane-admin-api-completion.md)
+added atomic recovery of verified admin completion and its audit event.
 
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
 PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed

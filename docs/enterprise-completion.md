@@ -53,10 +53,12 @@ PostgreSQL provides durable action audit, operation and approval records, mainte
 and policy history and rollback. Hosts supply authentication/authorization, the private listener,
 and subsystem executors.
 PostgreSQL provides durable job, workflow, recurring schedule, and typed side-effect stores.
-Local and provider workers can run bounded attempts, and provider recovery honors the recorded
-ambiguity policy. PostgreSQL internal change-feed projections can commit their effects and
+The local worker can poll under host-provided class permits. PostgreSQL can materialize one
+bounded schedule pass and project committed side-effect intents into jobs. Provider recovery
+honors the recorded ambiguity policy. Verified interrupted admin completion and its audit event
+commit together under the authority fence. PostgreSQL internal change-feed projections can commit their effects and
 offsets together, recover through reviewed reset plans and staged rebuilds, and pin journal retention for a
-bounded period. Host worker loops, concrete provider adapters, result commands, and
+bounded period. Host runtime composition, concrete provider adapters, result commands, and
 application projectors still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
 [Part 24](operational-control-plane-admin-api-completion.md), and [Part 28](multi-consumer-change-feed-completion.md).
 

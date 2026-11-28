@@ -42,6 +42,12 @@ Delivered contracts include:
   availability, and read-only `aequora admin` capability, policy, and action inspection commands;
 - `AEQ-INV-ADMIN001` through `AEQ-INV-ADMIN009` in the normative invariant registry.
 
+`PostgresAdminStore::recover_verified_completion` binds recovery to current authorization
+and an existing executing audit record. The application verifies the exact original
+operation or linked job from durable subsystem evidence. The store compares the observed
+record under lock and atomically commits completion and a recovery-operator audit event.
+Recovery never invokes the action executor.
+
 Long-running operations return or retain a `JobId`; application integrations implement
 `AdminCommandExecutor` by delegating to the existing authority, Part 23 job, snapshot, integrity,
 governance, compatibility, crypto, region, and domain-operation services. There is intentionally
@@ -63,7 +69,8 @@ The repository contains:
   audit event after competing and replayed approvals;
 - `postgres_admin_persists_approval_audit_and_fences_execution` in the `postgres_admin`
   live suite covers concurrent approvals, replay, reopen, stale authority, maintenance
-  compare-and-swap, dynamic policy writer contention and rollback, and missing audit evidence.
+  compare-and-swap, dynamic policy writer contention and rollback, missing audit evidence,
+  and authorized interrupted completion with audit and idempotent replay.
   PostgreSQL CI runs it on a dedicated database;
 - `cargo xtask check admin`, checking neutral dependencies, required integration
   surfaces, private-key type exclusion, and all nine Part 24 invariant identifiers;
@@ -85,9 +92,9 @@ policy, optional Axum JSON routes/OpenAPI, CSRF/CORS middleware, telemetry/alert
 credentials. Those choices are intentionally outside a database-neutral library and must satisfy
 the fail-closed contracts before mutating endpoints are enabled.
 Hosts compose the PostgreSQL store as both store and audit sink and invoke the synchronous
-service on a blocking executor via `AdminBlockingRuntime`. Recovery of interrupted execution,
-live policy application, and audit export and retention integration remain open. The
-store keeps an interrupted record available for investigation and never re-executes on replay.
+service on a blocking executor via `AdminBlockingRuntime`. Recovery requires a host verifier.
+Ambiguous or failed execution stays available for investigation. Live policy application and
+audit export and retention integration remain open.
 
 **Environment.** Qualify the private listener, identity and privilege policy, durable audit retention,
 and action recovery against the deployed admin executors.
