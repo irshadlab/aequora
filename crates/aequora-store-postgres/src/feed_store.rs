@@ -14,6 +14,7 @@ use async_trait::async_trait;
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
 mod archive;
+mod broker;
 mod journal;
 mod recovery;
 pub(crate) mod retention;
@@ -21,6 +22,8 @@ pub(crate) use archive::{
     ArchiveCompactionProof, MIGRATION_0019, MIGRATION_0020, archive_compaction_limit,
 };
 pub use archive::{PreparedFeedArchive, PublishedFeedArchive};
+pub(crate) use broker::MIGRATION_0021;
+pub use broker::PendingBrokerPublication;
 pub use recovery::{
     FeedResetBounds, PostgresFeedReplayProjection, PostgresFeedSnapshotProjection,
     PostgresFeedStagedProjection, StagedRebuildPage, StagedRebuildProgress, replay_reset_target,
@@ -296,11 +299,16 @@ async fn apply_projection_checkpoint(
     batch: &FeedBatch,
     projection: Option<&dyn PostgresFeedProjection>,
 ) -> Result<ConsumerCursor, FeedError> {
+    let target = ConsumerCursor {
+        sequence: batch.through(),
+        ..current.cursor
+    };
     if !batch.events.is_empty() {
         projection
             .ok_or(FeedError::EffectNotDurable)?
             .apply(tx, batch)
             .await?;
+        broker::verify_checkpoint_handoff(tx, target, batch).await?;
     }
     let finished = database_now(tx).await?;
     if !lease.is_active(finished) {
@@ -309,10 +317,6 @@ async fn apply_projection_checkpoint(
     if finished.saturating_sub(started) > current.registration.batch.max_processing_ms {
         return Err(FeedError::LimitExceeded("checkpoint processing time"));
     }
-    let target = ConsumerCursor {
-        sequence: batch.through(),
-        ..current.cursor
-    };
     sqlx::query("UPDATE aequora_feed_consumers SET offset_sequence=$2 WHERE consumer_id=$1")
         .bind(current.cursor.consumer_id.as_uuid())
         .bind(number(target.sequence.0)?)
