@@ -3,8 +3,8 @@
 use crate::{postgres_error, to_i64};
 use aequora_authority::{AuthorityError, ExternalEpochRegistry};
 use aequora_store::StoreError;
-use aequora_types::{AuthorityEpoch, AuthorityId};
-use sqlx::PgPool;
+use aequora_types::{AuthorityEpoch, AuthorityId, OperationId};
+use sqlx::{PgPool, Postgres, Transaction};
 use std::{
     sync::{Arc, RwLock},
     time::{Duration, Instant},
@@ -35,10 +35,23 @@ pub async fn install(pool: &PgPool) -> Result<(), StoreError> {
     .execute(&mut *transaction)
     .await
     .map_err(postgres_error)?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS aequora_epoch_witness.epoch_reservations (
+            authority_id uuid NOT NULL REFERENCES aequora_epoch_witness.authority_epochs,
+            operation_id uuid NOT NULL CHECK (operation_id <> '00000000-0000-0000-0000-000000000000'),
+            reserved_epoch bigint NOT NULL CHECK (reserved_epoch > 1),
+            PRIMARY KEY (authority_id, operation_id),
+            UNIQUE (authority_id, reserved_epoch)
+        )",
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
     transaction.commit().await.map_err(postgres_error)
 }
 
-/// Records an approved epoch using a control-plane writer's pool with synchronous commit.
+/// Seeds or reconciles the high-water mark against known epochs using a control-plane writer.
+/// For epoch-changing promotions with a stable approval identity, use [`reserve_next_epoch`].
 ///
 /// # Errors
 /// Rejects unbound identities, invalid epochs, epoch regressions, and storage failures.
@@ -52,11 +65,7 @@ pub async fn record_epoch(
         return Err(StoreError::permanent("invalid witness epoch"));
     }
     let epoch_value = to_i64(epoch.get(), "witness epoch")?;
-    let mut transaction = pool.begin().await.map_err(postgres_error)?;
-    sqlx::query("SET LOCAL synchronous_commit = 'on'")
-        .execute(&mut *transaction)
-        .await
-        .map_err(postgres_error)?;
+    let mut transaction = begin_witness_write(pool).await?;
     let stored: i64 = sqlx::query_scalar(
         "INSERT INTO aequora_epoch_witness.authority_epochs AS witness (authority_id, highest_epoch)
          VALUES ($1, $2)
@@ -73,6 +82,100 @@ pub async fn record_epoch(
         return Err(rollback(epoch, decode_epoch(stored)?));
     }
     transaction.commit().await.map_err(postgres_error)
+}
+
+/// Reserves the next epoch for an approved promotion and atomically moves the witness forward.
+///
+/// The control plane supplies the last witnessed epoch and a stable approval operation ID.
+/// The returned epoch must still be used with the normal fencing and promotion checks.
+///
+/// # Errors
+/// Rejects missing or stale witness state, reuse of the operation ID with changed input,
+/// a reservation superseded by a later epoch, and storage or epoch exhaustion.
+pub async fn reserve_next_epoch(
+    pool: &PgPool,
+    authority_id: AuthorityId,
+    operation_id: OperationId,
+    expected_highest: AuthorityEpoch,
+) -> Result<AuthorityEpoch, StoreError> {
+    validate_authority_id(authority_id)?;
+    if operation_id.as_uuid().is_nil() || expected_highest.get() == 0 {
+        return Err(StoreError::permanent(
+            "invalid epoch reservation identity or baseline",
+        ));
+    }
+    let next = expected_highest
+        .checked_next()
+        .ok_or_else(|| StoreError::permanent("witness epoch exhausted"))?;
+    let next_value = to_i64(next.get(), "reserved witness epoch")?;
+    let mut transaction = begin_witness_write(pool).await?;
+    let highest: i64 = sqlx::query_scalar(
+        "SELECT highest_epoch FROM aequora_epoch_witness.authority_epochs
+         WHERE authority_id = $1 FOR UPDATE",
+    )
+    .bind(authority_id.as_uuid())
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(postgres_error)?
+    .ok_or_else(|| StoreError::transient("authority has no recorded witness epoch"))?;
+    let reserved: Option<i64> = sqlx::query_scalar(
+        "SELECT reserved_epoch FROM aequora_epoch_witness.epoch_reservations
+         WHERE authority_id = $1 AND operation_id = $2",
+    )
+    .bind(authority_id.as_uuid())
+    .bind(operation_id.as_uuid())
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
+    if let Some(reserved) = reserved {
+        if reserved != next_value {
+            return Err(StoreError::permanent(
+                "epoch reservation operation reused with a different baseline",
+            ));
+        }
+        if highest != reserved {
+            return Err(StoreError::leadership_lost(
+                "epoch reservation has been superseded",
+            ));
+        }
+        transaction.commit().await.map_err(postgres_error)?;
+        return Ok(next);
+    }
+    if decode_epoch(highest)? != expected_highest {
+        return Err(StoreError::leadership_lost(
+            "epoch reservation baseline is stale",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO aequora_epoch_witness.epoch_reservations
+         (authority_id, operation_id, reserved_epoch) VALUES ($1, $2, $3)",
+    )
+    .bind(authority_id.as_uuid())
+    .bind(operation_id.as_uuid())
+    .bind(next_value)
+    .execute(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
+    sqlx::query(
+        "UPDATE aequora_epoch_witness.authority_epochs SET highest_epoch = $2
+         WHERE authority_id = $1",
+    )
+    .bind(authority_id.as_uuid())
+    .bind(next_value)
+    .execute(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
+    transaction.commit().await.map_err(postgres_error)?;
+    Ok(next)
+}
+
+async fn begin_witness_write(pool: &PgPool) -> Result<Transaction<'static, Postgres>, StoreError> {
+    let mut transaction = pool.begin().await.map_err(postgres_error)?;
+    sqlx::query("SET LOCAL synchronous_commit = 'on'")
+        .execute(&mut *transaction)
+        .await
+        .map_err(postgres_error)?;
+    Ok(transaction)
 }
 
 /// Refreshes a local, expiring view from a dedicated witness reader pool.
