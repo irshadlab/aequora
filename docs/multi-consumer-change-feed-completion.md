@@ -84,6 +84,13 @@ This document records implementation locations and verification only.
 - `PostgresFeedStore::read_next_archived_prefix` reads one verified segment starting at
   the exact caller-supplied boundary. A gap or overlap requires explicit recovery.
   The reader leaves consumer cursors unchanged.
+- `PostgresFeedStore::replay_archived_prefix` lets a lagging internal consumer in the
+  same scope and authority epoch apply a verified archive prefix. It rechecks the durable
+  receipt and the target's lease, applies the target's filters and batch limits, and reads
+  up to the hot journal floor. Projection writes and cursor advancement share the ordinary
+  checkpoint transaction. The host can resume hot scanning once the consumer reaches the floor.
+  `replay_next_archived_prefix` discovers the next candidate receipt for the caller's boundary
+  before applying the same replay checks.
 - `PostgresFeedStore::require_archive_for_compaction` installs a scope requirement bound
   to its archive consumer and residency policy. Migration 0020 makes ordinary compaction
   preserve protected scopes. `compact_archived_journal` verifies the object outside the
@@ -104,8 +111,8 @@ the bounded rebuild pass,
 automatic cursor mapping across epochs, partitioned and
 cross-scope delivery, deployment integration for retention reviews, and durable broker
 receipt integration remain open. The internal archive API requires a host-authorized immutable
-object store, retention policy, and residency controls. Host orchestration for archive-to-consumer
-replay and archive compaction scheduling remain open. External delivery uses the minimized
+object store, retention policy, and residency controls. Host scheduling for archive replay
+and compaction remains open. External delivery uses the minimized
 integration-event contract. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority.
 
@@ -124,7 +131,9 @@ coverage, and the expected epoch in addition to the manifest digest.
 double, PostgreSQL receipt visibility, retry of an existing immutable object, replay checks,
 residency mismatch, and corrupt-object refusal. The same suite exercises protected compaction
 without proof, rejection of corrupt objects, compaction and repeat execution from a verified
-prefix, and archive replay after hot-journal deletion. The protocol regression
+prefix, and archive replay after hot-journal deletion. The replay case covers a filtered
+prefix, stale leases, cross-scope refusal, projection rollback and return to the hot feed.
+The protocol regression
 `broker_receipt_requires_exactly_the_published_events` covers duplicate, missing and extra IDs.
 
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with

@@ -106,7 +106,7 @@ difference between framework behavior and completed integrations.
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
-| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL internal scope feeds, reviewed recovery and pin renewal, verified archive reads, and archive-gated compaction. Cross-epoch mapping, partitioned/global feeds, durable broker integration and host replay orchestration remain. |
+| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL internal scope feeds, reviewed recovery and pin renewal, transactional archive replay, and archive-gated compaction. Cross-epoch mapping, partitioned/global feeds, durable broker integration and host scheduling remain. |
 | 7 | 29 | [Part 29](docs/schema-operation-registry-developer-governance-completion.md) | `registry` | Signed registry packages, hosted namespace allocation, macros and schema UI are deferred. |
 | 7 | 30 | [Part 30](docs/certification-conformance-ecosystem-completion.md) | `certification` | Target-bound certificates, reviewer keys and publishing/revocation custody. |
 | 8 | 31 | [Part 31](docs/android-ios-mobile-runtime-platform-completion.md) | `mobile` | Application OS bindings and physical Android/iOS target campaigns. |
@@ -151,7 +151,7 @@ difference between framework behavior and completed integrations.
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
   automatic cross-epoch cursor mapping, partitioned and cross-scope
   feeds, deployment integration for pin reviews and archive object storage, durable broker
-  receipt integration, archive-to-consumer replay orchestration, and archive compaction scheduling remain.
+  receipt integration and host scheduling for archive replay and compaction remain.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
   remain deferred under the database interoperability spec. The per-part reports give the
   remaining host and optional feature boundaries.
@@ -192,6 +192,7 @@ difference between framework behavior and completed integrations.
 - Part 28 adds governed internal archive publication and atomically records its receipt with the
   consumer checkpoint. Broker validation requires exactly the published event IDs.
 - Part 28 adds exact-boundary archive reads and a durable per-scope archive compaction requirement.
+- Part 28 adds transactional archive replay for lagging consumers in the same scope and epoch.
 
 ### November 27, 2026 reconciliation
 
