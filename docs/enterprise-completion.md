@@ -54,7 +54,8 @@ and policy history and rollback. Hosts supply authentication/authorization, the 
 and subsystem executors.
 PostgreSQL provides durable job, workflow, recurring schedule, and typed side-effect stores.
 The local worker can poll under host-provided class permits. PostgreSQL can materialize one
-bounded schedule pass and project committed side-effect intents into jobs. Provider recovery
+bounded schedule pass, project committed side-effect intents into jobs, and record workflow
+event receipts and timer jobs atomically with transitions. Provider recovery
 honors the recorded ambiguity policy. Verified interrupted admin completion and its audit event
 commit together under the authority fence. PostgreSQL internal change-feed projections can commit their effects and
 offsets together, recover through reviewed reset plans and staged rebuilds, and pin journal retention for a

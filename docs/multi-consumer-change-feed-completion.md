@@ -51,6 +51,11 @@ This document records implementation locations and verification only.
 - `PostgresFeedStore::stage_rebuild_batch` resumes an exact reviewed plan and processes at most
   16 pages per worker pass. Each page retains its independent transaction and offset check.
   The active projection and cursor stay unchanged until separate verified publication.
+- `PostgresFeedStore::prepare_staged_bootstrap` uses migration 0016 to bind an initial
+  snapshot-and-tail consumer to one verified snapshot. Registration reserves the consumer ID
+  while the installed cursor is unavailable. The consumer cannot claim work, skip history,
+  or resume before publication. The reviewed rebuild publishes the shadow projection,
+  installed cursor, and receipt together. Cancellation keeps the consumer unavailable.
 - `reset_for_replay` uses `PostgresFeedReplayProjection::rewind` to restore the local effect
   baseline at the exact retained boundary in the current epoch. The adapter verifies both
   cursor and applied-through position before committing the rewind and recovery receipt.
@@ -68,10 +73,11 @@ This document records implementation locations and verification only.
 
 **Repository and adapter integration.** Applications supply trusted authorization, scope bindings,
 and SQL projection hooks. Initial atomic snapshot bootstrap is bounded to 2,048 entities
-and 16 MiB. Reviewed staged rebuilds use pages of up to 256 rows and 4 MiB, with shadow
+and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebuilds.
+Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-large initial bootstrap, automatic cursor mapping across epochs, partitioned and
+automatic cursor mapping across epochs, partitioned and
 cross-scope delivery, retention-review renewal tooling, broker receipt integration, and archive
 storage remain open. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority. Archived and external event delivery still use the minimized
