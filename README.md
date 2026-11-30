@@ -4,9 +4,8 @@
 [![Rust 1.88+](https://img.shields.io/badge/MSRV-1.88.0-blue.svg)](https://www.rust-lang.org)
 [![Edition 2024](https://img.shields.io/badge/edition-2024-orange.svg)](https://doc.rust-lang.org/edition-guide/rust-2024/index.html)
 [![MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE-MIT)
-[![Workspace](https://img.shields.io/badge/workspace-100%20crates-purple.svg)](crates/)
+[![Workspace](https://img.shields.io/badge/workspace-35%20crates-purple.svg)](crates/)
 [![Architecture Wiki](https://img.shields.io/badge/architecture-50%20part%20wiki-brightgreen.svg)](wiki/Home.md)
-[![Chaos Verified](https://img.shields.io/badge/chaos%20verified-465k%20ops%20%7C%200%20errors-success.svg)](#real-world-stress--chaos-verification-podman--kubernetes)
 
 Aequora is a database-neutral, server-authoritative, local-first synchronization engine written in
 Rust. It synchronizes typed domain operations and authoritative state transitions—not SQL,
@@ -15,7 +14,7 @@ database pages, or vendor-specific write-ahead logs.
 Use it to build software that accepts writes offline, reconciles safely after reconnecting, and
 keeps application authorization and business rules at the authoritative server.
 
-> Current release line: `0.1.0` · MSRV: Rust `1.88` · Edition: `2024`
+> Current release line: `0.1.1` · MSRV: Rust `1.88` · Edition: `2024`
 
 ---
 
@@ -54,14 +53,6 @@ authorization, formal data consistency, or database portability.
 
 ## Topics & Key Concepts
 
-### Repository Topics & Tags
-
-`rust` · `distributed-systems` · `local-first` · `offline-first` · `sync-engine` ·
-`server-authoritative` · `crdt` · `event-sourcing` · `anti-entropy` · `merkle-tree` ·
-`database-agnostic` · `postgresql` · `neon` · `stoolap` · `sqlite` · `quic` · `axum` ·
-`formal-verification` · `audit-logging` · `zero-knowledge-encryption` · `resumable-streaming` ·
-`multi-region` · `mobile-runtime` · `desktop-runtime` · `developer-toolchain` · `feature-flags`
-
 ### Core Subject Areas
 
 - **Formal Correctness & Causality**: Executable invariant registries, state machine model checking,
@@ -72,7 +63,8 @@ authorization, formal data consistency, or database portability.
   offline operation queue compaction, timeline rebasing, Stoolap embedded storage, SQLite local replicas,
   and storage adapter SDK contracts with pluggable encryption and backup suites.
 - **Platform Runtimes & OS Integration**: Native mobile runtimes for Android and iOS, desktop runtimes
-  for Linux, Windows, and macOS, reactive Dioxus UI state integration, and background sync agents via IPC.
+  for Linux, Windows, and macOS, and background sync agents via IPC (with legacy Dioxus integration
+  archived under [`archive/aequora-dioxus`](archive/aequora-dioxus/Cargo.toml)).
 - **Transport & Networking**: AEQ1 binary framed Postcard codec over HTTPS (Axum) and multiplexed
   QUIC streams (Quinn), with adaptive rate limiting, token-bucket admission, and pre-body admission control.
 - **Snapshot & Bulk Interoperability**: Resumable streaming snapshots, cold-replica bootstrap,
@@ -83,7 +75,7 @@ authorization, formal data consistency, or database portability.
   protocol framing, multi-region single-writer topologies, and resource-constrained client profiles.
 - **Protocol Governance & Workflows**: Runtime protocol negotiation, schema registries, transactional
   outbox patterns, and durable distributed sagas.
-- **Developer Toolchain & Configuration**: Unified developer CLI (`aequora-cli`), trace verification,
+- **Developer Toolchain & Configuration**: Unified developer CLI (`aequora` in `aequora-cli`), trace verification,
   database adapter inspection, and strict secret-free RON configuration with out-of-band secrets,
   runtime policy engines, and dynamic feature flags.
 - **Operations, Telemetry & Quality Gates**: Hermetic packaging, cryptographic artifact signing,
@@ -240,19 +232,16 @@ cargo xtask chaos
 ### Minimal in-process assembly
 
 ```rust,no_run
-use aequora::{
-    client::{ClientConfig, ClientSyncEngine},
-    clock::TestClock,
-    conflict::RejectConflicts,
-    executor::AuthContext,
-    protocol::SessionMetadata,
-    server::{ExchangeService, SyncServer},
-    testkit::{
-        AllowAllExecutor, InMemoryAuthoritativeStore, InMemoryLocalStore,
-        InProcessTransport,
-    },
-    types::{ActorId, DeviceId, NodeId, SessionId, SyncScopeId, TenantId},
+use aequora_authority::executor::AuthContext;
+use aequora_client::{ClientConfig, ClientSyncEngine};
+use aequora_protocol::clock::TestClock;
+use aequora_protocol::conflict::RejectConflicts;
+use aequora_protocol::SessionMetadata;
+use aequora_server::{ExchangeService, SyncServer};
+use aequora_testkit::{
+    AllowAllExecutor, InMemoryAuthoritativeStore, InMemoryLocalStore, InProcessTransport,
 };
+use aequora_types::{ActorId, DeviceId, NodeId, SessionId, SyncScopeId, TenantId};
 use std::sync::Arc;
 
 # async fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -312,8 +301,8 @@ Select each deployment axis independently:
 | `aequora-quic` | Quinn request/snapshot/hint transport | `QuicTransport`, `QuicServer` |
 | `aequora-mobile` | Android and iOS platform contracts | `runtime::MobileCoordinator`, `bindings::MobileBinding` |
 | `aequora-desktop` | Desktop lifecycle and IPC agent mode | `runtime::DesktopCoordinator`, `agent::AgentSession` |
-| `aequora-config` | Strict validated RON configuration | `AequoraConfig`, `RuntimePolicy` |
-| `aequora-observability` | Structured payload-free tracing & metrics | `TracingObserver`, `MetricRegistry` |
+| `aequora-config` | Strict validated RON configuration | `AequoraConfig`, `DeploymentProfile`, `OperationalConfig` |
+| `aequora-observability` | Structured payload-free tracing & metrics | `TracingObserver`, `AtomicMetrics`, `MetricsSnapshot` |
 
 Recommended dependencies:
 
@@ -344,7 +333,7 @@ reconciliation, conflict inbox, cursors, and staged snapshot installation. Appli
 use its native transaction to commit optimistic state and the outbox operation together.
 
 ```rust,no_run
-use aequora::stoolap::{StoolapDatabase, StoolapStore};
+use aequora_store_stoolap::{StoolapDatabase, StoolapStore};
 
 # fn open() -> Result<(), Box<dyn std::error::Error>> {
 let backend = StoolapDatabase::open("file:///var/lib/my-app/client")?;
@@ -378,7 +367,7 @@ assert!(backend.health()?.ready);
 ### PostgreSQL and Neon authority
 
 ```rust,no_run
-use aequora::postgres::{PostgresPoolConfig, PostgresStore, SqlxPostgresBackend};
+use aequora_store_postgres::{PostgresPoolConfig, PostgresStore, SqlxPostgresBackend};
 
 # async fn connect() -> Result<(), Box<dyn std::error::Error>> {
 let url = std::env::var("DATABASE_URL")?;
@@ -396,7 +385,7 @@ let authority = PostgresStore::new(backend);
 For Neon, use a pooled runtime endpoint and a direct migration endpoint:
 
 ```rust,no_run
-# use aequora::postgres::SqlxPostgresBackend;
+# use aequora_store_postgres::SqlxPostgresBackend;
 # async fn connect() -> Result<(), Box<dyn std::error::Error>> {
 let backend = SqlxPostgresBackend::connect_neon(
     &std::env::var("NEON_POOLED_DATABASE_URL")?,
@@ -486,7 +475,7 @@ The Dioxus integration is archived under
 
 ### Configuration, Secrets, Policy & Feature Flags
 
-`aequora-config` pairs with `aequora-secrets`, `aequora-policy`, and `aequora-feature-flags` to enforce:
+`aequora-config` pairs with `aequora-security` (via `Secret<T>`, `RuntimePolicy`, and Part 43 policy schemas) to enforce:
 - Secret-free RON configuration schemas validated at compile/boot time.
 - Isolated out-of-band secret resolution (environment, file, or cloud secret managers).
 - Dynamic tenant admission policies and feature flag evaluations without modifying application code.
@@ -494,8 +483,8 @@ The Dioxus integration is archived under
 ### Benchmarking, Workload Modeling & Capacity Headroom
 
 - **Workload Modeling (`aequora-workload`)**: Formal workload specifications, scenario definitions, arrival processes, and synthetic datasets.
-- **Reproducible Benchmarking (`aequora-benchkit`)**: Immutable benchmark run manifests, hardware/environment fingerprinting, regression comparisons, and capacity headroom estimators.
-- **Load Generation (`aequora-loadgen`)**: High-throughput synthetic load generation, virtual client orchestrators, and correctness assertions under concurrency.
+- **Reproducible Benchmarking (`aequora_testkit::benchkit`)**: Immutable benchmark run manifests, hardware/environment fingerprinting, regression comparisons, and capacity headroom estimators.
+- **Load Generation (`aequora_testkit::loadgen`)**: High-throughput synthetic load generation, virtual client orchestrators, and correctness assertions under concurrency.
 
 ### Supply Chain Security & Deployment Topologies
 
@@ -618,168 +607,6 @@ skips because these variables are absent is not a current live-database proof.
 
 CI also builds all fuzz targets, the Criterion harness, both runnable examples, and every
 publishable package.
-
-## Local Stress & Chaos Harness (Podman)
-
-Aequora's correctness invariants (Tx A/B/C atomicity, `OperationId` idempotency, conflict policies,
-causal DAG ordering, and crash resilience) are exercised by a bounded, local-only Podman stress
-harness in addition to unit, property, model, and conformance tests.
-
-> [!CAUTION]
-> This harness is not a production deployment. It uses plaintext loopback HTTP, an ephemeral
-> in-memory authority, synthetic data, and a test-only MAC key generated for each run. The older
-> figures below are retained as historical observations only: they predate fail-closed worker,
-> outbox-drain, and authentication checks and therefore are not current release evidence.
-
-The launcher now uses a longer soak profile: 40 clients for 30 seconds with 8 hot-key targets and
-8 adversarial clients, followed by 40-client 25-second pause and restart experiments. All inputs
-remain bounded by the stress executable. On 2026-09-09, the rebuilt profile reached 4,280 committed
-operations in its first phase but failed closed after observing 11 unhandled failures and 69/80
-adversarial requests rejected; the chaos phases were therefore not started. Higher local profiles
-(80 and 120 clients) also failed closed under container resource contention. These are capacity
-observations, not claims of a passing release-quality run.
-
-Build and run the contained harness with:
-
-```bash
-CARGO_BUILD_JOBS=1 cargo build --release -p aequora --example realworld_server \
-  --features axum,testkit --locked
-CARGO_BUILD_JOBS=1 cargo build --release -p aequora --example realworld_stress \
-  --features axum,http-client,stoolap,testkit --locked
-podman build -f deploy/container/realworld.Containerfile \
-  -t localhost/aequora-stress-harness:local .
-cargo xtask chaos
-```
-
-> [!IMPORTANT]
-> **Historical pre-hardening observations across 3 runs (not current release evidence):**
-> - **465,560 total operations** committed across 9 experiments with **0 unhandled errors, 0 data loss events, and 0 invariant violations**.
-> - **1,089 / 1,089 adversarial injection attacks blocked (100.0%)** at the transport/admission boundary.
-> - **Throughput coefficient of variation (CV) < 5%** across all runs (0.5% in crash recovery), proving high reproducibility.
-> - **p99 latency under hypervisor freeze (~2,894 ms)** was consistent within 2.0%, directly verifying that the 2.5-second `podman pause` was captured and weathered without dropping transactions.
-> - **Resource stability**: Constant 5 OS threads (0 thread leaks), peak active memory 70–143 MB within a 1 GiB container budget (<15% utilization).
-
-### Test Infrastructure & Components
-
-| Component / File | Purpose | Characteristics |
-|:---|:---|:---|
-| [`realworld_stress.rs`](crates/aequora/examples/realworld_stress.rs) | Multi-client stress harness | Bounded inputs and telemetry; fail-closed worker, outbox-drain, and adversarial checks |
-| `cargo xtask chaos` | Automated chaos orchestrator | Ephemeral MAC key and manifest; container lifecycle chaos (`pause`, `unpause`, `restart`) |
-| [`realworld-k8s.yaml`](deploy/kubernetes/realworld-k8s.yaml) | Podman/Kubernetes test manifest | Loopback-only host port, no service-account token, read-only root, dropped capabilities |
-| [`real_world_simulation.rs`](crates/aequora-testkit/tests/real_world_simulation.rs) | In-process simulation test suite | 1,447 lines; 10 mission-critical distributed failure scenarios |
-| Container Image | Ephemeral Axum test runtime | `localhost/aequora-stress-harness:local`; never publish or deploy as a production service |
-
----
-
-### Historical Containerized Chaos Stress Results (3 Independent Runs)
-
-Each run deploys a fresh containerized Aequora server pod via `podman play kube` and executes three distinct chaos experiments.
-
-#### Experiment 1: High Load + Hot-Key Contention + Adversarial Attacks
-*100 concurrent worker clients, 10 shared hot-key entity targets, 10 adversarial attack threads injecting corrupted frames and forged tokens.*
-
-| Metric | Run 1 | Run 2 | Run 3 | Variance (Δ) | CV% | Verdict |
-|:---|---:|---:|---:|:---|:---:|:---|
-| **Sync Exchanges** | 3,791 | 3,682 | 3,757 | ±109 (2.9%) | 1.4% | Stable |
-| **Operations Committed** | 46,492 | 45,184 | 46,084 | ±1,308 (2.8%) | 1.4% | **Stable** |
-| **Unhandled Errors** | **0** | **0** | **0** | 0 | 0.0% | **✅ Zero Errors** |
-| **Hot-Key Conflicts Handled** | 48,283 | 46,866 | 47,841 | ±1,417 (3.0%) | 1.5% | Deterministic |
-| **Attacks Injected** | 373 | 358 | 358 | ±15 | — | Active injection |
-| **Attacks Blocked** | **373 (100%)** | **358 (100%)** | **358 (100%)** | 0 | 0.0% | **✅ 100% Blocked** |
-| **Throughput (ops/sec)** | 3,319.93 | 3,204.02 | 3,285.55 | ±115.91 (3.5%) | 1.8% | **Stable** |
-| **Latency p50** | 138.55 ms | 148.94 ms | 141.61 ms | ±10.39 ms | 3.7% | Sub-150ms |
-| **Latency p99** | 303.35 ms | 351.28 ms | 431.33 ms | ±127.98 ms | — | Tail-bounded |
-| **Peak Container Memory** | 72.0 MB | 70.82 MB | 71.38 MB | ±1.18 MB (1.7%) | 0.8% | **Stable (<75 MB)** |
-| **Peak Container CPU** | 18.28% | 17.57% | 18.14% | ±0.71% | 2.0% | Minimal load |
-| **OS Thread Count** | 5 | 5 | 5 | 0 | 0.0% | **Zero leaks** |
-
-#### Experiment 2: Hypervisor Freeze & Reconnect Storm
-*80 concurrent worker clients subjected to an unannounced 2.5-second `podman pause` freeze mid-flight, followed by unpause and immediate reconnection storm.*
-
-| Metric | Run 1 | Run 2 | Run 3 | Variance (Δ) | CV% | Verdict |
-|:---|---:|---:|---:|:---|:---:|:---|
-| **Sync Exchanges** | 2,594 | 2,505 | 2,683 | ±178 (6.9%) | 3.5% | Normal |
-| **Operations Committed** | 51,880 | 50,100 | 53,660 | ±3,560 (6.9%) | 3.5% | **Stable** |
-| **Unhandled Errors** | **0** | **0** | **0** | 0 | 0.0% | **✅ Zero Errors** |
-| **Throughput (ops/sec)** | 3,839.89 | 3,640.76 | 3,959.48 | ±318.72 (8.4%) | 4.3% | **Stable** |
-| **Latency p50** | 145.46 ms | 138.63 ms | 131.40 ms | ±14.06 ms | 5.1% | Sub-150ms |
-| **Latency p99** | 2,894.56 ms | 2,923.90 ms | 2,865.17 ms | ±58.73 ms (2.0%) | 1.0% | **Accurately measures 2.5s freeze** |
-| **Latency Max** | 3,063.14 ms | 3,065.95 ms | 2,969.00 ms | ±96.95 ms (3.2%) | 1.8% | Bounded recovery |
-| **Peak Container Memory** | 142.0 MB | 139.5 MB | 143.4 MB | ±3.9 MB (2.8%) | 1.4% | **Stable (<15% of 1 GiB)** |
-| **Peak Container CPU** | 24.62% | 23.36% | 25.26% | ±1.9% | 4.0% | Headroom preserved |
-| **OS Thread Count** | 5 | 5 | 5 | 0 | 0.0% | **Zero leaks** |
-
-> [!NOTE]
-> The p99 latency (~2,894 ms) directly reflects the 2.5-second hypervisor freeze window. The remarkable consistency across all 3 independent runs (Δ = 2.0%, CV = 1.0%) proves the measurement is accurate and deterministic. Local client outboxes buffered mutations and reconnected seamlessly without data loss.
-
-#### Experiment 3: Mid-Flight Crash & Restart
-*60 concurrent worker clients subjected to a hard container SIGKILL (`podman restart`) mid-transmission, verifying client outbox retry backoff, connection recovery, and server-side `OperationId` deduplication.*
-
-| Metric | Run 1 | Run 2 | Run 3 | Variance (Δ) | CV% | Verdict |
-|:---|---:|---:|---:|:---|:---:|:---|
-| **Sync Exchanges** | 2,868 | 2,862 | 2,878 | ±16 (0.6%) | 0.3% | **Highly stable** |
-| **Operations Committed** | 57,360 | 57,240 | 57,560 | ±320 (0.6%) | 0.3% | **Highly stable** |
-| **Unhandled Errors** | **0** | **0** | **0** | 0 | 0.0% | **✅ Zero Errors** |
-| **Throughput (ops/sec)** | 3,726.58 | 3,721.02 | 3,759.01 | ±37.99 (1.0%) | 0.5% | **Extremely stable** |
-| **Latency p50** | 149.31 ms | 149.19 ms | 146.53 ms | ±2.78 ms | 1.0% | **Extremely stable** |
-| **Latency p99** | 420.90 ms | 407.60 ms | 380.44 ms | ±40.46 ms | 5.0% | Sub-500ms post-crash |
-| **Post-Restart Memory** | 1.794 MB | 2.195 MB | 2.077 MB | ±0.4 MB | — | **Clean baseline** |
-| **Post-Restart CPU** | 1.21% | 1.58% | 1.44% | ±0.37% | — | Clean idle |
-| **OS Thread Count** | 5 | 5 | 5 | 0 | 0.0% | **Zero leaks** |
-
-> [!TIP]
-> Experiment 3 demonstrates the highest reproducibility: throughput variance of only **1.0%** (CV = 0.5%) and committed operations varying by only **±320** out of 57,400. This confirms that Aequora's crash recovery mechanism (durable outbox → exponential backoff retry → authoritative `OperationId` deduplication) is deterministic.
-
----
-
-### Statistical Reproducibility & Aggregate Volume
-
-#### Aggregate Operations Across All Runs
-
-| Run | Exp 1 Ops | Exp 2 Ops | Exp 3 Ops | Total Ops | Total Errors |
-|:---|---:|---:|---:|---:|---:|
-| **Run 1** | 46,492 | 51,880 | 57,360 | **155,732** | **0** |
-| **Run 2** | 45,184 | 50,100 | 57,240 | **152,524** | **0** |
-| **Run 3** | 46,084 | 53,660 | 57,560 | **157,304** | **0** |
-| **Grand Total** | **137,760** | **155,640** | **172,160** | **465,560** | **0** |
-
-The pre-hardening harness reported **465,560 operations** across these runs. Because it suppressed
-some worker, join, and local-storage failures and did not prove every outbox drained, those numbers
-must not be interpreted as proof of zero data loss or complete invariant preservation. New results
-are acceptable only when the hardened harness exits successfully and the immutable run evidence is
-captured by the release-quality workflow.
-
-#### Coefficient of Variation (CV%) Summary
-
-| Metric | Exp 1 (High Load + Attacks) | Exp 2 (Hypervisor Freeze) | Exp 3 (Mid-Flight Crash) | Industry Standard (<10% = Stable) |
-|:---|:---:|:---:|:---:|:---|
-| **Throughput (ops/sec)** | 1.8% | 4.3% | 0.5% | ✅ Excellent |
-| **Committed Operations** | 1.4% | 3.5% | 0.3% | ✅ Excellent |
-| **Unhandled Errors** | 0.0% | 0.0% | 0.0% | ✅ Deterministic (0 errors) |
-| **Attack Block Rate** | 0.0% (100% rate) | N/A | N/A | ✅ Deterministic (100% blocked) |
-| **p50 Latency** | 3.7% | 5.1% | 1.0% | ✅ Stable |
-| **Thread Count** | 0.0% | 0.0% | 0.0% | ✅ Constant (5 threads) |
-
----
-
-### In-Process Distributed Simulation (10 Real-World Scenarios)
-
-In addition to containerized testing, Aequora includes an in-process simulation suite ([`real_world_simulation.rs`](crates/aequora-testkit/tests/real_world_simulation.rs)) exercising 10 mission-critical distributed failure scenarios with zero external infrastructure. All 10 scenarios passed deterministically across multiple independent runs (20/20 assertions):
-
-| # | Scenario | Real-World Operational Challenge | Verified Aequora Mechanism | Result |
-|:---:|:---|:---|:---|:---:|
-| **1** | **Multi-Client Offline Batching** | Multiple disconnected clients performing dozens of offline edits. | Scoped journal sequencing, atomic reconciliation, cursor tracking. | ✅ 100% Convergence |
-| **2** | **Two-Generals / Dropped ACK** | Cellular connection drops immediately *after* server commits financial write. | Stable `OperationId`, authority idempotency ledger, retry backoff. | ✅ Zero Duplicates |
-| **3** | **Concurrent Multi-Field Merge** | 2 devices update non-overlapping fields of same entity offline. | `FieldSetMerger`, hybrid logical clocks, deterministic tie-breaking. | ✅ Automatic Merge |
-| **4** | **Hard Conflicting Edits** | 2 devices set mutually exclusive status fields concurrently. | `RejectConflicts` policy, durable `ConflictInbox`, optimistic rollback. | ✅ Safe Isolation |
-| **5** | **Out-of-Order DAG Delivery** | Network reorders packets so Child entity arrives before Parent entity. | `OperationMetadata.dependencies`, topological scheduler. | ✅ Causal Ordering |
-| **6** | **Tombstone vs Stale Write** | Device A deletes entity; Device B (offline) edits the deleted entity. | Authoritative tombstone representation, mutation rejection. | ✅ Tombstone Invariant |
-| **7** | **Journal Compaction & Bootstrap** | Dormant device reconnects after 60 days when journal is compacted. | `SyncDirective::JournalCompacted`, streaming staged snapshot bootstrap. | ✅ Resilient Catchup |
-| **8** | **Authority Epoch Failover** | Primary authority fails; standby promoted to Epoch 2; client submits on Epoch 1. | `AuthorityEpoch`, `SyncDirective::AuthorityChanged`, timeline fencing. | ✅ Zero Forking |
-| **9** | **Multi-Tenant Boundary Defense** | Malicious or buggy client attempts to mutate another tenant's entity. | Injected `AuthContext`, tenant isolation kernel, zero-access abort. | ✅ 100% Rejection |
-| **10** | **Process Crash & Reboot** | Power failure / crash occurs after local commit but before sync. | Atomic durable outbox (`LocalStore`), reboot recovery engine. | ✅ Zero Loss |
-
-See [Real-World Simulation & Architectural Insights](REAL_WORLD_SIMULATION_INSIGHTS.md) for full sequence diagrams and detailed architectural mechanics.
 
 ## Local retrieval-first developer workflow
 
