@@ -230,6 +230,12 @@ fn verify_policy(current: &ConsumerRow) -> Result<(), FeedError> {
 }
 
 fn registration_digest(current: &ConsumerRow) -> Result<[u8; 32], FeedError> {
+    if let Some(partition) = &current.partition {
+        return Ok(blake3::derive_key(
+            "aequora/feed-epoch-partition-registration/v1",
+            &encode(&(&current.registration, partition))?,
+        ));
+    }
     Ok(blake3::derive_key(
         "aequora/feed-epoch-registration/v1",
         &encode(&current.registration)?,
