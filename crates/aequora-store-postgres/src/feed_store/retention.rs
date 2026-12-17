@@ -178,7 +178,10 @@ impl PostgresFeedStore {
     }
 }
 
-async fn pin_expiry(tx: &mut Transaction<'_, Postgres>, id: ConsumerId) -> Result<u64, FeedError> {
+pub(super) async fn pin_expiry(
+    tx: &mut Transaction<'_, Postgres>,
+    id: ConsumerId,
+) -> Result<u64, FeedError> {
     let expires = sqlx::query_scalar(
         "SELECT expires_ms FROM aequora_feed_retention_pins WHERE consumer_id=$1",
     )
@@ -226,8 +229,16 @@ pub(super) async fn insert_pin(
         .await?
         .checked_add(pin_age(registration)?)
         .ok_or(FeedError::ArithmeticOverflow)?;
+    insert_pin_deadline(tx, registration.consumer_id, deadline).await
+}
+
+pub(super) async fn insert_pin_deadline(
+    tx: &mut Transaction<'_, Postgres>,
+    consumer: ConsumerId,
+    deadline: u64,
+) -> Result<(), FeedError> {
     sqlx::query("INSERT INTO aequora_feed_retention_pins (consumer_id,expires_ms) VALUES ($1,$2)")
-        .bind(registration.consumer_id.as_uuid())
+        .bind(consumer.as_uuid())
         .bind(number(deadline)?)
         .execute(&mut **tx)
         .await
