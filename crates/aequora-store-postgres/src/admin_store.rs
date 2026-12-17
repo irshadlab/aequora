@@ -153,6 +153,25 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         })
     }
 
+    /// Recovers a reviewed feed reset or pin renewal from its exact committed receipt.
+    ///
+    /// # Errors
+    /// Rejects missing or mismatched evidence, an unauthorized caller, stale authority,
+    /// and storage failures. The operation executor is never called during recovery.
+    pub fn recover_feed_completion(
+        &self,
+        id: AdminOperationId,
+        actor: &AdminPrincipal,
+        now_unix_ms: u64,
+    ) -> Result<AdminOperationRecord, AdminError> {
+        self.recover_verified_completion(id, actor, now_unix_ms, |record| {
+            self.runtime
+                .wait(crate::feed_store::admin_evidence::verifies_feed_completion(
+                    &self.pool, record,
+                ))
+        })
+    }
+
     /// Creates initial maintenance state or returns the existing durable state.
     ///
     /// # Errors
