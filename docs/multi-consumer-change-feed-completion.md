@@ -168,6 +168,27 @@ This document records implementation locations and verification only.
   atomic checkpoint APIs. Cross-scope delivery requires `Unordered` because member
   sequences belong to independent journals.
 
+## Online per-entity partition cutover
+
+Migration 0031 adds reviewed cutover receipts. `PostgresFeedStore::scan_through` lets a host
+catch up old workers without crossing the selected scope checkpoint. At cutover, all old
+members must have committed that exact checkpoint in the same authority timeline. The
+replacement roster must fit the original concurrency limit and keeps the source filter,
+projection version, and delivery policy. The host submits the target from
+`PostgresFeedRepartitionPlan::admin_target` as a reviewed `AdminCommand::ResetConsumer`.
+
+`PostgresFeedStore::repartition_at_checkpoint` locks the source members and retention floor.
+One transaction creates the replacement cursors at the checkpoint, revokes the old leases,
+retires the old consumers, transfers any pins at their earliest existing expiry, and runs the
+host's `PostgresFeedPartitionCutover::transfer` SQL projection hook. The old routing and
+receipts remain in history. An exact retry returns the original replacement cursors, and
+`PostgresAdminStore::recover_feed_completion` can use the committed receipt after interruption.
+
+`postgres_feed` exercises a two-to-three partition cutover with one event already above the
+checkpoint. It checks rejection of uneven offsets and missing approval, rollback on projection
+failure, retry from the receipt, old lease revocation, retention deadline preservation, and
+delivery of the suffix to exactly one replacement member.
+
 ## Remaining / Left & Environment Gates
 
 PostgreSQL admin recovery verifies the original reviewed target using the committed snapshot,
@@ -181,8 +202,9 @@ and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebui
 Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-ordered cross-scope delivery, multi-tenant groups, online repartitioning, and deployment
-integration for retention reviews remain open. Scopes whose prefix was deleted before a
+ordered cross-scope delivery, multi-tenant groups, automatic cutover coordination,
+quarantine handoff during cutover, and deployment integration for retention reviews remain open.
+Scopes whose prefix was deleted before a
 floor anchor was recorded require reviewed recovery. Version 1 attestations remain readable
 with their original retained-prefix limits. Refresh them in the source epoch to use floor
 anchors. A missing or mismatched proof requires an existing reviewed recovery path. Broker
