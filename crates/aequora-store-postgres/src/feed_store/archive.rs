@@ -694,8 +694,9 @@ impl PostgresFeedStore {
             authority: self.authority,
             receipt,
         };
+        let transaction = self.pool.begin().await.map_err(db_error)?;
         crate::compact_scope_journal(
-            &self.pool,
+            transaction,
             boundary.tenant,
             boundary.scope,
             through,
