@@ -99,7 +99,9 @@ reconstructs the exact reviewed target from the committed subsystem receipt. Rec
 the actor, execution audit, and postcondition and commits completion and audit together.
 `postgres_feed` interrupts an action after the reset commits, rejects mismatched projection
 evidence, then recovers from the restored receipt. Other subsystems still supply their own
-verifiers. Live policy application and audit export and retention integration remain open.
+verifiers. A reviewed partition cutover can arm a durable drain before the final receipt is
+committed. The arm alone does not prove admin completion.
+Live policy application and audit export and retention integration remain open.
 
 **Environment.** Qualify the private listener, identity and privilege policy, durable audit retention,
 and action recovery against the deployed admin executors.
