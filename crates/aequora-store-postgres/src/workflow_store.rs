@@ -50,6 +50,20 @@ CREATE TABLE aequora_runtime_workflow_timers (
 );
 ";
 
+pub(crate) const MIGRATION_0029: &str = r"
+CREATE INDEX aequora_runtime_workflow_timers_pending
+    ON aequora_runtime_workflow_timers (tenant_id,due_ms,job_id)
+    WHERE result_version IS NULL;
+";
+
+/// Tenant-bound position for paging completed workflow timers awaiting delivery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReadyWorkflowTimer {
+    pub tenant_id: TenantId,
+    pub due_at_unix_ms: u64,
+    pub job_id: JobId,
+}
+
 /// Stores workflow transitions alongside their durable child jobs on the fenced authority.
 pub struct PostgresWorkflowStore {
     jobs: Arc<PostgresJobStore>,
@@ -139,6 +153,52 @@ impl PostgresWorkflowStore {
         .execute(&mut *tx).await.map_err(db_error)?;
         tx.commit().await.map_err(db_error)?;
         Ok(updated)
+    }
+
+    /// Lists one page of completed, due timer jobs without a committed delivery receipt.
+    ///
+    /// Use the last returned item to continue a scan and start each new polling round with
+    /// no cursor. Completion can become visible behind a prior page. Delivery must still use
+    /// [`Self::deliver_completed_timer`], which rechecks eligibility inside the transaction.
+    ///
+    /// # Errors
+    /// Rejects cross-tenant cursors, limits outside 1 through 64, invalid rows, and storage failures.
+    pub async fn ready_timer_jobs(
+        &self,
+        tenant: TenantId,
+        after: Option<ReadyWorkflowTimer>,
+        limit: u16,
+    ) -> Result<Vec<ReadyWorkflowTimer>, WorkflowStoreError> {
+        if !(1..=64).contains(&limit) || after.is_some_and(|cursor| cursor.tenant_id != tenant) {
+            return Err(WorkflowStoreError::Invalid(WorkflowError::InvalidEvent));
+        }
+        let rows: Vec<(sqlx::types::Uuid, i64)> = sqlx::query_as(
+            "SELECT timer.job_id,timer.due_ms
+             FROM aequora_runtime_workflow_timers AS timer
+             JOIN aequora_runtime_jobs AS job USING (tenant_id,job_id)
+             WHERE timer.tenant_id=$1 AND timer.result_version IS NULL
+               AND timer.due_ms <= floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::BIGINT
+               AND job.state='completed'
+               AND (timer.due_ms,timer.job_id) > ($2,$3)
+             ORDER BY timer.due_ms,timer.job_id LIMIT $4",
+        )
+        .bind(tenant.as_uuid())
+        .bind(number(after.map_or(0, |cursor| cursor.due_at_unix_ms))?)
+        .bind(after.map_or(sqlx::types::Uuid::nil(), |cursor| cursor.job_id.as_uuid()))
+        .bind(i64::from(limit))
+        .fetch_all(self.jobs.pool())
+        .await
+        .map_err(db_error)?;
+        rows.into_iter()
+            .map(|(job_id, due_ms)| {
+                Ok(ReadyWorkflowTimer {
+                    tenant_id: tenant,
+                    due_at_unix_ms: u64::try_from(due_ms)
+                        .map_err(|_| WorkflowStoreError::Invalid(WorkflowError::InvalidRecord))?,
+                    job_id: JobId::from_uuid(job_id),
+                })
+            })
+            .collect()
     }
 
     /// Delivers the event for a successfully completed timer job and saves its original result.
