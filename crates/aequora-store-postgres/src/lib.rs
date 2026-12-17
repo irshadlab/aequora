@@ -712,6 +712,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "durable_provider_result_commands",
         sql: side_effect_store::MIGRATION_0030,
     },
+    PostgresMigration {
+        version: 31,
+        name: "reviewed_feed_partition_cutovers",
+        sql: feed_store::MIGRATION_0031,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
