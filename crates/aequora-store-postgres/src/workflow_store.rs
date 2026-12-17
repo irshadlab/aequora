@@ -64,6 +64,14 @@ pub struct ReadyWorkflowTimer {
     pub job_id: JobId,
 }
 
+/// Result of attempting one timer from a polling page.
+#[derive(Debug)]
+pub struct WorkflowTimerDelivery {
+    pub timer: ReadyWorkflowTimer,
+    /// The committed workflow version, or the error from this timer's delivery.
+    pub result: Result<u64, WorkflowStoreError>,
+}
+
 /// Stores workflow transitions alongside their durable child jobs on the fenced authority.
 pub struct PostgresWorkflowStore {
     jobs: Arc<PostgresJobStore>,
@@ -199,6 +207,42 @@ impl PostgresWorkflowStore {
                 })
             })
             .collect()
+    }
+
+    /// Runs one bounded timer delivery page using the host's pure transition planner.
+    ///
+    /// Each timer uses its own fenced transaction. Errors are returned per timer so a failed
+    /// workflow cannot block unrelated timers later in the page. Use the final item's timer
+    /// as the next page cursor. Start subsequent polling rounds without a cursor to allow
+    /// retries and pick up jobs that completed behind the page.
+    ///
+    /// # Errors
+    /// Returns an error when the listing fails. Individual delivery failures appear in the page.
+    pub async fn deliver_ready_timer_page(
+        &self,
+        tenant: TenantId,
+        after: Option<ReadyWorkflowTimer>,
+        limit: u16,
+        mut plan: impl FnMut(
+            ReadyWorkflowTimer,
+            &WorkflowRecord,
+            u64,
+            &WorkflowEvent,
+        ) -> Result<(WorkflowTransition, Vec<NewJob>), WorkflowStoreError>
+        + Send,
+    ) -> Result<Vec<WorkflowTimerDelivery>, WorkflowStoreError> {
+        let ready = self.ready_timer_jobs(tenant, after, limit).await?;
+        let mut delivered = Vec::with_capacity(ready.len());
+        for timer in ready {
+            let result = self
+                .deliver_completed_timer(tenant, timer.job_id, |record, armed, event| {
+                    plan(timer, record, armed, event)
+                })
+                .await
+                .map(|record| record.row_version);
+            delivered.push(WorkflowTimerDelivery { timer, result });
+        }
+        Ok(delivered)
     }
 
     /// Delivers the event for a successfully completed timer job and saves its original result.
