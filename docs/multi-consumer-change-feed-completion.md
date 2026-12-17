@@ -150,6 +150,13 @@ This document records implementation locations and verification only.
   projection and cursor. Version 2 continuation seeds the new epoch at the proved
   boundary. Use `attest_feed_epoch_boundary` to seed an existing retained cursor when
   no incremental proof is available.
+- Migration 0027 adds `PostgresFeedStore::register_partitioned` and
+  `partition_cursor`. An immutable ordered set of 2–64 per-entity partitions shares
+  one authorized tenant and scope. Each member has its own consumer identity, lease,
+  checkpoint and optional retention pin. Hot scans, canonical acknowledgements, archive
+  replay and snapshot rebuilds use the same entity routing. Scanned offsets include
+  events routed to other members. Epoch attestations bind the persisted membership
+  and order. Whole-scope archives use a dedicated unpartitioned source.
 
 ## Remaining / Left & Environment Gates
 
@@ -159,7 +166,7 @@ and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebui
 Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-partitioned and cross-scope delivery, and deployment
+cross-scope delivery, online repartitioning, and deployment
 integration for retention reviews remain open. Scopes whose prefix was deleted before a
 floor anchor was recorded require reviewed recovery. Version 1 attestations remain readable
 with their original retained-prefix limits. Refresh them in the source epoch to use floor
@@ -219,6 +226,11 @@ before and after compaction, compacts again, and resumes at the same sequence in
 epoch. A scope with a missing floor anchor is refused.
 The same suite verifies rollback leaves no automatic attestation, matches the
 checkpoint-built proof to a full attestation, and extends the proof after continuation.
+`feed_partition_cases.rs` verifies atomic group registration, refusal of global
+ordering and identity collisions, durable routing after reopen, per-entity order,
+partition cursor isolation, and refusal of a forged cross-partition acknowledgement.
+`feed_partition_snapshot_cases.rs` verifies that a reviewed snapshot replacement
+receives only the entities assigned to its partition.
 
 The PostgreSQL CI job runs `postgres_feed_commits_canonical_effect_and_offset_together` with
 `AEQUORA_TEST_POSTGRES_FEED_URL` against a dedicated database. It covers tenant and scope
