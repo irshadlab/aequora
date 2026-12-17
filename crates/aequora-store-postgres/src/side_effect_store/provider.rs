@@ -60,6 +60,19 @@ impl PostgresSideEffectStore {
         sink: &(impl AuthoritativeOperationSink + ?Sized),
         build_command: impl FnOnce(&ExternalOutcome) -> (u32, Vec<u8>),
     ) -> Result<(), SideEffectStoreError> {
+        sink.submit_result(
+            self.provider_result(tenant, intent_id, build_command)
+                .await?,
+        )
+        .await
+    }
+
+    pub(super) async fn provider_result(
+        &self,
+        tenant: TenantId,
+        intent_id: SideEffectIntentId,
+        build_command: impl FnOnce(&ExternalOutcome) -> (u32, Vec<u8>),
+    ) -> Result<AuthoritativeResultOperation, SideEffectStoreError> {
         use aequora_authority::side_effects::SideEffectStore;
         let intent = self.load_intent(intent_id, tenant).await?;
         let record = self
@@ -85,7 +98,7 @@ impl PostgresSideEffectStore {
         if operation_kind == 0 {
             return Err(SideEffectStoreError::Invalid(SideEffectError::ZeroIdentity));
         }
-        sink.submit_result(AuthoritativeResultOperation {
+        Ok(AuthoritativeResultOperation {
             tenant_id: tenant,
             caused_by_operation_id: intent.operation_id,
             intent_id,
@@ -93,7 +106,6 @@ impl PostgresSideEffectStore {
             operation_kind,
             payload,
         })
-        .await
     }
 
     /// Runs one bounded provider attempt under the exact projected job lease supplied through
