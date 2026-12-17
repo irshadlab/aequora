@@ -28,6 +28,9 @@ reference assets. `DeploymentTopologyFull` (82) binds tests 134–143 to
 
 **Repository and host integration.** The host owns topology provisioning, database and ingress
 credential binding, health propagation, and the cutover executor called by the restore runbook.
+The [restore and promotion runbook](../deploy/runbooks/restore-and-promotion.md) connects the host's
+physical fencing and traffic routing steps to the repository's witnessed preparation and activation
+APIs.
 
 **Environment.** Qualify HA, regional lag and failover, edge interruption, DNS/TLS and
 upgrade/rollback on the intended topology. Air-gapped acceptance requires isolated target
