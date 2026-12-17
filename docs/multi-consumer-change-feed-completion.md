@@ -97,6 +97,11 @@ This document records implementation locations and verification only.
   database transaction, then rechecks the durable receipt, current authority fence, and
   contiguous coverage under the scope floor lock. Published snapshots, leases, retention
   pins, and legal hold still cap deletion.
+- `archive_next_prefix` checks the source lease and publishes one bounded immutable
+  object before committing its receipt and cursor. `compact_next_archived_prefix`
+  chooses the first receipt above the persisted floor and caps deletion at the
+  caller's requested position. `replay_next_archived_prefix` stops at the hot
+  journal and reports a missing receipt below the floor as a recovery gap.
 - `BrokerReceipt::validate` requires a durable receipt for exactly the distinct nonzero
   event IDs sent to the broker. Partial, duplicate, and overinclusive receipts are rejected.
 - Migration 0021 and `PostgresFeedStore::checkpoint_broker_outbox` bind a dedicated internal
@@ -193,6 +198,11 @@ broker fencing under delayed requests, partial delivery and lost responses on ea
 adapter that opts into retries.
 
 ## Verification record
+
+The PostgreSQL archive cases exercise the publication pass after an earlier
+immutable write, reject a stale lease and a corrupt object, compact one segment
+in two bounded steps, and check that missing archive evidence leaves the replay
+cursor unchanged.
 
 `verify_pin_renewal` exercises review, exact replay, compaction with the renewed pin, and
 refusal after compaction removes required history.
