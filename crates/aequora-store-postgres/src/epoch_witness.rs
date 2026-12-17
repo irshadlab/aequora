@@ -3,10 +3,12 @@
 use crate::{SqlxPostgresBackend, authority_state_from_row, postgres_error, to_i64};
 use aequora_authority::{
     AuthorityController, AuthorityError, AuthorityPromotionPlan, AuthorityRuntimeMode,
-    ExternalEpochRegistry, InMemoryEpochRegistry, PromotionClass, PromotionOutcome,
+    AuthorityState, ExternalEpochRegistry, InMemoryEpochRegistry, PromotionClass, PromotionOutcome,
+    RecoveryVerification,
 };
 use aequora_store::StoreError;
 use aequora_types::{AuthorityEpoch, AuthorityId, AuthorityTransitionId, OperationId};
+use sqlx::types::Uuid;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{
     sync::{Arc, RwLock},
@@ -54,6 +56,21 @@ pub async fn install(pool: &PgPool) -> Result<(), StoreError> {
         "ALTER TABLE aequora_epoch_witness.epoch_reservations
          ADD COLUMN IF NOT EXISTS restore_approval_digest bytea
          CHECK (octet_length(restore_approval_digest) = 32)",
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS aequora_epoch_witness.same_epoch_promotions (
+            authority_id uuid NOT NULL REFERENCES aequora_epoch_witness.authority_epochs,
+            authority_epoch bigint NOT NULL CHECK (authority_epoch > 0),
+            operation_id uuid NOT NULL CHECK (operation_id <> '00000000-0000-0000-0000-000000000000'),
+            new_fence bigint NOT NULL CHECK (new_fence > 0),
+            new_instance uuid NOT NULL,
+            approval_digest bytea NOT NULL CHECK (octet_length(approval_digest) = 32),
+            PRIMARY KEY (authority_id, operation_id),
+            UNIQUE (authority_id, authority_epoch, new_fence)
+        )",
     )
     .execute(&mut *transaction)
     .await
@@ -130,15 +147,15 @@ async fn reserve_epoch(
         .ok_or_else(|| StoreError::permanent("witness epoch exhausted"))?;
     let next_value = to_i64(next.get(), "reserved witness epoch")?;
     let mut transaction = begin_witness_write(pool).await?;
-    let highest: i64 = sqlx::query_scalar(
-        "SELECT highest_epoch FROM aequora_epoch_witness.authority_epochs
-         WHERE authority_id = $1 FOR UPDATE",
-    )
-    .bind(authority_id.as_uuid())
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(postgres_error)?
-    .ok_or_else(|| StoreError::transient("authority has no recorded witness epoch"))?;
+    let highest = lock_witness_epoch(&mut transaction, authority_id).await?;
+    if same_epoch_approval(&mut transaction, authority_id, operation_id)
+        .await?
+        .is_some()
+    {
+        return Err(StoreError::permanent(
+            "approval operation already preserves an epoch",
+        ));
+    }
     let reserved: Option<(i64, Option<Vec<u8>>)> = sqlx::query_as(
         "SELECT reserved_epoch, restore_approval_digest FROM aequora_epoch_witness.epoch_reservations
          WHERE authority_id = $1 AND operation_id = $2",
@@ -154,7 +171,7 @@ async fn reserve_epoch(
                 "epoch reservation operation reused with a different baseline or approval",
             ));
         }
-        if highest != reserved {
+        if highest != next {
             return Err(StoreError::leadership_lost(
                 "epoch reservation has been superseded",
             ));
@@ -162,7 +179,7 @@ async fn reserve_epoch(
         transaction.commit().await.map_err(postgres_error)?;
         return Ok(next);
     }
-    if decode_epoch(highest)? != expected_highest {
+    if highest != expected_highest {
         return Err(StoreError::leadership_lost(
             "epoch reservation baseline is stale",
         ));
@@ -192,13 +209,16 @@ async fn reserve_epoch(
     Ok(next)
 }
 
-/// Host-approved restore input. Replay requires the original operation ID, baseline and plan.
+/// Host-approved promotion input. Replay requires the original operation ID, baseline and plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RestorePromotionApproval {
+pub struct PromotionApproval {
     pub operation_id: OperationId,
     pub expected_witness_epoch: AuthorityEpoch,
     pub plan: AuthorityPromotionPlan,
 }
+
+/// Approval accepted by the restore-only entry point.
+pub type RestorePromotionApproval = PromotionApproval;
 
 /// Reserves the witnessed epoch and records the restore in read-only verification.
 ///
@@ -215,17 +235,37 @@ pub async fn prepare_restore_promotion(
     witness: &PgPool,
     approval: RestorePromotionApproval,
 ) -> Result<PromotionOutcome, StoreError> {
+    if approval.plan.request.class != PromotionClass::RestoredTimeline {
+        return Err(StoreError::permanent(
+            "restore requires a restored-timeline plan",
+        ));
+    }
+    prepare_promotion(backend, witness, approval).await
+}
+
+/// Records a host-approved promotion in read-only verification for any promotion class.
+///
+/// Exact continuation reserves a new fence on the same epoch. Lossy promotion and restore
+/// reserve a new epoch. The host must supply authenticated approval and physical fencing.
+///
+/// # Errors
+/// Rejects unsafe plans, conflicting approvals, stale witness or candidate state, and database
+/// failures. Retry a reserved promotion with its original approval.
+pub async fn prepare_promotion(
+    backend: &SqlxPostgresBackend,
+    witness: &PgPool,
+    approval: PromotionApproval,
+) -> Result<PromotionOutcome, StoreError> {
     let plan = approval.plan;
-    if plan.request.class != PromotionClass::RestoredTimeline
-        || !plan.request.evidence.old_primary_externally_fenced
+    if !plan.request.evidence.old_primary_externally_fenced
         || !plan.request.manually_approved
-        || !plan.request.allow_data_loss
+        || approval.operation_id.as_uuid().is_nil()
         || plan.request.new_instance_id == plan.current.instance_id
         || plan.request.new_instance_id.as_uuid().is_nil()
         || plan.request.created_at_unix_ms < plan.current.updated_at_unix_ms
         || approval.expected_witness_epoch < plan.current.epoch
     {
-        return Err(StoreError::permanent("invalid approved restore plan"));
+        return Err(StoreError::permanent("invalid approved promotion plan"));
     }
     let preview = plan
         .evaluate()
@@ -244,38 +284,35 @@ pub async fn prepare_restore_promotion(
             state.authority_id == authority_id && state.transition_id == transition_id
         })
     {
-        return Err(StoreError::leadership_lost("restore candidate is stale"));
+        return Err(StoreError::leadership_lost("promotion candidate is stale"));
     }
 
     let bytes = postcard::to_allocvec(&plan)
-        .map_err(|_| StoreError::permanent("cannot encode restore approval"))?;
+        .map_err(|_| StoreError::permanent("cannot encode promotion approval"))?;
     let mut digest = blake3::Hasher::new();
-    digest.update(b"aequora-restore-promotion-approval-v1");
+    digest.update(if plan.request.class == PromotionClass::RestoredTimeline {
+        b"aequora-restore-promotion-approval-v1"
+    } else {
+        b"aequora-authority-promotion-approval-v1"
+    });
     digest.update(&bytes);
-    let epoch = reserve_epoch(
-        witness,
-        authority_id,
-        approval.operation_id,
-        approval.expected_witness_epoch,
-        Some(digest.finalize().as_bytes()),
-    )
-    .await?;
+    let digest = digest.finalize();
+    let epoch = if preview.state.epoch == plan.current.epoch {
+        reserve_same_epoch_promotion(witness, approval, preview.state, digest.as_bytes()).await?;
+        plan.current.epoch
+    } else {
+        reserve_epoch(
+            witness,
+            authority_id,
+            approval.operation_id,
+            approval.expected_witness_epoch,
+            Some(digest.as_bytes()),
+        )
+        .await?
+    };
 
     // Serialize the candidate CAS against any subsequent witness allocation.
     let mut guard = witness.begin().await.map_err(postgres_error)?;
-    let highest: i64 = sqlx::query_scalar(
-        "SELECT highest_epoch FROM aequora_epoch_witness.authority_epochs
-         WHERE authority_id = $1 FOR UPDATE",
-    )
-    .bind(authority_id.as_uuid())
-    .fetch_one(&mut *guard)
-    .await
-    .map_err(postgres_error)?;
-    if decode_epoch(highest)? != epoch {
-        return Err(StoreError::leadership_lost(
-            "restore reservation was superseded",
-        ));
-    }
     let view = InMemoryEpochRegistry::default();
     view.record_epoch(authority_id, epoch)
         .map_err(|error| StoreError::leadership_lost(error.to_string()))?;
@@ -290,11 +327,12 @@ pub async fn prepare_restore_promotion(
         .map_err(|error| StoreError::leadership_lost(error.to_string()))?;
     outcome.state.transition_id = transition_id;
     outcome.transition.transition_id = transition_id;
+    require_current_promotion(&mut guard, outcome).await?;
 
     if let Err(error) = backend
-        .record_restore_epoch_transition(plan.current, outcome.state, outcome.transition)
+        .persist_authority_transition(plan.current, outcome.state, outcome.transition)
         .await
-        && !restore_preparation_matches(backend, outcome).await?
+        && !prepared_promotion_matches(backend, outcome).await?
     {
         return Err(error);
     }
@@ -302,7 +340,215 @@ pub async fn prepare_restore_promotion(
     Ok(outcome)
 }
 
-async fn restore_preparation_matches(
+/// Activates an approved candidate after all recovery checks pass under the current witness.
+///
+/// # Errors
+/// Rejects missing transition evidence, a superseded approval, failed verification, or a
+/// candidate whose durable authority state has moved on.
+pub async fn activate_promotion(
+    backend: &SqlxPostgresBackend,
+    witness: &PgPool,
+    outcome: PromotionOutcome,
+    verification: RecoveryVerification,
+    updated_at_unix_ms: u64,
+) -> Result<AuthorityState, StoreError> {
+    let mut guard = witness.begin().await.map_err(postgres_error)?;
+    require_current_promotion(&mut guard, outcome).await?;
+    if !prepared_promotion_matches(backend, outcome).await? {
+        return Err(StoreError::leadership_lost(
+            "candidate has no matching promotion receipt",
+        ));
+    }
+    let view = InMemoryEpochRegistry::default();
+    view.record_epoch(outcome.state.authority_id, outcome.state.epoch)
+        .map_err(|error| StoreError::leadership_lost(error.to_string()))?;
+    let serving = backend
+        .complete_authority_recovery(
+            outcome.state,
+            verification,
+            Arc::new(view),
+            updated_at_unix_ms,
+        )
+        .await?;
+    guard.commit().await.map_err(postgres_error)?;
+    Ok(serving)
+}
+
+async fn lock_witness_epoch(
+    transaction: &mut Transaction<'_, Postgres>,
+    authority_id: AuthorityId,
+) -> Result<AuthorityEpoch, StoreError> {
+    let highest = sqlx::query_scalar(
+        "SELECT highest_epoch FROM aequora_epoch_witness.authority_epochs
+         WHERE authority_id = $1 FOR UPDATE",
+    )
+    .bind(authority_id.as_uuid())
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(postgres_error)?
+    .ok_or_else(|| StoreError::transient("authority has no recorded witness epoch"))?;
+    decode_epoch(highest)
+}
+
+async fn same_epoch_approval(
+    transaction: &mut Transaction<'_, Postgres>,
+    authority_id: AuthorityId,
+    operation_id: OperationId,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    sqlx::query_scalar(
+        "SELECT approval_digest FROM aequora_epoch_witness.same_epoch_promotions
+         WHERE authority_id = $1 AND operation_id = $2",
+    )
+    .bind(authority_id.as_uuid())
+    .bind(operation_id.as_uuid())
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(postgres_error)
+}
+
+async fn same_epoch_head(
+    transaction: &mut Transaction<'_, Postgres>,
+    authority_id: AuthorityId,
+    epoch: AuthorityEpoch,
+) -> Result<Option<(Uuid, i64, Uuid)>, StoreError> {
+    sqlx::query_as(
+        "SELECT operation_id, new_fence, new_instance
+         FROM aequora_epoch_witness.same_epoch_promotions
+         WHERE authority_id = $1 AND authority_epoch = $2
+         ORDER BY new_fence DESC LIMIT 1",
+    )
+    .bind(authority_id.as_uuid())
+    .bind(to_i64(epoch.get(), "promotion epoch")?)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(postgres_error)
+}
+
+async fn epoch_promotion_id(
+    transaction: &mut Transaction<'_, Postgres>,
+    authority_id: AuthorityId,
+    epoch: AuthorityEpoch,
+) -> Result<Option<Uuid>, StoreError> {
+    sqlx::query_scalar(
+        "SELECT operation_id FROM aequora_epoch_witness.epoch_reservations
+         WHERE authority_id = $1 AND reserved_epoch = $2 AND restore_approval_digest IS NOT NULL",
+    )
+    .bind(authority_id.as_uuid())
+    .bind(to_i64(epoch.get(), "promotion epoch")?)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(postgres_error)
+}
+
+async fn reserve_same_epoch_promotion(
+    witness: &PgPool,
+    approval: PromotionApproval,
+    replacement: AuthorityState,
+    digest: &[u8; 32],
+) -> Result<(), StoreError> {
+    let current = approval.plan.current;
+    let mut transaction = begin_witness_write(witness).await?;
+    let highest = lock_witness_epoch(&mut transaction, current.authority_id).await?;
+    if highest != current.epoch || highest != approval.expected_witness_epoch {
+        return Err(StoreError::leadership_lost(
+            "same-epoch promotion requires the current epoch",
+        ));
+    }
+    if let Some(existing) = same_epoch_approval(
+        &mut transaction,
+        current.authority_id,
+        approval.operation_id,
+    )
+    .await?
+    {
+        if existing.as_slice() != digest {
+            return Err(StoreError::permanent(
+                "promotion operation reused with a different approval",
+            ));
+        }
+        return transaction.commit().await.map_err(postgres_error);
+    }
+    let epoch_operation: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM aequora_epoch_witness.epoch_reservations
+         WHERE authority_id = $1 AND operation_id = $2)",
+    )
+    .bind(current.authority_id.as_uuid())
+    .bind(approval.operation_id.as_uuid())
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
+    if epoch_operation {
+        return Err(StoreError::permanent(
+            "approval operation already reserved a new epoch",
+        ));
+    }
+    if let Some((id, fence, instance)) =
+        same_epoch_head(&mut transaction, current.authority_id, current.epoch).await?
+    {
+        if id != current.transition_id.as_uuid()
+            || fence != to_i64(current.fence_token.get(), "expected promotion fence")?
+            || instance != current.instance_id.as_uuid()
+        {
+            return Err(StoreError::leadership_lost(
+                "same-epoch promotion baseline is stale",
+            ));
+        }
+    } else if epoch_promotion_id(&mut transaction, current.authority_id, current.epoch)
+        .await?
+        .is_some_and(|id| id != current.transition_id.as_uuid())
+    {
+        return Err(StoreError::leadership_lost(
+            "candidate does not match the epoch promotion",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO aequora_epoch_witness.same_epoch_promotions
+         (authority_id, authority_epoch, operation_id, new_fence, new_instance, approval_digest)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(current.authority_id.as_uuid())
+    .bind(to_i64(current.epoch.get(), "promotion epoch")?)
+    .bind(approval.operation_id.as_uuid())
+    .bind(to_i64(replacement.fence_token.get(), "promotion fence")?)
+    .bind(replacement.instance_id.as_uuid())
+    .bind(digest.as_slice())
+    .execute(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
+    transaction.commit().await.map_err(postgres_error)
+}
+
+async fn require_current_promotion(
+    transaction: &mut Transaction<'_, Postgres>,
+    outcome: PromotionOutcome,
+) -> Result<(), StoreError> {
+    let state = outcome.state;
+    if lock_witness_epoch(transaction, state.authority_id).await? != state.epoch {
+        return Err(StoreError::leadership_lost(
+            "promotion epoch has been superseded",
+        ));
+    }
+    let current = match same_epoch_head(transaction, state.authority_id, state.epoch).await? {
+        Some((id, fence, instance)) => {
+            id == state.transition_id.as_uuid()
+                && fence == to_i64(state.fence_token.get(), "promotion fence")?
+                && instance == state.instance_id.as_uuid()
+        }
+        None => {
+            outcome.transition.old_epoch != state.epoch
+                && epoch_promotion_id(transaction, state.authority_id, state.epoch).await?
+                    == Some(state.transition_id.as_uuid())
+        }
+    };
+    if !current {
+        return Err(StoreError::leadership_lost(
+            "promotion has no current witness receipt",
+        ));
+    }
+    Ok(())
+}
+
+async fn prepared_promotion_matches(
     backend: &SqlxPostgresBackend,
     outcome: PromotionOutcome,
 ) -> Result<bool, StoreError> {
