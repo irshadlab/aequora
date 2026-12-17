@@ -88,8 +88,9 @@ cargo run -q -p aequora-dev -- check
 cargo xtask check database-neutrality
 ```
 
-Live PostgreSQL/Neon conformance still requires the configured environment URLs and is not claimed
-by an offline run.
+The self-hosted PostgreSQL and hosted Neon jobs run the same Stoolap recovery contract.
+See the [hosted qualification commands](postgresql-neon-authority-completion.md#hosted-neon-qualification)
+for the required Neon endpoint pair.
 
 The November 28, 2026 verification passed
 `stoolap_client_to_postgres_authority_over_http_is_real` with Stoolap 0.5.1 and an isolated
