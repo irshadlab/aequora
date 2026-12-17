@@ -14,6 +14,7 @@ use aequora_types::{AuthorityEpoch, AuthorityId, Sequence, SyncScopeId, TenantId
 use async_trait::async_trait;
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
+pub(crate) mod admin_evidence;
 mod archive;
 mod broker;
 mod epoch_mapping;
