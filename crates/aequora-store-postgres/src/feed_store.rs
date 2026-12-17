@@ -21,6 +21,7 @@ mod epoch_mapping;
 mod journal;
 mod partitions;
 mod recovery;
+mod repartition;
 pub(crate) mod retention;
 mod scope_groups;
 pub(crate) use archive::{
@@ -41,6 +42,8 @@ pub use recovery::{
     skip_reset_target, snapshot_reset_target,
 };
 pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012, MIGRATION_0014, MIGRATION_0016};
+pub(crate) use repartition::MIGRATION_0031;
+pub use repartition::{PostgresFeedPartitionCutover, PostgresFeedRepartitionPlan};
 pub use retention::{RetentionPinBoundary, RetentionPinRenewal};
 pub(crate) use scope_groups::MIGRATION_0028;
 pub use scope_groups::{PostgresFeedScopeCursor, PostgresFeedScopeMember};
@@ -364,6 +367,34 @@ impl ChangeFeedSource for PostgresFeedStore {
         cursor: ConsumerCursor,
         limits: BatchLimits,
     ) -> Result<FeedBatch, FeedError> {
+        self.scan_to(registration, cursor, limits, None).await
+    }
+}
+
+impl PostgresFeedStore {
+    /// Scans a canonical prefix without crossing an operator-selected journal boundary.
+    /// The ordinary checkpoint path validates and commits the returned batch.
+    pub async fn scan_through(
+        &self,
+        registration: &ConsumerRegistration,
+        cursor: ConsumerCursor,
+        limits: BatchLimits,
+        through: Sequence,
+    ) -> Result<FeedBatch, FeedError> {
+        if through < cursor.sequence {
+            return Err(FeedError::CheckpointConflict);
+        }
+        self.scan_to(registration, cursor, limits, Some(through))
+            .await
+    }
+
+    async fn scan_to(
+        &self,
+        registration: &ConsumerRegistration,
+        cursor: ConsumerCursor,
+        limits: BatchLimits,
+        through: Option<Sequence>,
+    ) -> Result<FeedBatch, FeedError> {
         let mut tx = self.transaction().await?;
         let current = lock_consumer(&mut tx, cursor.consumer_id).await?;
         self.verify_timeline(&current.cursor)?;
@@ -371,7 +402,7 @@ impl ChangeFeedSource for PostgresFeedStore {
         if current.registration != *registration || current.cursor != cursor {
             return Err(FeedError::CheckpointConflict);
         }
-        let batch = journal::read(&mut tx, &current, limits, None).await?;
+        let batch = journal::read(&mut tx, &current, limits, through).await?;
         tx.commit().await.map_err(db_error)?;
         Ok(batch)
     }
