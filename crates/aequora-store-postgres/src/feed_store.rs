@@ -18,6 +18,7 @@ mod archive;
 mod broker;
 mod epoch_mapping;
 mod journal;
+mod partitions;
 mod recovery;
 pub(crate) mod retention;
 pub(crate) use archive::{
@@ -30,6 +31,8 @@ pub use broker::{
 };
 pub(crate) use broker::{MIGRATION_0021, MIGRATION_0022, MIGRATION_0023, MIGRATION_0024};
 pub(crate) use epoch_mapping::{MIGRATION_0025, MIGRATION_0026, preserve_compacted_prefix};
+pub(crate) use partitions::MIGRATION_0027;
+pub use partitions::PostgresFeedPartition;
 pub use recovery::{
     FeedResetBounds, PostgresFeedReplayProjection, PostgresFeedSnapshotProjection,
     PostgresFeedStagedProjection, StagedRebuildPage, StagedRebuildProgress, replay_reset_target,
@@ -86,6 +89,7 @@ struct ConsumerRow {
     lease: Option<ConsumerLease>,
     token: u64,
     bootstrap_snapshot: Option<aequora_types::SnapshotId>,
+    partition: Option<partitions::PartitionMembership>,
 }
 
 impl PostgresFeedStore {
@@ -116,15 +120,29 @@ impl PostgresFeedStore {
     ) -> Result<ConsumerCursor, FeedError> {
         verify_registration(registration, tenant, scope)?;
         require_active(registration.status)?;
-        let id = registration.consumer_id;
         let mut tx = self.transaction().await?;
+        let cursor = self
+            .register_in_transaction(&mut tx, registration, tenant, scope)
+            .await?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(cursor)
+    }
+
+    async fn register_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        registration: &ConsumerRegistration,
+        tenant: TenantId,
+        scope: SyncScopeId,
+    ) -> Result<ConsumerCursor, FeedError> {
+        let id = registration.consumer_id;
         let pinning = registration.retention == ConsumerRetentionPolicy::PinJournal;
         if pinning {
-            retention::lock_scope_floor(&mut tx, tenant, scope)
+            retention::lock_scope_floor(tx, tenant, scope)
                 .await
                 .map_err(|error| store_error(&error))?;
         }
-        let (floor, head) = journal::bounds(&mut tx, tenant, scope).await?;
+        let (floor, head) = journal::bounds(tx, tenant, scope).await?;
         let sequence = match registration.bootstrap {
             ConsumerBootstrapMode::FromBeginning
                 if floor == Sequence(0) && registration.authorization.can_historical_replay =>
@@ -145,11 +163,10 @@ impl PostgresFeedStore {
             authority_epoch: self.authority.epoch,
             sequence,
         };
-        insert_consumer(&mut tx, registration, tenant, scope, cursor).await?;
+        insert_consumer(tx, registration, tenant, scope, cursor).await?;
         if pinning {
-            retention::insert_pin(&mut tx, registration).await?;
+            retention::insert_pin(tx, registration).await?;
         }
-        tx.commit().await.map_err(db_error)?;
         Ok(cursor)
     }
 
@@ -286,7 +303,9 @@ impl PostgresFeedStore {
     }
 
     async fn load_consumer(&self, consumer: ConsumerId) -> Result<Option<ConsumerRow>, FeedError> {
-        sqlx::query("SELECT * FROM aequora_feed_consumers WHERE consumer_id=$1")
+        sqlx::query("SELECT member.*,groups.partition_ids FROM aequora_feed_consumers AS member
+            LEFT JOIN aequora_feed_partition_groups AS groups ON groups.group_id=member.partition_group_id
+            WHERE member.consumer_id=$1")
             .bind(consumer.as_uuid())
             .fetch_optional(&self.pool)
             .await
@@ -546,7 +565,9 @@ async fn lock_consumer(
     tx: &mut Transaction<'_, Postgres>,
     id: ConsumerId,
 ) -> Result<ConsumerRow, FeedError> {
-    let row = sqlx::query("SELECT * FROM aequora_feed_consumers WHERE consumer_id=$1 FOR UPDATE")
+    let row = sqlx::query("SELECT member.*,groups.partition_ids FROM aequora_feed_consumers AS member
+            LEFT JOIN aequora_feed_partition_groups AS groups ON groups.group_id=member.partition_group_id
+            WHERE member.consumer_id=$1 FOR UPDATE OF member")
         .bind(id.as_uuid())
         .fetch_optional(&mut **tx)
         .await
@@ -563,6 +584,7 @@ fn decode_consumer(row: &PgRow) -> Result<ConsumerRow, FeedError> {
     let tenant = TenantId::from_uuid(row.try_get("tenant_id").map_err(db_error)?);
     let scope = SyncScopeId::from_uuid(row.try_get("scope_id").map_err(db_error)?);
     verify_registration(&registration, tenant, scope)?;
+    let partition = partitions::decode_membership(row, &registration)?;
     if registration.consumer_id != id {
         return Err(FeedError::CursorConsumerMismatch);
     }
@@ -595,6 +617,7 @@ fn decode_consumer(row: &PgRow) -> Result<ConsumerRow, FeedError> {
         cursor,
         lease,
         token,
+        partition,
         bootstrap_snapshot: row
             .try_get::<Option<uuid::Uuid>, _>("bootstrap_snapshot_id")
             .map_err(db_error)?
