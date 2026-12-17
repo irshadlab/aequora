@@ -144,9 +144,9 @@ cargo run -q -p aequora-dev --locked -- check
 cargo xtask check database-neutrality
 ```
 
-**Environment.** The PostgreSQL suite runs when `AEQUORA_TEST_POSTGRES_URL` is set. The same authoritative contract
-runs against Neon when both pooled and direct Neon URLs are set. A skipped environment-gated run
-must never be reported as a current live-database pass.
+**Environment.** The PostgreSQL suite runs when `AEQUORA_TEST_POSTGRES_URL` is set. The
+[hosted Neon qualification job](postgresql-neon-authority-completion.md#hosted-neon-qualification)
+explicitly selects the Neon Tx B and Stoolap recovery tests and requires both endpoint URLs.
 
 ### November 27, 2026 verification
 
