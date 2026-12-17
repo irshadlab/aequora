@@ -101,8 +101,8 @@ difference between framework behavior and completed integrations.
 | 5 | 20 | [Part 20](docs/resource-constrained-client-architecture-completion.md) | `client-resource` | Native service bridges. Device background, power and storage pressure evidence. |
 | 6 | 21 | [Part 21](docs/protocol-negotiation-compatibility-governance-completion.md) | `compatibility` | Release-policy signing and mixed-version fleet rollout. |
 | 6 | 22 | [Part 22](docs/sync-metadata-schema-internal-persistence-completion.md) | `metadata` | Physical mappings and conformance for each declared adapter profile. |
-| 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Durable workflow event and timer delivery, bounded timer discovery, a local worker loop, and bounded schedule and outbox projection. Host polling, provider adapters and command mappings remain. |
-| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin` | PostgreSQL persists plans, operations, atomic approvals, audit, policy and verified completion recovery under the authority fence. Host executors, recovery evidence, private listener and authorization remain. |
+| 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Bounded timer delivery polling and durable replay of provider result commands. Host polling cadence, provider adapters and command mappings remain. |
+| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin`, `postgres_feed` | PostgreSQL can recover completed feed resets and pin renewals from exact receipts. Host executors, other subsystem evidence, private listener and authorization remain. |
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
@@ -150,13 +150,15 @@ difference between framework behavior and completed integrations.
   deployment still needs authenticated approvals, physical fencing and switchover, and independent
   witness provisioning. Part 18 still needs host-specific pressure sources
   and worker execution over the shared dispatch API.
-- Part 23 still needs host runtime composition, scheduler and outbox polling policy,
-  authenticated workflow event sources and timer polling, concrete
+- Part 23 still needs host runtime composition, polling cadence and tenant discovery,
+  authenticated workflow event sources, concrete
   provider adapters and routing, and application command mappings for authoritative results.
   PostgreSQL provides bounded projection reads, fenced dispatch and reconciliation, and stable
-  result operation identities. It exposes bounded discovery of ready workflow timers.
-- Part 24 still needs subsystem executors, durable subsystem evidence for admin recovery, private
-  listener composition and real identity policy.
+  result operation identities. It exposes bounded timer delivery and an immutable queue for
+  provider result commands.
+- Part 24 can recover feed admin completion from reviewed subsystem receipts. It still needs
+  subsystem executors, evidence for remaining admin action kinds, private listener composition,
+  and real identity policy.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
   ordered cross-scope delivery, multi-tenant groups, online repartitioning, deployment integration for pin reviews and archive object storage, broker adapters
