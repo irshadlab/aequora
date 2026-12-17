@@ -6,8 +6,8 @@ use aequora_authority::{
 use aequora_protocol::ChangeKind;
 use aequora_store::{CommitOperation, CommitOutcome};
 use aequora_store_postgres::epoch_witness::{
-    PostgresEpochWitness, RestorePromotionApproval, install, prepare_restore_promotion,
-    record_epoch, reserve_next_epoch,
+    PostgresEpochWitness, PromotionApproval, RestorePromotionApproval, activate_promotion, install,
+    prepare_promotion, prepare_restore_promotion, record_epoch, reserve_next_epoch,
 };
 use aequora_store_postgres::{PostgresBackend, SqlxPostgresBackend};
 use aequora_types::{
@@ -168,7 +168,6 @@ async fn witnessed_restore_keeps_the_database_fence_through_tx_b()
         },
     };
     let epoch = verify_restore_approval_retry(&backend, &pool, &mut witness, approval).await?;
-    witness.refresh().await?;
     let provisional = controller.promote_to_recorded_epoch(
         restore_request(),
         Some(Sequence(1)),
@@ -232,6 +231,193 @@ async fn witnessed_restore_keeps_the_database_fence_through_tx_b()
         .commit_operation(commit(Some(new_controller.authorize_write()?))?)
         .await?;
     assert!(matches!(result, CommitOutcome::Applied(_)));
+    verify_other_promotion_classes(&backend, &pool, serving).await?;
+    Ok(())
+}
+
+fn approval_for(
+    current: AuthorityState,
+    class: PromotionClass,
+    lossless: bool,
+) -> PromotionApproval {
+    let mut request = restore_request();
+    request.class = class;
+    request.reason = if class == PromotionClass::NewAuthorityMigration {
+        TransitionReason::PlannedMigration
+    } else {
+        TransitionReason::RegionFailover
+    };
+    request.created_at_unix_ms = current.updated_at_unix_ms + 1;
+    request.allow_data_loss = !lossless;
+    if lossless {
+        request.evidence = PromotionEvidence {
+            old_primary_externally_fenced: true,
+            replication_lag: Some(0),
+            journal_continuity: true,
+            operation_ledger_continuity: true,
+            audit_continuity: true,
+            authority_metadata_continuity: true,
+            scope_metadata_continuity: true,
+            snapshot_catalog_consistent: true,
+            governance_reconciled: true,
+            side_effect_status_known: true,
+        };
+    }
+    PromotionApproval {
+        operation_id: OperationId::new(),
+        expected_witness_epoch: current.epoch,
+        plan: AuthorityPromotionPlan {
+            current,
+            policy: AuthorityPromotionPolicy::default(),
+            request,
+            old_final_sequence: Some(Sequence(1)),
+            new_base_sequence: Sequence(1),
+        },
+    }
+}
+
+async fn verify_other_promotion_classes(
+    backend: &SqlxPostgresBackend,
+    pool: &sqlx::PgPool,
+    original: AuthorityState,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let approval = approval_for(original, PromotionClass::LosslessContinuation, true);
+    let competing = approval_for(original, PromotionClass::LosslessContinuation, true);
+    verify_same_epoch_reservation_survives_candidate_failure(backend, pool, approval, competing)
+        .await?;
+    let (first, second) = tokio::join!(
+        prepare_promotion(backend, pool, approval),
+        prepare_promotion(backend, pool, competing),
+    );
+    let outcome = first?;
+    assert!(second.is_err(), "competing approval unexpectedly succeeded");
+    assert_eq!(outcome.state.epoch, original.epoch);
+    assert!(outcome.state.fence_token > original.fence_token);
+    assert_eq!(
+        outcome.state.runtime_mode,
+        AuthorityRuntimeMode::ReadOnlyVerification
+    );
+    assert_eq!(prepare_promotion(backend, pool, approval).await?, outcome);
+    let old_writer = AuthorityController::new(original, AuthorityPromotionPolicy::default())
+        .authorize_write()?;
+    assert!(
+        backend
+            .commit_operation(commit(Some(old_writer))?)
+            .await
+            .is_err()
+    );
+
+    let mut changed = approval;
+    changed.plan.new_base_sequence = Sequence(2);
+    assert!(prepare_promotion(backend, pool, changed).await.is_err());
+    let mut forged = outcome;
+    forged.transition.new_base_sequence = Sequence(2);
+    let activated_at = outcome.state.updated_at_unix_ms + 1;
+    assert!(
+        activate_promotion(backend, pool, forged, recovery_verification(), activated_at)
+            .await
+            .is_err()
+    );
+    assert!(
+        activate_promotion(
+            backend,
+            pool,
+            outcome,
+            RecoveryVerification::default(),
+            activated_at
+        )
+        .await
+        .is_err()
+    );
+    let current = activate_promotion(
+        backend,
+        pool,
+        outcome,
+        recovery_verification(),
+        activated_at,
+    )
+    .await?;
+    assert_eq!(
+        activate_promotion(
+            backend,
+            pool,
+            outcome,
+            recovery_verification(),
+            activated_at
+        )
+        .await?,
+        current
+    );
+
+    verify_migration_and_lossy_promotions(backend, pool, current).await?;
+    assert!(
+        activate_promotion(
+            backend,
+            pool,
+            outcome,
+            recovery_verification(),
+            activated_at
+        )
+        .await
+        .is_err()
+    );
+    Ok(())
+}
+
+async fn verify_same_epoch_reservation_survives_candidate_failure(
+    backend: &SqlxPostgresBackend,
+    pool: &sqlx::PgPool,
+    approval: PromotionApproval,
+    competing: PromotionApproval,
+) -> Result<(), Box<dyn std::error::Error>> {
+    sqlx::query(
+        "ALTER TABLE aequora_authority_state ADD CONSTRAINT test_lossless_candidate_failure
+         CHECK (runtime_mode <> 'read_only_verification')",
+    )
+    .execute(backend.pool())
+    .await?;
+    assert!(prepare_promotion(backend, pool, approval).await.is_err());
+    sqlx::query(
+        "ALTER TABLE aequora_authority_state DROP CONSTRAINT test_lossless_candidate_failure",
+    )
+    .execute(backend.pool())
+    .await?;
+    assert!(prepare_promotion(backend, pool, competing).await.is_err());
+    assert_eq!(
+        backend.load_authority_state().await?,
+        Some(approval.plan.current)
+    );
+    Ok(())
+}
+
+async fn verify_migration_and_lossy_promotions(
+    backend: &SqlxPostgresBackend,
+    pool: &sqlx::PgPool,
+    mut current: AuthorityState,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (class, lossless) in [
+        (PromotionClass::NewAuthorityMigration, true),
+        (PromotionClass::PotentialDataLoss, false),
+        (PromotionClass::NewAuthorityMigration, false),
+    ] {
+        let approval = approval_for(current, class, lossless);
+        let outcome = prepare_promotion(backend, pool, approval).await?;
+        let expected_epoch = if lossless {
+            current.epoch
+        } else {
+            current.epoch.checked_next().ok_or("epoch exhausted")?
+        };
+        assert_eq!(outcome.state.epoch, expected_epoch);
+        current = activate_promotion(
+            backend,
+            pool,
+            outcome,
+            recovery_verification(),
+            outcome.state.updated_at_unix_ms + 1,
+        )
+        .await?;
+        assert_eq!(current.runtime_mode, AuthorityRuntimeMode::Serving);
+    }
     Ok(())
 }
 
