@@ -620,6 +620,7 @@ async fn verify_completed_timer(
 ) -> TestResult {
     let tenant = armed.tenant_id;
     let id = timer.job.job_id;
+    assert_eq!(store.ready_timer_jobs(tenant, None, 1).await?, Vec::new());
     assert!(
         store
             .apply_event_once(
@@ -654,6 +655,26 @@ async fn verify_completed_timer(
         JobRunOutcome::Completed { result: None },
     )
     .await?;
+    let page = store.ready_timer_jobs(tenant, None, 1).await?;
+    let [ready] = page.as_slice() else {
+        panic!("expected exactly one completed timer, got {page:?}");
+    };
+    assert_eq!(ready.job_id, id);
+    assert_eq!(
+        store.ready_timer_jobs(tenant, Some(*ready), 1).await?,
+        Vec::new()
+    );
+    assert_eq!(
+        store.ready_timer_jobs(TenantId::new(), None, 1).await?,
+        Vec::new()
+    );
+    assert!(
+        store
+            .ready_timer_jobs(TenantId::new(), Some(*ready), 1)
+            .await
+            .is_err()
+    );
+    assert!(store.ready_timer_jobs(tenant, None, 65).await.is_err());
     let plan = |current: &WorkflowRecord, armed_version, event: &WorkflowEvent| {
         assert_eq!(current, armed);
         assert_eq!(armed_version, armed.row_version);
@@ -675,6 +696,7 @@ async fn verify_completed_timer(
     let delivered = left?;
     assert_eq!(delivered, right?);
     assert_eq!(delivered.row_version, armed.row_version + 1);
+    assert_eq!(store.ready_timer_jobs(tenant, None, 1).await?, Vec::new());
     assert_eq!(
         store
             .deliver_completed_timer(tenant, id, |_, _, _| panic!("replayed timer"))
