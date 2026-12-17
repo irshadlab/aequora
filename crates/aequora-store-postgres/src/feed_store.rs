@@ -21,6 +21,7 @@ mod journal;
 mod partitions;
 mod recovery;
 pub(crate) mod retention;
+mod scope_groups;
 pub(crate) use archive::{
     ArchiveCompactionProof, MIGRATION_0019, MIGRATION_0020, archive_compaction_limit,
 };
@@ -40,6 +41,8 @@ pub use recovery::{
 };
 pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012, MIGRATION_0014, MIGRATION_0016};
 pub use retention::{RetentionPinBoundary, RetentionPinRenewal};
+pub(crate) use scope_groups::MIGRATION_0028;
+pub use scope_groups::{PostgresFeedScopeCursor, PostgresFeedScopeMember};
 
 pub(crate) const MIGRATION_0010: &str = r"
 CREATE TABLE aequora_feed_consumers (
