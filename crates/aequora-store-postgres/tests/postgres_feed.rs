@@ -6,6 +6,8 @@ mod feed_broker_cases;
 mod feed_partition_cases;
 #[path = "support/feed_recovery_cases.rs"]
 mod feed_recovery_cases;
+#[path = "support/feed_repartition_cases.rs"]
+mod feed_repartition_cases;
 #[path = "support/feed_scope_group_cases.rs"]
 mod feed_scope_group_cases;
 
@@ -151,6 +153,7 @@ async fn postgres_feed_commits_canonical_effect_and_offset_together() -> TestRes
     verify_retention_pin(&backend, &reopened, authority).await?;
     feed_archive_cases::verify(&backend, authority).await?;
     Box::pin(feed_partition_cases::verify(&backend, authority)).await?;
+    Box::pin(feed_repartition_cases::verify(&backend, authority)).await?;
     Box::pin(feed_scope_group_cases::verify(&backend, authority)).await?;
     Box::pin(feed_broker_cases::verify(&backend, authority)).await?;
     Ok(())
