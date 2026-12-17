@@ -484,7 +484,14 @@ async fn read_page(
                 row.try_get("selected_payload").map_err(db_error)?,
             )
             .map_err(|_| FeedError::CorruptJournalEvent)?;
-            page.entities.push(entity);
+            if super::super::partitions::selects_entity(
+                current.partition.as_ref(),
+                &current.registration,
+                current.tenant,
+                entity.entity,
+            )? {
+                page.entities.push(entity);
+            }
         }
         page.next_offset = page
             .next_offset
