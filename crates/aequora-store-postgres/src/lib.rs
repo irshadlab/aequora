@@ -480,7 +480,7 @@ CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
 ";
 
 /// Latest `PostgreSQL` schema revision understood by this Aequora release.
-pub const POSTGRES_SCHEMA_VERSION: u32 = 28;
+pub const POSTGRES_SCHEMA_VERSION: u32 = POSTGRES_MIGRATIONS[POSTGRES_MIGRATIONS.len() - 1].version;
 
 /// Versioned role and capability declaration for the built-in `PostgreSQL` authority adapter.
 pub const POSTGRES_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
@@ -706,6 +706,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         version: 29,
         name: "pending_workflow_timer_discovery",
         sql: workflow_store::MIGRATION_0029,
+    },
+    PostgresMigration {
+        version: 30,
+        name: "durable_provider_result_commands",
+        sql: side_effect_store::MIGRATION_0030,
     },
 ];
 
