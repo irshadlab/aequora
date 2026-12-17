@@ -68,6 +68,7 @@ Prior-epoch best-effort skips retain the exact approved decision and original pu
 Opted-in consumers can continue across a direct authority transition with a verified
 journal prefix, including a prefix covered by a transactional compaction anchor.
 Eligible feed checkpoints record the next attestation in the same transaction.
+Per-entity consumers can partition one scope with independent leases and checkpoints.
 Host runtime composition,
 concrete provider and broker adapters, receipt lookup, result commands, and application
 projectors still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
