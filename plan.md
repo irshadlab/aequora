@@ -94,14 +94,14 @@ difference between framework behavior and completed integrations.
 | 4 | 13 | [Part 13](docs/data-provenance-auditability-explainability-completion.md) | `audit_contracts` | Deployment-specific indexes, archives, anchors and key rotation. Verify restore chains. |
 | 4 | 14 | [Part 14](docs/data-governance-retention-erasure-completion.md) | `governance_contracts` | Host retention, erasure, archive and key-destruction integrations. Verify registered surfaces. |
 | 4 | 15 | [Part 15](docs/cryptographic-integrity-key-management-e2e-completion.md) | `crypto_contracts` | KMS, HSM and OS keystore adapters and deployment custody, rotation and revocation evidence. |
-| 4 | 16 | [Part 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md) | `authority_contracts`, `postgres_epoch_witness` | PostgreSQL witnessed restore preparation binds exact approval and supports retry across witness and candidate commits. Physical failover, other promotion classes, and PITR drills remain. SQLite is on hold. |
+| 4 | 16 | [Part 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md) | `authority_contracts`, `postgres_epoch_witness` | PostgreSQL prepares and activates all promotion classes with current witness evidence. Physical fencing, switchover, and PITR drills remain. SQLite is on hold. |
 | 5 | 17 | [Part 17](docs/multi-region-read-single-writer-global-completion.md) | `regional_contracts` | Split sync pull is deferred. Regional topology and lag/partition acceptance remain. |
 | 5 | 18 | [Part 18](docs/backpressure-admission-fairness-overload-completion.md) | `aequora-authority admission`, `postgres_live`, `axum-server` | Axum load sampler, PostgreSQL pool pressure, permit-backed dispatch, and optional-work brownout implemented. Host pressure sources and worker execution remain. |
 | 5 | 19 | [Part 19](docs/performance-engineering-memory-architecture-completion.md) | `performance` | Target-specific memory, query plans and throughput baselines. |
 | 5 | 20 | [Part 20](docs/resource-constrained-client-architecture-completion.md) | `client-resource` | Native service bridges. Device background, power and storage pressure evidence. |
 | 6 | 21 | [Part 21](docs/protocol-negotiation-compatibility-governance-completion.md) | `compatibility` | Release-policy signing and mixed-version fleet rollout. |
 | 6 | 22 | [Part 22](docs/sync-metadata-schema-internal-persistence-completion.md) | `metadata` | Physical mappings and conformance for each declared adapter profile. |
-| 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Durable workflow event and timer delivery, a local worker loop, and bounded schedule and outbox projection. Host delivery scheduling, provider adapters and command mappings remain. |
+| 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Durable workflow event and timer delivery, bounded timer discovery, a local worker loop, and bounded schedule and outbox projection. Host polling, provider adapters and command mappings remain. |
 | 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin` | PostgreSQL persists plans, operations, atomic approvals, audit, policy and verified completion recovery under the authority fence. Host executors, recovery evidence, private listener and authorization remain. |
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
@@ -146,15 +146,15 @@ difference between framework behavior and completed integrations.
   timeouts on the assigned backend inside each covered transaction. The
   [Neon qualification job](docs/postgresql-neon-authority-completion.md#hosted-neon-qualification)
   requires both test endpoints and exercises Tx B and the Stoolap recovery path.
-- Part 16 provides PostgreSQL witnessed restore orchestration. The deployment still needs
-  authenticated approvals, physical fencing and switchover, independent witness provisioning,
-  and other promotion-class orchestration. Part 18 still needs host-specific pressure sources
+- Part 16 provides PostgreSQL witness-backed orchestration for all promotion classes. The
+  deployment still needs authenticated approvals, physical fencing and switchover, and independent
+  witness provisioning. Part 18 still needs host-specific pressure sources
   and worker execution over the shared dispatch API.
 - Part 23 still needs host runtime composition, scheduler and outbox polling policy,
-  authenticated workflow event sources and timer delivery scheduling, concrete
+  authenticated workflow event sources and timer polling, concrete
   provider adapters and routing, and application command mappings for authoritative results.
   PostgreSQL provides bounded projection reads, fenced dispatch and reconciliation, and stable
-  result operation identities.
+  result operation identities. It exposes bounded discovery of ready workflow timers.
 - Part 24 still needs subsystem executors, durable subsystem evidence for admin recovery, private
   listener composition and real identity policy.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
