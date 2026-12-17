@@ -4,7 +4,8 @@ use aequora_adapter_sdk::object::ObjectStore;
 use aequora_authority::AuthorityCommitContext;
 use aequora_protocol::feed::{
     AckRequest, BatchLimits, ChangeFeedEvent, ConsumerCursor, ConsumerId, ConsumerLease,
-    ConsumerStorageSurface, FeedArchiveSegment, FeedArchiveSegmentId, FeedBatch, FeedError,
+    ConsumerResult, ConsumerStorageSurface, DurableEventReceipt, FeedArchiveSegment,
+    FeedArchiveSegmentId, FeedBatch, FeedError,
 };
 use aequora_store::StoreError;
 use aequora_types::{AuthorityEpoch, AuthorityId, Sequence, SyncScopeId, TenantId};
@@ -290,8 +291,8 @@ impl PostgresFeedProjection for PublishedFeedArchive {
 }
 
 impl PostgresFeedStore {
-    /// Discovers one candidate archive receipt covering the target's next sequence, then
-    /// applies it with the normal replay checks. Returns `None` when no later receipt exists.
+    /// Discovers and applies one eligible archive prefix. Returns `None` when the
+    /// worker has reached the hot journal. A missing receipt below the floor is a gap.
     pub async fn replay_next_archived_prefix(
         &self,
         source: ConsumerId,
@@ -307,10 +308,31 @@ impl PostgresFeedStore {
         };
         let _ = verify_surface(surface, source)?;
         self.verify_timeline(&expected)?;
-        let Some(end) = self.next_archive_end(source_after).await? else {
-            self.archive_reader(source_after).await?;
+        let archive = self.archive_reader(source_after).await?;
+        let mut tx = self.transaction().await?;
+        let current = lock_consumer(&mut tx, expected.consumer_id).await?;
+        if current.cursor != expected {
+            return Err(FeedError::CheckpointConflict);
+        }
+        require_active(current.registration.status)?;
+        if current.tenant != archive.tenant
+            || current.scope != archive.scope
+            || !current.registration.authorization.can_historical_replay
+        {
+            return Err(FeedError::ReplayDenied);
+        }
+        if current.lease.as_ref() != Some(lease) || !lease.is_active(database_now(&mut tx).await?) {
+            return Err(FeedError::StaleWorker);
+        }
+        let (floor, _) = journal::bounds(&mut tx, current.tenant, current.scope).await?;
+        tx.commit().await.map_err(db_error)?;
+        if expected.sequence >= floor {
             return Ok(None);
-        };
+        }
+        let end = self
+            .next_archive_end(source_after)
+            .await?
+            .ok_or(FeedError::MissingRecoveryBoundary)?;
         self.replay_archived_prefix(end, expected, lease, surface, objects, projection)
             .await
             .map(Some)
@@ -439,6 +461,56 @@ impl PostgresFeedStore {
         surface: &ConsumerStorageSurface,
         limits: BatchLimits,
     ) -> Result<Option<PreparedFeedArchive>, FeedError> {
+        self.prepare_archive_with_lease(cursor, surface, limits, None)
+            .await
+    }
+
+    /// Publishes and checkpoints one bounded prefix. A failed or interrupted checkpoint
+    /// leaves the cursor eligible for retry. Identical prefixes reuse the immutable object key.
+    pub async fn archive_next_prefix(
+        &self,
+        cursor: ConsumerCursor,
+        lease: &ConsumerLease,
+        surface: &ConsumerStorageSurface,
+        limits: BatchLimits,
+        objects: &dyn ObjectStore,
+    ) -> Result<Option<ConsumerCursor>, FeedError> {
+        let Some(prepared) = self
+            .prepare_archive_with_lease(cursor, surface, limits, Some(lease))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let published = prepared.publish(objects).await?;
+        let batch = prepared.batch();
+        let request = AckRequest {
+            expected: cursor,
+            ack_through: batch.through(),
+            projection_applied_through: batch.through(),
+            fencing_token: lease.fencing_token,
+            receipts: batch
+                .events
+                .iter()
+                .map(|event| DurableEventReceipt {
+                    event_id: event.event_id,
+                    sequence: event.sequence,
+                    result: ConsumerResult::Applied,
+                    effect_durable: true,
+                })
+                .collect(),
+        };
+        self.checkpoint_archive(request, batch, lease, &published)
+            .await
+            .map(Some)
+    }
+
+    async fn prepare_archive_with_lease(
+        &self,
+        cursor: ConsumerCursor,
+        surface: &ConsumerStorageSurface,
+        limits: BatchLimits,
+        lease: Option<&ConsumerLease>,
+    ) -> Result<Option<PreparedFeedArchive>, FeedError> {
         let residency_digest = verify_surface(surface, cursor.consumer_id)?;
         let mut tx = self.transaction().await?;
         let current = lock_consumer(&mut tx, cursor.consumer_id).await?;
@@ -446,6 +518,16 @@ impl PostgresFeedStore {
         require_active(current.registration.status)?;
         if current.cursor != cursor {
             return Err(FeedError::CheckpointConflict);
+        }
+        if let Some(lease) = lease {
+            if !current.registration.authorization.can_historical_replay {
+                return Err(FeedError::ReplayDenied);
+            }
+            if current.lease.as_ref() != Some(lease)
+                || !lease.is_active(database_now(&mut tx).await?)
+            {
+                return Err(FeedError::StaleWorker);
+            }
         }
         require_archive_source(&current)?;
         let batch = journal::read(&mut tx, &current, limits, None).await?;
@@ -560,6 +642,52 @@ impl PostgresFeedStore {
     ) -> Result<u64, FeedError> {
         self.verify_timeline(&end)?;
         let receipt = self.archive_receipt(end, surface).await?;
+        self.compact_verified_receipt(receipt, end.sequence, objects)
+            .await
+    }
+
+    /// Re-verifies the first archived segment above the persisted floor and compacts
+    /// through at most the requested position. A zero deletion count can mean that
+    /// ordinary retention limits blocked the selected segment.
+    pub async fn compact_next_archived_prefix(
+        &self,
+        consumer: ConsumerId,
+        through: Sequence,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+    ) -> Result<Option<u64>, FeedError> {
+        let residency = verify_surface(surface, consumer)?;
+        let mut tx = self.transaction().await?;
+        let current = lock_consumer(&mut tx, consumer).await?;
+        self.verify_timeline(&current.cursor)?;
+        if !current.registration.authorization.can_historical_replay {
+            return Err(FeedError::ReplayDenied);
+        }
+        let (floor, _) = journal::bounds(&mut tx, current.tenant, current.scope).await?;
+        tx.commit().await.map_err(db_error)?;
+        if through <= floor {
+            return Ok(None);
+        }
+        let boundary = ConsumerCursor {
+            sequence: floor,
+            ..current.cursor
+        };
+        let Some(end) = self.next_archive_end(boundary).await? else {
+            return Ok(None);
+        };
+        let receipt = self.load_archive_receipt(end, &current, residency).await?;
+        let removed = self
+            .compact_verified_receipt(receipt, through.min(end.sequence), objects)
+            .await?;
+        Ok(Some(removed))
+    }
+
+    async fn compact_verified_receipt(
+        &self,
+        receipt: ArchiveReceipt,
+        through: Sequence,
+        objects: &dyn ObjectStore,
+    ) -> Result<u64, FeedError> {
         receipt.read_verified(objects).await?;
         let boundary = receipt.boundary;
         let proof = ArchiveCompactionProof {
@@ -570,7 +698,7 @@ impl PostgresFeedStore {
             &self.pool,
             boundary.tenant,
             boundary.scope,
-            end.sequence,
+            through,
             Some(&proof),
         )
         .await
