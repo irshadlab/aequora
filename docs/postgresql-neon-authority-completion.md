@@ -23,8 +23,10 @@ This report records executable repository evidence and does not replace that des
 
 The witness-backed restore path is covered by `postgres_epoch_witness`. PostgreSQL Tx B
 holds the checked authority row through the commit. A restored candidate stays in read-only
-verification until `complete_restore_recovery` commits the matching transition under the
-external witness. See the [Part 16 report](authority-failover-timeline-epochs-fork-detection-completion.md).
+verification until `complete_restore_recovery` verifies the matching transition against the
+external witness and commits the activation. `epoch_witness::prepare_restore_promotion` makes
+preparation retryable across the separate witness and candidate databases.
+See the [Part 16 report](authority-failover-timeline-epochs-fork-detection-completion.md).
 
 The focused architecture gate is:
 
@@ -84,8 +86,9 @@ when the transaction ends.
 
 ## Remaining / Left & Environment Gates
 
-**Repository and host integration.** Deployment-owned promotion orchestration and independent
-witness provisioning are tracked in the [Part 16 report](authority-failover-timeline-epochs-fork-detection-completion.md).
+**Repository and host integration.** Deployment-owned physical fencing and switchover,
+independent witness provisioning, and promotion classes beyond restored timelines are tracked
+in the [Part 16 report](authority-failover-timeline-epochs-fork-detection-completion.md).
 
 **Environment.** The hosted CI job requires the disposable Neon database and its two endpoint
 URLs. Cold start, connection churn, branch migration rehearsal, and restore and epoch drills
