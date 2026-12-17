@@ -170,8 +170,11 @@ This document records implementation locations and verification only.
 
 ## Online per-entity partition cutover
 
-Migration 0031 adds reviewed cutover receipts. `PostgresFeedStore::scan_through` lets a host
-catch up old workers without crossing the selected scope checkpoint. At cutover, all old
+Migration 0031 adds reviewed cutover receipts. Migration 0032 adds a durable drain barrier.
+`PostgresFeedStore::arm_repartition_drain` verifies the exact approval, attaches the
+checkpoint to every source member, and reports the number of workers still behind it. Ordinary
+scans stop at that boundary, and checkpoint submission rejects a batch prefetched past it.
+The drain applies in the reviewed authority epoch until the approval expires. At cutover, all old
 members must have committed that exact checkpoint in the same authority timeline. The
 replacement roster must fit the original concurrency limit and keeps the source filter,
 projection version, and delivery policy. The host submits the target from
@@ -179,15 +182,22 @@ projection version, and delivery policy. The host submits the target from
 
 `PostgresFeedStore::repartition_at_checkpoint` locks the source members and retention floor.
 One transaction creates the replacement cursors at the checkpoint, revokes the old leases,
-retires the old consumers, transfers any pins at their earliest existing expiry, and runs the
-host's `PostgresFeedPartitionCutover::transfer` SQL projection hook. The old routing and
+retires the old consumers, transfers any pins at their earliest existing expiry, moves
+eligible quarantine work to the replacement routing, and runs the host's
+`PostgresFeedPartitionCutover::transfer` SQL projection hook. The old routing and
 receipts remain in history. An exact retry returns the original replacement cursors, and
 `PostgresAdminStore::recover_feed_completion` can use the committed receipt after interruption.
 
-`postgres_feed` exercises a two-to-three partition cutover with one event already above the
-checkpoint. It checks rejection of uneven offsets and missing approval, rollback on projection
-failure, retry from the receipt, old lease revocation, retention deadline preservation, and
-delivery of the suffix to exactly one replacement member.
+The quarantine handoff revalidates each pending record against the retained journal by scope,
+epoch, sequence, event ID, payload digest, and source partition. The replacement receives a
+pending record. The original records and any terminal decisions stay with the retired members.
+An unresolved record at or below the checkpoint, an unavailable journal event, or more than 256
+source quarantine records requires separate recovery before cutover.
+
+`postgres_feed` exercises a two-to-three partition cutover with one event above the checkpoint.
+It verifies ordinary scan caps, rejection of prefetched acknowledgements, drain progress,
+rollback on projection failure, receipt replay, lease revocation, pin deadline preservation,
+and quarantine handoff to exactly one replacement member.
 
 ## Remaining / Left & Environment Gates
 
@@ -202,8 +212,9 @@ and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebui
 Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-ordered cross-scope delivery, multi-tenant groups, automatic cutover coordination,
-quarantine handoff during cutover, and deployment integration for retention reviews remain open.
+ordered cross-scope delivery, multi-tenant groups, deployment scheduling for drain and cutover,
+recovery of quarantines outside the retained suffix, and deployment integration for retention
+reviews remain open.
 Scopes whose prefix was deleted before a
 floor anchor was recorded require reviewed recovery. Version 1 attestations remain readable
 with their original retained-prefix limits. Refresh them in the source epoch to use floor
