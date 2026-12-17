@@ -79,6 +79,10 @@ authoritative adapter that omits a required boundary flag.
 
 ## Failure and recovery evidence
 
+The Stoolap-to-PostgreSQL HTTP suite exercises an interrupted exchange after
+Tx B. It checks retry across a local reopen, one authoritative journal event,
+and the acknowledged result and cursor after Tx C and a second reopen.
+
 The reusable/reference suite and built-in adapter tests cover:
 
 - every authoritative failpoint before/after entity, journal, ledger, audit, and final commit;
