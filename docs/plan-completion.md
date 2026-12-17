@@ -140,9 +140,10 @@ cargo run -p aequora --example in_process --features testkit --offline
 cargo run -p aequora --example school_erp --features stoolap,testkit --offline
 ```
 
-The PostgreSQL gate runs when `AEQUORA_TEST_POSTGRES_URL` is set. Neon runs the same integration
-suite when both `AEQUORA_TEST_NEON_POOLED_URL` and `AEQUORA_TEST_NEON_DIRECT_URL` are set. Stoolap
-real-engine tests run in every normal workspace test invocation.
+The PostgreSQL gate runs when `AEQUORA_TEST_POSTGRES_URL` is set. The
+[hosted Neon qualification job](postgresql-neon-authority-completion.md#hosted-neon-qualification)
+requires both endpoint URLs and runs the authoritative transaction and Stoolap pairing tests
+against that database. Stoolap real-engine tests run in the normal all-feature workspace suite.
 
 ## Historical verification record
 
