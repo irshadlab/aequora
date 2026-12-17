@@ -73,7 +73,7 @@ use aequora_types::{
 };
 use async_trait::async_trait;
 use sqlx::{
-    PgPool, Postgres, Row, Transaction,
+    PgConnection, PgPool, Postgres, Row, Transaction,
     postgres::{PgConnectOptions, PgListener, PgPoolOptions, PgSslMode},
 };
 use std::time::Instant;
@@ -860,6 +860,7 @@ pub struct SqlxPostgresBackend {
     commit_hook: Arc<dyn PostgresCommitHook>,
     snapshot_hook: Arc<dyn PostgresSnapshotHook>,
     transaction_config: PostgresTransactionConfig,
+    transaction_pooling: bool,
     journal_config: PostgresJournalConfig,
     metrics: PostgresMetrics,
 }
@@ -872,6 +873,7 @@ impl fmt::Debug for SqlxPostgresBackend {
             .field("commit_hook", &"application-owned")
             .field("snapshot_hook", &"application-owned")
             .field("transaction_config", &self.transaction_config)
+            .field("transaction_pooling", &self.transaction_pooling)
             .field("journal_config", &self.journal_config)
             .field("metrics", &self.metrics.snapshot())
             .finish()
@@ -1011,6 +1013,8 @@ impl SqlxPostgresBackend {
     /// Both URLs are forced to `verify-full`, regardless of their query parameters, so TLS
     /// certificate and hostname validation cannot silently fall back. The pooled connection is
     /// used only for normal transactions; the direct pool is closed immediately after migration.
+    /// The hostnames must identify the same endpoint with and without the `-pooler` suffix,
+    /// and both URLs must select the same database. Migration and runtime roles may differ.
     /// Transaction-scoped advisory locks remain compatible with Neon transaction pooling.
     ///
     /// # Errors
@@ -1044,23 +1048,22 @@ impl SqlxPostgresBackend {
         direct_database_url: &str,
         config: PostgresPoolConfig,
     ) -> Result<Self, StoreError> {
-        Self::connect_with_adapter_config(
-            pooled_database_url,
-            direct_database_url,
-            PostgresAdapterConfig {
-                pool: config,
-                ..PostgresAdapterConfig::default()
-            },
-            true,
-        )
-        .await
+        let config = PostgresAdapterConfig {
+            pool: config,
+            ..PostgresAdapterConfig::default()
+        };
+        config.validate().map_err(corrupt)?;
+        let runtime = parse_connect_options(pooled_database_url, true)?;
+        let migration = parse_connect_options(direct_database_url, true)?;
+        validate_neon_endpoints(&runtime, &migration)?;
+        connect_separate(runtime, migration, config, true).await
     }
 
     /// Connects with the complete typed Part 37 configuration.
     ///
     /// The DSNs remain separate secret inputs and are never stored in the configuration value or
-    /// emitted through `Debug`. Neon callers set `verify_full` so both endpoints require verified
-    /// TLS.
+    /// emitted through `Debug`. Set `verify_full` to require verified TLS on both endpoints.
+    /// Use [`Self::connect_neon_with_config`] for Neon transaction pooling.
     ///
     /// # Errors
     ///
@@ -1075,7 +1078,20 @@ impl SqlxPostgresBackend {
         config.validate().map_err(corrupt)?;
         let runtime = parse_connect_options(runtime_database_url, verify_full)?;
         let migration = parse_connect_options(migration_database_url, verify_full)?;
-        connect_separate(runtime, migration, config).await
+        connect_separate(runtime, migration, config, false).await
+    }
+
+    async fn begin_authority_transaction(
+        &self,
+        begin: &'static str,
+    ) -> Result<Transaction<'static, Postgres>, StoreError> {
+        let mut transaction = self.pool.begin_with(begin).await.map_err(postgres_error)?;
+        if self.transaction_pooling {
+            apply_transaction_timeouts(&mut transaction, self.transaction_config, true)
+                .await
+                .map_err(postgres_error)?;
+        }
+        Ok(transaction)
     }
 
     /// Wraps an application-owned pool. Call [`Self::migrate`] before serving traffic.
@@ -1086,6 +1102,7 @@ impl SqlxPostgresBackend {
             commit_hook: Arc::new(NoopPostgresCommitHook),
             snapshot_hook: Arc::new(NoopPostgresSnapshotHook),
             transaction_config: PostgresTransactionConfig::default(),
+            transaction_pooling: false,
             journal_config: PostgresJournalConfig::default(),
             metrics: PostgresMetrics::default(),
         }
@@ -1233,7 +1250,7 @@ impl SqlxPostgresBackend {
                 "authority replacement state does not match its transition manifest",
             ));
         }
-        let mut transaction = self.pool.begin().await.map_err(postgres_error)?;
+        let mut transaction = self.begin_authority_transaction("BEGIN").await?;
         let changed = sqlx::query(
             "UPDATE aequora_authority_state
                 SET authority_epoch=$1,authority_instance_id=$2,role=$3,fence_token=$4,
@@ -1512,6 +1529,7 @@ impl SqlxPostgresBackend {
     ///
     /// Returns a typed storage error when the database cannot answer the readiness query.
     pub async fn readiness(&self) -> Result<PostgresReadiness, StoreError> {
+        let mut transaction = self.begin_authority_transaction("BEGIN").await?;
         let row = sqlx::query(
             "SELECT
                 NOT pg_is_in_recovery()
@@ -1523,9 +1541,10 @@ impl SqlxPostgresBackend {
                 EXISTS(SELECT 1 FROM aequora_authority_state WHERE singleton=TRUE)
                     AS authority_initialized",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(postgres_error)?;
+        transaction.rollback().await.map_err(postgres_error)?;
         Ok(PostgresReadiness {
             reachable: true.into(),
             writer_available: row
@@ -1645,7 +1664,7 @@ impl SqlxPostgresBackend {
                 status.applied_version, status.expected_version
             )));
         }
-        let mut transaction = self.pool.begin().await.map_err(postgres_error)?;
+        let mut transaction = self.begin_authority_transaction("BEGIN").await?;
         sqlx::query("UPDATE aequora_sync_events SET sequence = sequence WHERE FALSE")
             .execute(&mut *transaction)
             .await
@@ -1706,45 +1725,89 @@ fn parse_connect_options(
     })
 }
 
-fn pool_options(config: PostgresAdapterConfig) -> PgPoolOptions {
+fn validate_neon_endpoints(
+    runtime: &PgConnectOptions,
+    migration: &PgConnectOptions,
+) -> Result<(), StoreError> {
+    let host = |options: &PgConnectOptions| {
+        options
+            .get_host()
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+    };
+    let direct_host = host(migration);
+    let (endpoint, domain) = direct_host
+        .split_once('.')
+        .ok_or_else(|| corrupt("Neon migration URL requires a direct endpoint hostname"))?;
+    if endpoint.is_empty()
+        || domain.is_empty()
+        || endpoint.ends_with("-pooler")
+        || host(runtime) != format!("{endpoint}-pooler.{domain}")
+        || runtime.get_socket().is_some()
+        || migration.get_socket().is_some()
+        || runtime.get_port() != migration.get_port()
+        || runtime.get_database().unwrap_or(runtime.get_username())
+            != migration.get_database().unwrap_or(migration.get_username())
+    {
+        return Err(corrupt(
+            "Neon URLs must use pooled and direct endpoints for the same database",
+        ));
+    }
+    Ok(())
+}
+
+async fn apply_transaction_timeouts(
+    connection: &mut PgConnection,
+    config: PostgresTransactionConfig,
+    transaction_local: bool,
+) -> Result<(), sqlx::Error> {
+    let statement_ms = i64::try_from(config.statement_timeout.as_millis())
+        .map_err(|_| sqlx::Error::Protocol("statement timeout overflow".into()))?;
+    let lock_ms = i64::try_from(config.lock_timeout.as_millis())
+        .map_err(|_| sqlx::Error::Protocol("lock timeout overflow".into()))?;
+    let idle_ms = i64::try_from(config.idle_in_transaction_timeout.as_millis())
+        .map_err(|_| sqlx::Error::Protocol("idle transaction timeout overflow".into()))?;
+    sqlx::query(
+        "SELECT set_config('statement_timeout', $1, $4),
+                set_config('lock_timeout', $2, $4),
+                set_config('idle_in_transaction_session_timeout', $3, $4)",
+    )
+    .bind(format!("{statement_ms}ms"))
+    .bind(format!("{lock_ms}ms"))
+    .bind(format!("{idle_ms}ms"))
+    .bind(transaction_local)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+fn pool_options(config: PostgresAdapterConfig, transaction_pooling: bool) -> PgPoolOptions {
     let pool = config.pool;
-    let transaction = config.transaction;
-    PgPoolOptions::new()
+    let options = PgPoolOptions::new()
         .max_connections(pool.max_connections)
         .min_connections(pool.min_connections)
         .acquire_timeout(pool.acquire_timeout)
         .idle_timeout(pool.idle_timeout)
         .max_lifetime(pool.max_lifetime)
-        .test_before_acquire(true)
-        .after_connect(move |connection, _metadata| {
-            Box::pin(async move {
-                let statement_ms = i64::try_from(transaction.statement_timeout.as_millis())
-                    .map_err(|_| sqlx::Error::Protocol("statement timeout overflow".into()))?;
-                let lock_ms = i64::try_from(transaction.lock_timeout.as_millis())
-                    .map_err(|_| sqlx::Error::Protocol("lock timeout overflow".into()))?;
-                let idle_ms = i64::try_from(transaction.idle_in_transaction_timeout.as_millis())
-                    .map_err(|_| {
-                        sqlx::Error::Protocol("idle transaction timeout overflow".into())
-                    })?;
-                sqlx::query(
-                    "SELECT set_config('statement_timeout', $1, false),
-                            set_config('lock_timeout', $2, false),
-                            set_config('idle_in_transaction_session_timeout', $3, false)",
-                )
-                .bind(format!("{statement_ms}ms"))
-                .bind(format!("{lock_ms}ms"))
-                .bind(format!("{idle_ms}ms"))
-                .execute(connection)
-                .await?;
-                Ok(())
-            })
-        })
+        .test_before_acquire(true);
+    if transaction_pooling {
+        // A PgBouncer backend can change after every transaction.
+        return options;
+    }
+    options.after_connect(move |connection, _metadata| {
+        Box::pin(apply_transaction_timeouts(
+            connection,
+            config.transaction,
+            false,
+        ))
+    })
 }
 
 async fn connect_separate(
     runtime: PgConnectOptions,
     migration: PgConnectOptions,
     config: PostgresAdapterConfig,
+    transaction_pooling: bool,
 ) -> Result<SqlxPostgresBackend, StoreError> {
     let migration_pool = PgPoolOptions::new()
         .max_connections(1)
@@ -1757,7 +1820,7 @@ async fn connect_separate(
     migration_pool.close().await;
     migration_result?;
 
-    let pool = pool_options(config)
+    let pool = pool_options(config, transaction_pooling)
         .connect_with(runtime)
         .await
         .map_err(postgres_error)?;
@@ -1766,6 +1829,7 @@ async fn connect_separate(
         commit_hook: Arc::new(NoopPostgresCommitHook),
         snapshot_hook: Arc::new(NoopPostgresSnapshotHook),
         transaction_config: config.transaction,
+        transaction_pooling,
         journal_config: config.journal,
         metrics: PostgresMetrics::default(),
     })
@@ -2614,13 +2678,12 @@ pub trait PostgresBackend: Send + Sync {
 }
 
 pub(crate) async fn compact_scope_journal(
-    pool: &PgPool,
+    mut transaction: Transaction<'_, Postgres>,
     tenant: TenantId,
     scope: SyncScopeId,
     through: Sequence,
     proof: Option<&feed_store::ArchiveCompactionProof>,
 ) -> Result<u64, StoreError> {
-    let mut transaction = pool.begin().await.map_err(postgres_error)?;
     if let Some(proof) = proof {
         lock_authority_for_write(&mut transaction, proof.authority()).await?;
     }
@@ -2826,7 +2889,7 @@ impl PostgresBackend for SqlxPostgresBackend {
         loop {
             let result: Result<CommitOutcome, StoreError> = async {
                 let acquire_started = Instant::now();
-                let mut transaction = self.pool.begin().await.map_err(postgres_error)?;
+                let mut transaction = self.begin_authority_transaction("BEGIN").await?;
                 self.metrics.record_pool_wait(acquire_started.elapsed());
                 if let Some(outcome) =
                     prepare_commit_in_transaction(&mut transaction, &commit).await?
@@ -2982,11 +3045,9 @@ impl PostgresBackend for SqlxPostgresBackend {
         authority_id: AuthorityId,
         authority_epoch: AuthorityEpoch,
     ) -> Result<SnapshotDescriptor, StoreError> {
-        let mut transaction = self.pool.begin().await.map_err(postgres_error)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            .execute(&mut *transaction)
-            .await
-            .map_err(postgres_error)?;
+        let mut transaction = self
+            .begin_authority_transaction("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?;
         self.snapshot_hook
             .materialize(&mut transaction, tenant, scope, partitions)
             .await?;
@@ -3118,7 +3179,8 @@ impl PostgresBackend for SqlxPostgresBackend {
         scope: SyncScopeId,
         through: Sequence,
     ) -> Result<u64, StoreError> {
-        compact_scope_journal(&self.pool, tenant, scope, through, None).await
+        let transaction = self.begin_authority_transaction("BEGIN").await?;
+        compact_scope_journal(transaction, tenant, scope, through, None).await
     }
 
     async fn read_audit_after(
@@ -3193,11 +3255,9 @@ impl PostgresBackend for SqlxPostgresBackend {
                 "integrity boundary belongs to another scope",
             ));
         }
-        let mut transaction = self.pool.begin().await.map_err(postgres_error)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *transaction)
-            .await
-            .map_err(postgres_error)?;
+        let mut transaction = self
+            .begin_authority_transaction("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
         let head = sqlx::query_scalar::<_, i64>(
             "SELECT sequence FROM aequora_scope_sequences WHERE tenant_id = $1 AND scope_id = $2",
         )
@@ -3701,12 +3761,14 @@ mod tests {
     use super::{
         NEON_OPERATIONAL_PROFILE, POSTGRES_AUTHORITY_FULL_PROFILE, POSTGRES_MIGRATIONS,
         POSTGRES_STORAGE_ADAPTER_MANIFEST, PgSslMode, PostgresAdapterConfig,
-        PostgresNotifyHintBroker, PostgresPoolConfig, adapter_sdk, migration_checksum,
-        parse_connect_options, postgres_transaction_retry_reason, verify_migration_record,
+        PostgresNotifyHintBroker, PostgresPoolConfig, adapter_sdk, connect_separate,
+        migration_checksum, parse_connect_options, postgres_transaction_retry_reason,
+        validate_neon_endpoints, verify_migration_record,
     };
     use aequora_live::{SyncHint, SyncHintReason};
     use aequora_store::{StoreErrorKind, StoreErrorReason};
     use aequora_types::{Sequence, SyncScopeId, TenantId};
+    use std::time::Duration;
 
     #[test]
     fn part_36_manifest_is_structurally_valid_and_explicit() {
@@ -3762,6 +3824,79 @@ mod tests {
         let config = PostgresPoolConfig::neon(5);
         assert_eq!(config.max_connections, 5);
         assert_eq!(config.min_connections, 0);
+    }
+
+    #[test]
+    fn neon_rejects_mismatched_endpoint_pairs_before_migration() {
+        let options =
+            |url| parse_connect_options(url, true).unwrap_or_else(|error| panic!("{error}"));
+        let direct = options("postgresql://migration@ep-example.us-east-2.aws.neon.tech/neondb");
+        let runtime =
+            options("postgresql://runtime@ep-example-pooler.us-east-2.aws.neon.tech/neondb");
+        assert!(validate_neon_endpoints(&runtime, &direct).is_ok());
+        assert!(validate_neon_endpoints(&direct, &direct).is_err());
+        assert!(validate_neon_endpoints(&runtime, &runtime).is_err());
+        for url in [
+            "postgresql://runtime@ep-other-pooler.us-east-2.aws.neon.tech/neondb",
+            "postgresql://runtime@ep-example-pooler.us-east-2.aws.neon.tech/otherdb",
+        ] {
+            assert!(validate_neon_endpoints(&options(url), &direct).is_err());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL database"]
+    async fn pooled_authority_timeouts_are_transaction_local() {
+        let url = std::env::var("AEQUORA_TEST_POSTGRES_URL")
+            .unwrap_or_else(|_| panic!("set AEQUORA_TEST_POSTGRES_URL"));
+        let options = parse_connect_options(&url, false).unwrap_or_else(|error| panic!("{error}"));
+        let config = PostgresAdapterConfig {
+            pool: PostgresPoolConfig::new(1),
+            ..PostgresAdapterConfig::default()
+        };
+        let backend = connect_separate(options.clone(), options, config, true)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let settings = "SELECT current_setting('statement_timeout'),
+                               current_setting('lock_timeout'),
+                               current_setting('idle_in_transaction_session_timeout')";
+        let before: (String, String, String) = sqlx::query_as(settings)
+            .fetch_one(backend.pool())
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let mut transaction = backend
+            .begin_authority_transaction("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let applied: (i32, i32, i32, String, String) = sqlx::query_as(
+            "SELECT (SELECT setting::integer FROM pg_settings WHERE name='statement_timeout'),
+                    (SELECT setting::integer FROM pg_settings WHERE name='lock_timeout'),
+                    (SELECT setting::integer FROM pg_settings WHERE name='idle_in_transaction_session_timeout'),
+                    current_setting('transaction_isolation'), current_setting('transaction_read_only')",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+        let millis = |duration: Duration| i32::try_from(duration.as_millis()).unwrap_or_default();
+        assert_eq!(
+            applied,
+            (
+                millis(config.transaction.statement_timeout),
+                millis(config.transaction.lock_timeout),
+                millis(config.transaction.idle_in_transaction_timeout),
+                "repeatable read".into(),
+                "on".into(),
+            )
+        );
+        transaction
+            .commit()
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let after = sqlx::query_as(settings)
+            .fetch_one(backend.pool())
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(before, after);
     }
 
     #[test]
