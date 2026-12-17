@@ -19,8 +19,9 @@ use aequora_authority::{
         SideEffectStoreError,
     },
     workflow::{
-        WorkflowAction, WorkflowCheckpoint, WorkflowEvent, WorkflowKind, WorkflowRecord,
-        WorkflowState, WorkflowStore, WorkflowStoreError, WorkflowTransition, WorkflowVersion,
+        WorkflowAction, WorkflowCheckpoint, WorkflowError, WorkflowEvent, WorkflowKind,
+        WorkflowRecord, WorkflowState, WorkflowStore, WorkflowStoreError, WorkflowTransition,
+        WorkflowVersion,
     },
 };
 use aequora_protocol::ChangeKind;
@@ -675,6 +676,7 @@ async fn verify_completed_timer(
             .is_err()
     );
     assert!(store.ready_timer_jobs(tenant, None, 65).await.is_err());
+    verify_timer_page_retry(store, tenant, id).await?;
     let plan = |current: &WorkflowRecord, armed_version, event: &WorkflowEvent| {
         assert_eq!(current, armed);
         assert_eq!(armed_version, armed.row_version);
@@ -702,6 +704,31 @@ async fn verify_completed_timer(
             .deliver_completed_timer(tenant, id, |_, _, _| panic!("replayed timer"))
             .await?,
         delivered
+    );
+    Ok(())
+}
+
+async fn verify_timer_page_retry(
+    store: &PostgresWorkflowStore,
+    tenant: TenantId,
+    id: JobId,
+) -> TestResult {
+    let delivery = store
+        .deliver_ready_timer_page(tenant, None, 1, |_, _, _, _| {
+            Err(WorkflowStoreError::Invalid(WorkflowError::InvalidEvent))
+        })
+        .await?;
+    let [attempt] = delivery.as_slice() else {
+        panic!("expected one attempted timer");
+    };
+    assert_eq!(attempt.timer.job_id, id);
+    assert_eq!(
+        attempt.result,
+        Err(WorkflowStoreError::Invalid(WorkflowError::InvalidEvent))
+    );
+    assert_eq!(
+        store.ready_timer_jobs(tenant, None, 1).await?,
+        [attempt.timer]
     );
     Ok(())
 }
