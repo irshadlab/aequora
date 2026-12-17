@@ -28,7 +28,7 @@ CREATE UNIQUE INDEX aequora_feed_partition_member
 ";
 
 /// A partition and the independent consumer identity used by its worker.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct PostgresFeedPartition {
     pub partition_id: ConsumerPartitionId,
     pub consumer_id: ConsumerId,
@@ -36,8 +36,8 @@ pub struct PostgresFeedPartition {
 
 #[derive(Serialize)]
 pub(super) struct PartitionMembership {
-    partition: ConsumerPartitionId,
-    all: Vec<ConsumerPartitionId>,
+    pub(super) partition: ConsumerPartitionId,
+    pub(super) all: Vec<ConsumerPartitionId>,
 }
 
 pub(super) fn selects_entity(
@@ -145,7 +145,7 @@ impl PostgresFeedStore {
     }
 }
 
-fn unique_non_nil(ids: &[Uuid]) -> bool {
+pub(super) fn unique_non_nil(ids: &[Uuid]) -> bool {
     let unique: BTreeSet<Uuid> = ids.iter().copied().collect();
     unique.len() == ids.len() && !unique.contains(&Uuid::nil())
 }
