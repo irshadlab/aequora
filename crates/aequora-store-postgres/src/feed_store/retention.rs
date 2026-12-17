@@ -53,15 +53,11 @@ impl RetentionPinRenewal {
     /// The target binds the exact renewal without authorizing a cursor reset.
     pub fn admin_target(&self) -> Result<AdminTarget, FeedError> {
         let digest = self.digest()?;
-        Ok(AdminTarget {
-            kind: "consumer-retention-pin-renewal".to_owned(),
-            id: format!(
-                "{}:{}",
-                self.expected.cursor.consumer_id.as_uuid(),
-                hex::encode(digest)
-            ),
-            tenant_id: Some(self.expected.tenant),
-        })
+        Ok(pin_renewal_target(
+            self.expected.tenant,
+            self.expected.cursor.consumer_id,
+            &digest,
+        ))
     }
 
     fn digest(&self) -> Result<[u8; 32], FeedError> {
@@ -75,6 +71,18 @@ impl RetentionPinRenewal {
             "aequora/feed-retention-renewal/v1",
             &encode(self)?,
         ))
+    }
+}
+
+pub(super) fn pin_renewal_target(
+    tenant: TenantId,
+    consumer: ConsumerId,
+    digest: &[u8],
+) -> AdminTarget {
+    AdminTarget {
+        kind: "consumer-retention-pin-renewal".to_owned(),
+        id: format!("{}:{}", consumer.as_uuid(), hex::encode(digest)),
+        tenant_id: Some(tenant),
     }
 }
 
