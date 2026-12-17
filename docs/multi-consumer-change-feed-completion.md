@@ -170,6 +170,11 @@ This document records implementation locations and verification only.
 
 ## Remaining / Left & Environment Gates
 
+PostgreSQL admin recovery verifies the original reviewed target using the committed snapshot,
+replay, skip, or retention pin receipt. It uses historical execution evidence, so later cursor
+movement does not trigger the subsystem action again.
+[Part 24 admin report](operational-control-plane-admin-api-completion.md)
+
 **Repository and adapter integration.** Applications supply trusted authorization, scope bindings,
 and SQL projection hooks. Initial atomic snapshot bootstrap is bounded to 2,048 entities
 and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebuilds.
