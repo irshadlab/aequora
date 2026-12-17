@@ -57,6 +57,9 @@ The PostgreSQL pairing suite uses a file-backed Stoolap client and replaces the 
 HTTP response with a transient failure. It checks that the original outbox item remains retryable
 after reopening, retries its original operation ID, and verifies the terminal result and cursor
 after a second reopen. PostgreSQL must retain exactly one journal event for the operation.
+The same contract runs against Neon in the
+[hosted qualification job](postgresql-neon-authority-completion.md#hosted-neon-qualification),
+using Stoolap 0.5.1 and the same five features.
 
 Verified on 2026-11-28 for the Stoolap 0.5.1 upgrade:
 
