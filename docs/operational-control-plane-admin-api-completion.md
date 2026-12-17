@@ -92,9 +92,13 @@ policy, optional Axum JSON routes/OpenAPI, CSRF/CORS middleware, telemetry/alert
 credentials. Those choices are intentionally outside a database-neutral library and must satisfy
 the fail-closed contracts before mutating endpoints are enabled.
 Hosts compose the PostgreSQL store as both store and audit sink and invoke the synchronous
-service on a blocking executor via `AdminBlockingRuntime`. Recovery requires a host verifier.
-Ambiguous or failed execution stays available for investigation. Live policy application and
-audit export and retention integration remain open.
+service on a blocking executor via `AdminBlockingRuntime`. For reviewed feed snapshot and
+replay resets, skips, and retention pin renewals, `PostgresAdminStore::recover_feed_completion`
+reconstructs the exact reviewed target from the committed subsystem receipt. Recovery checks
+the actor, execution audit, and postcondition and commits completion and audit together.
+`postgres_feed` interrupts an action after the reset commits, rejects mismatched projection
+evidence, then recovers from the restored receipt. Other subsystems still supply their own
+verifiers. Live policy application and audit export and retention integration remain open.
 
 **Environment.** Qualify the private listener, identity and privilege policy, durable audit retention,
 and action recovery against the deployed admin executors.
