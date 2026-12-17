@@ -11,7 +11,7 @@ use aequora_types::{Sequence, SyncScopeId, TenantId};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 
 pub(super) const MAX_SCAN_EVENTS: usize = 512;
-const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) async fn bounds(
     tx: &mut Transaction<'_, Postgres>,
@@ -49,7 +49,12 @@ pub(super) async fn read(
     if current.cursor.sequence > head || through.is_some_and(|end| end > head) {
         return Err(FeedError::CursorAheadOfAuthority);
     }
-    let end = through.unwrap_or(head);
+    let mut end = through.unwrap_or(head);
+    if current.partition_drain.is_some()
+        && let Some(drain) = current.active_drain(super::database_now(tx).await?)
+    {
+        end = end.min(drain.boundary);
+    }
     let limit = limits
         .max_events
         .min(current.registration.batch.max_events)
@@ -98,7 +103,10 @@ pub(super) async fn read(
     super::partitions::build_batch(current, events)
 }
 
-fn decode_event(row: &PgRow, consumer: &ConsumerRow) -> Result<ChangeFeedEvent, FeedError> {
+pub(super) fn decode_event(
+    row: &PgRow,
+    consumer: &ConsumerRow,
+) -> Result<ChangeFeedEvent, FeedError> {
     let authority: Option<uuid::Uuid> = row.try_get("authority_id").map_err(db_error)?;
     let epoch: Option<i64> = row.try_get("authority_epoch").map_err(db_error)?;
     if authority != Some(consumer.cursor.authority_id.as_uuid())
