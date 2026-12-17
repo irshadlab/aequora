@@ -64,13 +64,20 @@ async fn authoritative_transaction_snapshot_and_compaction_are_real() {
 }
 
 #[tokio::test]
+#[ignore = "requires a disposable Neon database with pooled and direct endpoints"]
 async fn neon_pooled_runtime_and_direct_migration_endpoints_are_real() {
-    let (Ok(pooled_url), Ok(direct_url)) = (
-        std::env::var("AEQUORA_TEST_NEON_POOLED_URL"),
-        std::env::var("AEQUORA_TEST_NEON_DIRECT_URL"),
-    ) else {
-        return;
-    };
+    let pooled_url = std::env::var("AEQUORA_TEST_NEON_POOLED_URL")
+        .unwrap_or_else(|_| panic!("set AEQUORA_TEST_NEON_POOLED_URL"));
+    let direct_url = std::env::var("AEQUORA_TEST_NEON_DIRECT_URL")
+        .unwrap_or_else(|_| panic!("set AEQUORA_TEST_NEON_DIRECT_URL"));
+    assert!(
+        !pooled_url.trim().is_empty(),
+        "set AEQUORA_TEST_NEON_POOLED_URL"
+    );
+    assert!(
+        !direct_url.trim().is_empty(),
+        "set AEQUORA_TEST_NEON_DIRECT_URL"
+    );
     let backend = SqlxPostgresBackend::connect_neon(&pooled_url, &direct_url, 2)
         .await
         .unwrap_or_else(|error| panic!("{error}"));
