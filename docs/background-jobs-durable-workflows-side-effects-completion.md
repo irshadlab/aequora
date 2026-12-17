@@ -57,6 +57,13 @@ Generic event submission rejects `TimerFired`. Timer jobs created before migrati
 require host reconciliation because their exact arming links cannot be recovered from
 the earlier records.
 
+`PostgresWorkflowStore::ready_timer_jobs` lets a host discover due, completed timer jobs without
+a delivery receipt. Migration 0029 indexes pending timers. Reads are tenant-scoped and bounded
+to 64 items, sorted by due time and job ID. A host starts each polling round from the beginning
+so jobs that completed behind a previous page are picked up. The `postgres_jobs` suite checks
+readiness before and after job completion, tenant isolation, page boundaries, disappearance
+after delivery, and idempotent delivery by competing workers.
+
 For a fixed interval, `RunImmediately` materializes the oldest due instant and coalescing uses
 the latest due instant. `Skip` advances a backlog without materializing it. `RunAll` consumes
 the oldest due instants in bounded batches of at most 64, keeping the remainder durable.
@@ -66,7 +73,7 @@ policy when needed.
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, scheduler and outbox
-poll cadence and discovery, authenticated workflow event sources and timer delivery scheduling,
+poll cadence and tenant discovery, authenticated workflow event sources and timer polling,
 provider adapters and bulkheads, tenant and provider routing, and
 command mapping and submission through its authority operation pipeline. Expired external jobs
 remain quarantined until released through the reviewed admin path.
