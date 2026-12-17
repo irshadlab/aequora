@@ -40,6 +40,10 @@ runs that gate after Parts 48 and 49.
 
 ## Remaining / Left & Environment Gates
 
+The active PostgreSQL and Stoolap pairing has a dedicated live CI lane with explicit features.
+Its recovery test covers a lost reply after Tx B and durable Tx C after resubmission. Stoolap
+platform certification remains an environment gate for release claims.
+
 **Repository.** `release/v1-readiness.ron` records development readiness. It records
 repository evidence and explicit limitations, keeps unresolved risk areas owned, leaves M0-M11
 release evidence unclaimed, supplies no fictional upgrade/production-review artifacts, and uses
