@@ -58,14 +58,19 @@ async fn stoolap_client_to_postgres_authority_over_http_is_real()
 }
 
 #[tokio::test]
+#[ignore = "requires a disposable Neon database with pooled and direct endpoints"]
 async fn stoolap_client_to_neon_authority_over_http_is_real()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (Ok(pooled_url), Ok(direct_url)) = (
-        std::env::var("AEQUORA_TEST_NEON_POOLED_URL"),
-        std::env::var("AEQUORA_TEST_NEON_DIRECT_URL"),
-    ) else {
-        return Ok(());
-    };
+    let pooled_url = std::env::var("AEQUORA_TEST_NEON_POOLED_URL")?;
+    let direct_url = std::env::var("AEQUORA_TEST_NEON_DIRECT_URL")?;
+    assert!(
+        !pooled_url.trim().is_empty(),
+        "set AEQUORA_TEST_NEON_POOLED_URL"
+    );
+    assert!(
+        !direct_url.trim().is_empty(),
+        "set AEQUORA_TEST_NEON_DIRECT_URL"
+    );
     let backend = SqlxPostgresBackend::connect_neon(&pooled_url, &direct_url, 2).await?;
     exercise_database_independent_stack(backend).await
 }
