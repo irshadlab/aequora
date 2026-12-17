@@ -95,7 +95,7 @@ pub(super) async fn read(
     if through.is_some_and(|expected| expected != scanned) {
         return Err(FeedError::CheckpointConflict);
     }
-    FeedBatch::build(current.cursor, events, &current.registration)
+    super::partitions::build_batch(current, events)
 }
 
 fn decode_event(row: &PgRow, consumer: &ConsumerRow) -> Result<ChangeFeedEvent, FeedError> {
