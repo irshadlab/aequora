@@ -128,9 +128,11 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 36: Storage Adapter SDK and Official Adapter Architecture](36-storage-adapter-sdk-official-adapter-architecture.md)**
   Neutral adapter contracts, capability manifests, conformance, and official support claims.
 - **[Part 37: PostgreSQL and Neon Authoritative Adapter Architecture](37-postgresql-neon-authoritative-adapter-detailed-architecture.md)**
-  Transactional authority, ledger, journal, restore epochs, retention, and Neon operations.
+  Transactional authority, ledger, journal, restore epochs, retention, and
+  [hosted Neon qualification](../docs/postgresql-neon-authority-completion.md#hosted-neon-qualification).
 - **[Part 38: Stoolap Embedded Local Persistence Architecture](38-stoolap-embedded-local-replica-client-persistence-architecture.md)**
-  Atomic local intent, reconciliation, recovery, fencing, storage pressure, and target certification.
+  Atomic local intent, reconciliation, recovery, fencing, storage pressure, and
+  [PostgreSQL and Neon pairing evidence](../docs/stoolap-local-persistence-completion.md#completed-verification).
 - **[Part 39: Axum Server Integration and Middleware Architecture](39-axum-server-integration-middleware-architecture.md)**
   Routes, authentication, bounded request processing, admission, errors, health, and graceful shutdown.
 - **Part 40 (removed).** [Archived Dioxus integration](../docs/dioxus-client-integration-completion.md).
