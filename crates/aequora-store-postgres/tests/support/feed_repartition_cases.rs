@@ -4,7 +4,9 @@ use aequora_authority::admin::{
     AdminAction, AdminCommand, AdminCommandExecutor, AdminError, AdminOperationId, AdminResultCode,
     ConfigGeneration, ExecutionResult, SafetySnapshot,
 };
-use aequora_protocol::feed::{ConsumerGroupId, ConsumerPartitionId};
+use aequora_protocol::feed::{
+    ConsumerGroupId, ConsumerPartitionId, ConsumerQuarantineRecord, QuarantineState,
+};
 use aequora_store_postgres::{
     admin_store::PostgresAdminStore,
     feed_store::{
@@ -67,9 +69,51 @@ pub(super) async fn verify(
         authorized_by: "requester".to_owned(),
         expires_at_unix_ms: now + 60_000,
     };
+    let (pending, deadline) =
+        prepare_sources(&store, &template, &old, operations[2].event_id).await?;
+    let leases = pending
+        .iter()
+        .map(|source| source.lease)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        store.arm_repartition_drain(&plan).await,
+        Err(FeedError::ResetNotAuthorized)
+    );
+    assert_eq!(
+        store
+            .repartition_at_checkpoint(&plan, &Transfer { fail: false })
+            .await,
+        Err(FeedError::CheckpointConflict)
+    );
+    approve_cutover(
+        backend,
+        authority,
+        Arc::clone(&store),
+        plan.clone(),
+        pending,
+        now,
+    )
+    .await?;
+    verify_replacement(&store, &plan, &leases, deadline, operations[2].event_id).await?;
+    verify_quarantine_handoff(backend, &plan, &old, operations[2].event_id).await
+}
+
+struct PendingSource {
+    registration: ConsumerRegistration,
+    cursor: ConsumerCursor,
+    lease: ConsumerLease,
+    prefetched: FeedBatch,
+}
+
+async fn prepare_sources(
+    store: &PostgresFeedStore,
+    template: &ConsumerRegistration,
+    members: &[PostgresFeedPartition],
+    suffix: EventId,
+) -> TestResult<(Vec<PendingSource>, u64)> {
     let mut deadline = u64::MAX;
-    let mut leases = Vec::new();
-    for member in &old {
+    let mut pending = Vec::new();
+    for member in members {
         let mut registration = template.clone();
         registration.consumer_id = member.consumer_id;
         let pin = store.retention_pin_boundary(member.consumer_id).await?;
@@ -78,35 +122,68 @@ pub(super) async fn verify(
             .claim(member.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
             .await?;
         let batch = store
-            .scan_through(&registration, pin.cursor, registration.batch, plan.boundary)
+            .scan(&registration, pin.cursor, registration.batch)
             .await?;
-        assert_eq!(batch.through(), plan.boundary);
-        store
-            .checkpoint_with(
-                ack(pin.cursor, &batch, &lease),
-                &batch,
-                &lease,
-                &Projection { fail: false },
-            )
-            .await?;
-        leases.push(lease);
-        if leases.len() == 1 {
-            assert_eq!(
-                store
-                    .repartition_at_checkpoint(&plan, &Transfer { fail: false })
-                    .await,
-                Err(FeedError::CheckpointConflict)
-            );
+        assert_eq!(batch.through(), Sequence(3));
+        if let Some(event) = batch.events.iter().find(|event| event.event_id == suffix) {
+            store
+                .quarantine(
+                    ConsumerQuarantineRecord {
+                        consumer_id: member.consumer_id,
+                        event_id: event.event_id,
+                        sequence: event.sequence,
+                        error_code: "test failure".to_owned(),
+                        payload_digest: event.payload_digest,
+                        state: QuarantineState::Pending,
+                        created_at: Timestamp::default(),
+                    },
+                    lease.fencing_token,
+                )
+                .await?;
         }
+        pending.push(PendingSource {
+            registration,
+            cursor: pin.cursor,
+            lease,
+            prefetched: batch,
+        });
     }
-    assert_eq!(
-        store
-            .repartition_at_checkpoint(&plan, &Transfer { fail: false })
-            .await,
-        Err(FeedError::ResetNotAuthorized)
+    Ok((pending, deadline))
+}
+
+async fn verify_quarantine_handoff(
+    backend: &SqlxPostgresBackend,
+    plan: &PostgresFeedRepartitionPlan,
+    old: &[PostgresFeedPartition],
+    suffix: EventId,
+) -> TestResult {
+    let rows: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT record FROM aequora_feed_quarantine WHERE event_id=$1")
+            .bind(suffix.as_uuid())
+            .fetch_all(backend.pool())
+            .await?;
+    let [first, second] = rows.as_slice() else {
+        return Err("expected original and replacement quarantine records".into());
+    };
+    let first: ConsumerQuarantineRecord = postcard::from_bytes(first)?;
+    let second: ConsumerQuarantineRecord = postcard::from_bytes(second)?;
+    let mut original = if old
+        .iter()
+        .any(|member| member.consumer_id == first.consumer_id)
+    {
+        first.clone()
+    } else {
+        second.clone()
+    };
+    let replacement = if original == first { second } else { first };
+    assert!(
+        plan.members
+            .iter()
+            .any(|member| member.consumer_id == replacement.consumer_id)
     );
-    approve_cutover(backend, authority, Arc::clone(&store), plan.clone(), now).await?;
-    verify_replacement(&store, &plan, &leases, deadline, operations[2].event_id).await
+    original.consumer_id = replacement.consumer_id;
+    assert_eq!(original, replacement);
+    Ok(())
 }
 
 async fn approve_cutover(
@@ -114,6 +191,7 @@ async fn approve_cutover(
     authority: AuthorityCommitContext,
     store: Arc<PostgresFeedStore>,
     plan: PostgresFeedRepartitionPlan,
+    pending: Vec<PendingSource>,
     now: u64,
 ) -> TestResult {
     let runtime = tokio::runtime::Handle::current();
@@ -129,6 +207,7 @@ async fn approve_cutover(
             runtime,
             store,
             plan,
+            pending,
         });
         approve_consumer_action(admin, executor, operation, target, now)
     })
@@ -193,6 +272,51 @@ struct CutoverExecutor {
     runtime: tokio::runtime::Handle,
     store: Arc<PostgresFeedStore>,
     plan: PostgresFeedRepartitionPlan,
+    pending: Vec<PendingSource>,
+}
+
+impl CutoverExecutor {
+    async fn drain(&self) -> Result<(), FeedError> {
+        assert_eq!(
+            self.store.arm_repartition_drain(&self.plan).await?,
+            self.pending.len()
+        );
+        for (index, source) in self.pending.iter().enumerate() {
+            assert_eq!(
+                self.store
+                    .checkpoint_with(
+                        ack(source.cursor, &source.prefetched, &source.lease),
+                        &source.prefetched,
+                        &source.lease,
+                        &Projection { fail: false },
+                    )
+                    .await,
+                Err(FeedError::CheckpointConflict)
+            );
+            let batch = self
+                .store
+                .scan(
+                    &source.registration,
+                    source.cursor,
+                    source.registration.batch,
+                )
+                .await?;
+            assert_eq!(batch.through(), self.plan.boundary);
+            self.store
+                .checkpoint_with(
+                    ack(source.cursor, &batch, &source.lease),
+                    &batch,
+                    &source.lease,
+                    &Projection { fail: false },
+                )
+                .await?;
+            assert_eq!(
+                self.store.arm_repartition_drain(&self.plan).await?,
+                self.pending.len() - index - 1
+            );
+        }
+        Ok(())
+    }
 }
 
 impl AdminCommandExecutor for CutoverExecutor {
@@ -208,6 +332,7 @@ impl AdminCommandExecutor for CutoverExecutor {
     fn execute(&self, _: &AdminAction) -> Result<ExecutionResult, AdminError> {
         self.runtime
             .block_on(async {
+                self.drain().await?;
                 assert_eq!(
                     self.store
                         .repartition_at_checkpoint(&self.plan, &Transfer { fail: true })
