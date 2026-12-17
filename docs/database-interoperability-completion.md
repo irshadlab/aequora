@@ -53,6 +53,10 @@ covers the named adapter, valid pairing, and reversed-role rejection.
 
 ## Remaining / Left & Environment Gates
 
+The active pairing uses Stoolap on the client and PostgreSQL as authority. The live CI lane
+selects only its required features and verifies recovery from a lost HTTP response across both
+storage engines.
+
 **Repository and host integration.** Concrete record conversion, consistent snapshot
 selection, and atomic target publication are necessarily implemented by each application adapter
 because Aequora does not know its business tables. Adapter authors use `CanonicalValueConverter`,
