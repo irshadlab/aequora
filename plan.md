@@ -152,7 +152,7 @@ difference between framework behavior and completed integrations.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
   ordered cross-scope delivery, multi-tenant groups, online repartitioning, deployment integration for pin reviews and archive object storage, broker adapters
-  and receipt lookup, and host scheduling for archive replay and compaction remain. The broker
+  and receipt lookup, and host scheduling for the bounded archive passes remain. The broker
   outbox supports independently reviewed prior-epoch receipts and retries of current-epoch
   attempts irreversibly fenced before delivery. Independently reviewed skips can resolve a
   historical best-effort head that never started or has exact provider fencing evidence.
@@ -224,6 +224,8 @@ difference between framework behavior and completed integrations.
   the same routing order.
 - Part 28 adds unordered cross-scope delivery within one tenant. Group registration
   is atomic and every scope keeps its independent journal boundary.
+- Part 28 adds single-pass archive publication, bounded compaction from the
+  persisted floor, and an explicit handoff from archive replay to the hot journal.
 ### November 27, 2026 reconciliation
 
 - Added dedicated reports for Parts 01, 16, and 18 and repaired stale specification links and
