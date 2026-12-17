@@ -2,18 +2,19 @@
 
 use aequora_authority::admin::{AdminOperationId, AdminTarget};
 use aequora_protocol::feed::{
-    ConsumerCursor, ConsumerGroupId, ConsumerId, ConsumerPartitionCursor, ConsumerRetentionPolicy,
-    ConsumerStatus, FeedError,
+    ChangeFeedEvent, ConsumerCursor, ConsumerGroupId, ConsumerId, ConsumerPartitionCursor,
+    ConsumerQuarantineRecord, ConsumerRetentionPolicy, ConsumerStatus, FeedError, QuarantineState,
+    partition_for_entity,
 };
 use aequora_types::{AuthorityEpoch, AuthorityId, Sequence, SyncScopeId, TenantId};
 use async_trait::async_trait;
 use serde::Serialize;
-use sqlx::{Postgres, Transaction, types::Uuid};
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow, types::Uuid};
 
 use super::{
     ConsumerRow, PostgresFeedPartition, PostgresFeedStore, database_now, db_error, encode,
-    insert_consumer, journal, lock_consumer, partitions::unique_non_nil, recovery, retention,
-    store_error, verify_registration,
+    insert_consumer, journal, lock_consumer, number, partitions, partitions::unique_non_nil,
+    recovery, retention, store_error, unsigned, verify_registration,
 };
 
 pub(crate) const MIGRATION_0031: &str = r"
@@ -25,6 +26,47 @@ CREATE TABLE aequora_feed_partition_cutovers (
     review_digest bytea NOT NULL CHECK (octet_length(review_digest)=32)
 );
 ";
+
+pub(crate) const MIGRATION_0032: &str = r"
+CREATE TABLE aequora_feed_partition_drains (
+    admin_operation_id uuid PRIMARY KEY REFERENCES aequora_admin_operations(operation_id),
+    boundary bigint NOT NULL CHECK (boundary >= 0),
+    authority_epoch bigint NOT NULL CHECK (authority_epoch > 0),
+    expires_ms bigint NOT NULL CHECK (expires_ms > 0),
+    review_digest bytea NOT NULL CHECK (octet_length(review_digest)=32)
+);
+ALTER TABLE aequora_feed_consumers
+    ADD COLUMN partition_drain_id uuid REFERENCES aequora_feed_partition_drains(admin_operation_id),
+    ADD CHECK (partition_drain_id IS NULL OR partition_group_id IS NOT NULL);
+";
+
+#[derive(Clone, Copy)]
+pub(super) struct PartitionDrain {
+    pub(super) boundary: Sequence,
+    operation_id: Uuid,
+    authority_epoch: u64,
+    expires_ms: u64,
+}
+
+pub(super) fn decode_drain(row: &PgRow) -> Result<Option<PartitionDrain>, FeedError> {
+    let Some(operation_id) = row.try_get("partition_drain_id").map_err(db_error)? else {
+        return Ok(None);
+    };
+    Ok(Some(PartitionDrain {
+        operation_id,
+        boundary: Sequence(unsigned(row.try_get("drain_boundary").map_err(db_error)?)?),
+        authority_epoch: unsigned(row.try_get("drain_epoch").map_err(db_error)?)?,
+        expires_ms: unsigned(row.try_get("drain_expires_ms").map_err(db_error)?)?,
+    }))
+}
+
+impl ConsumerRow {
+    pub(super) fn active_drain(&self, now: u64) -> Option<PartitionDrain> {
+        self.partition_drain.filter(|drain| {
+            drain.authority_epoch == self.cursor.authority_epoch.get() && now < drain.expires_ms
+        })
+    }
+}
 
 /// Exact review for replacing one per-entity group at its shared checkpoint.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -108,6 +150,77 @@ pub trait PostgresFeedPartitionCutover: Send + Sync {
 }
 
 impl PostgresFeedStore {
+    /// Arms the independently reviewed boundary for every source worker in one transaction.
+    /// Returns the number of members still below the boundary. Call again to check progress.
+    /// Ordinary scans and checkpoints respect the barrier until the approval expires.
+    pub async fn arm_repartition_drain(
+        &self,
+        plan: &PostgresFeedRepartitionPlan,
+    ) -> Result<usize, FeedError> {
+        let digest = plan.digest()?;
+        let mut tx = self.transaction().await?;
+        let admin = plan.admin_operation_id.as_uuid();
+        if let Some(saved) = cutover_receipt(&mut tx, admin).await? {
+            return if saved == digest {
+                Ok(0)
+            } else {
+                Err(FeedError::ResetNotAuthorized)
+            };
+        }
+        let sources = lock_sources(&mut tx, plan).await?;
+        let started = self
+            .check_cutover_review(&mut tx, plan, &digest, &sources)
+            .await?;
+        let existing: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT review_digest FROM aequora_feed_partition_drains WHERE admin_operation_id=$1",
+        )
+        .bind(admin)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        if let Some(existing) = existing {
+            if existing != digest {
+                return Err(FeedError::ResetNotAuthorized);
+            }
+        } else {
+            sqlx::query(
+                "INSERT INTO aequora_feed_partition_drains
+                 (admin_operation_id,boundary,authority_epoch,expires_ms,review_digest)
+                 VALUES ($1,$2,$3,$4,$5)",
+            )
+            .bind(admin)
+            .bind(number(plan.boundary.0)?)
+            .bind(number(plan.authority_epoch.get())?)
+            .bind(number(plan.expires_at_unix_ms)?)
+            .bind(digest.as_slice())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        }
+        let remaining = sources
+            .iter()
+            .filter(|source| source.cursor.sequence < plan.boundary)
+            .count();
+        // Updating the locked member rows also fences older repeatable-read snapshots.
+        sqlx::query(
+            "UPDATE aequora_feed_consumers SET partition_drain_id=$2
+             WHERE partition_group_id=$1 AND partition_drain_id IS DISTINCT FROM $2",
+        )
+        .bind(plan.source_group.as_uuid())
+        .bind(admin)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let finished = database_now(&mut tx).await?;
+        if finished >= plan.expires_at_unix_ms
+            || finished.saturating_sub(started) > sources[0].registration.batch.max_processing_ms
+        {
+            return Err(FeedError::ResetNotAuthorized);
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(remaining)
+    }
+
     /// Atomically installs new routing, retires old workers, and hands off the SQL projection.
     ///
     /// Every source member must be at the exact reviewed checkpoint. An exact retry returns
@@ -120,13 +233,7 @@ impl PostgresFeedStore {
         let digest = plan.digest()?;
         let mut tx = self.transaction().await?;
         let admin = plan.admin_operation_id.as_uuid();
-        let saved: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT review_digest FROM aequora_feed_partition_cutovers WHERE admin_operation_id=$1",
-        )
-        .bind(admin)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_error)?;
+        let saved = cutover_receipt(&mut tx, admin).await?;
         let cursors = replacement_cursors(plan);
         if let Some(saved) = saved {
             return if saved == digest {
@@ -135,35 +242,18 @@ impl PostgresFeedStore {
                 Err(FeedError::ResetNotAuthorized)
             };
         }
-        if plan.authority_id != self.authority.authority_id
-            || plan.authority_epoch != self.authority.epoch
-        {
-            return Err(FeedError::WrongEpochOrOrder);
-        }
-        let started = database_now(&mut tx).await?;
-        if started >= plan.expires_at_unix_ms {
-            return Err(FeedError::ResetNotAuthorized);
-        }
         let sources = lock_sources(&mut tx, plan).await?;
-        let template = &sources[0].registration;
-        if plan.members.len() > template.batch.max_concurrency {
-            return Err(FeedError::InvalidPartitioning);
+        if sources
+            .iter()
+            .any(|source| source.cursor.sequence != plan.boundary)
+        {
+            return Err(FeedError::CheckpointConflict);
         }
-        retention::lock_scope_floor(&mut tx, plan.tenant, plan.scope)
-            .await
-            .map_err(|error| store_error(&error))?;
-        let (floor, head) = journal::bounds(&mut tx, plan.tenant, plan.scope).await?;
-        if plan.boundary < floor || plan.boundary > head {
-            return Err(FeedError::MissingRecoveryBoundary);
-        }
-        recovery::verify_consumer_admin_review(
-            &mut tx,
-            admin,
-            &plan.authorized_by,
-            cutover_target(plan.tenant, plan.source_group.as_uuid(), &digest),
-        )
-        .await?;
+        let started = self
+            .check_cutover_review(&mut tx, plan, &digest, &sources)
+            .await?;
         let deadline = install_replacement(&mut tx, plan, &sources, &cursors, started).await?;
+        handoff_quarantine(&mut tx, plan, &sources).await?;
         let previous = sources
             .iter()
             .map(|source| {
@@ -184,7 +274,7 @@ impl PostgresFeedStore {
         {
             return Err(FeedError::ResetNotAuthorized);
         }
-        if finished.saturating_sub(started) > template.batch.max_processing_ms {
+        if finished.saturating_sub(started) > sources[0].registration.batch.max_processing_ms {
             return Err(FeedError::LimitExceeded(
                 "partition cutover processing time",
             ));
@@ -205,6 +295,59 @@ impl PostgresFeedStore {
         tx.commit().await.map_err(db_error)?;
         Ok(cursors)
     }
+
+    async fn check_cutover_review(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        plan: &PostgresFeedRepartitionPlan,
+        digest: &[u8; 32],
+        sources: &[ConsumerRow],
+    ) -> Result<u64, FeedError> {
+        if plan.authority_id != self.authority.authority_id
+            || plan.authority_epoch != self.authority.epoch
+        {
+            return Err(FeedError::WrongEpochOrOrder);
+        }
+        let now = database_now(tx).await?;
+        let id = plan.admin_operation_id.as_uuid();
+        if now >= plan.expires_at_unix_ms
+            || sources.iter().any(|source| {
+                source
+                    .active_drain(now)
+                    .is_some_and(|drain| drain.operation_id != id)
+            })
+        {
+            return Err(FeedError::ResetNotAuthorized);
+        }
+        retention::lock_scope_floor(tx, plan.tenant, plan.scope)
+            .await
+            .map_err(|error| store_error(&error))?;
+        let (floor, head) = journal::bounds(tx, plan.tenant, plan.scope).await?;
+        if plan.boundary > head || sources.iter().any(|source| source.cursor.sequence < floor) {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        recovery::verify_consumer_admin_review(
+            tx,
+            id,
+            &plan.authorized_by,
+            cutover_target(plan.tenant, plan.source_group.as_uuid(), digest),
+        )
+        .await?;
+        Ok(now)
+    }
+}
+
+async fn cutover_receipt(
+    tx: &mut Transaction<'_, Postgres>,
+    admin: Uuid,
+) -> Result<Option<Vec<u8>>, FeedError> {
+    sqlx::query_scalar(
+        "SELECT review_digest FROM aequora_feed_partition_cutovers WHERE admin_operation_id=$1",
+    )
+    .bind(admin)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_error)
 }
 
 async fn lock_sources(
@@ -230,7 +373,7 @@ async fn lock_sources(
             || current.registration.group_id != plan.source_group
             || current.cursor.authority_id != plan.authority_id
             || current.cursor.authority_epoch != plan.authority_epoch
-            || current.cursor.sequence != plan.boundary
+            || current.cursor.sequence > plan.boundary
             || current.bootstrap_snapshot.is_some()
             || !matches!(
                 current.registration.status,
@@ -248,18 +391,10 @@ async fn lock_sources(
         }
         sources.push(current);
     }
-    // An unresolved or historical quarantine record must not be abandoned by this path.
-    let quarantined: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM aequora_feed_quarantine WHERE consumer_id=ANY($1))",
-    )
-    .bind(&members)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db_error)?;
-    if quarantined {
-        return Err(FeedError::InvalidStatusTransition);
-    }
     let template = &sources[0].registration;
+    if plan.members.len() > template.batch.max_concurrency {
+        return Err(FeedError::InvalidPartitioning);
+    }
     for source in &sources {
         let mut registration = source.registration.clone();
         registration.consumer_id = template.consumer_id;
@@ -281,6 +416,121 @@ async fn lock_sources(
             .and_then(|member| routing.iter().position(|id| *id == member.partition))
     });
     Ok(sources)
+}
+
+async fn handoff_quarantine(
+    tx: &mut Transaction<'_, Postgres>,
+    plan: &PostgresFeedRepartitionPlan,
+    sources: &[ConsumerRow],
+) -> Result<(), FeedError> {
+    let ids = sources
+        .iter()
+        .map(|source| source.cursor.consumer_id.as_uuid())
+        .collect::<Vec<_>>();
+    let records: Vec<(Uuid, Uuid, Vec<u8>)> = sqlx::query_as(
+        "SELECT consumer_id,event_id,record FROM aequora_feed_quarantine
+         WHERE consumer_id=ANY($1) ORDER BY consumer_id,event_id LIMIT 257",
+    )
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    if records.len() > 256 {
+        return Err(FeedError::LimitExceeded("partition quarantine handoff"));
+    }
+    let replacements = plan
+        .members
+        .iter()
+        .map(|member| member.partition_id)
+        .collect::<Vec<_>>();
+    for (consumer_id, event_id, bytes) in records {
+        let mut record: ConsumerQuarantineRecord =
+            postcard::from_bytes(&bytes).map_err(|_| FeedError::CorruptJournalEvent)?;
+        record.validate()?;
+        if record.consumer_id.as_uuid() != consumer_id || record.event_id.as_uuid() != event_id {
+            return Err(FeedError::EventIdentityMismatch);
+        }
+        if matches!(
+            record.state,
+            QuarantineState::IgnoredWithAudit | QuarantineState::ResolvedByRebuild
+        ) {
+            continue;
+        }
+        if record.sequence <= plan.boundary {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        let source = sources
+            .iter()
+            .find(|source| source.cursor.consumer_id == record.consumer_id)
+            .ok_or(FeedError::InvalidPartitioning)?;
+        let event = quarantined_event(tx, source, record.sequence).await?;
+        if event.event_id != record.event_id
+            || event.payload_digest != record.payload_digest
+            || !partitions::selects_entity(
+                source.partition.as_ref(),
+                &source.registration,
+                plan.tenant,
+                event.entity,
+            )?
+        {
+            return Err(FeedError::EventIdentityMismatch);
+        }
+        let partition = partition_for_entity(
+            &source.registration,
+            plan.tenant,
+            event.entity,
+            &replacements,
+        )?;
+        let replacement = plan
+            .members
+            .iter()
+            .find(|member| member.partition_id == partition)
+            .ok_or(FeedError::InvalidPartitioning)?;
+        record.consumer_id = replacement.consumer_id;
+        record.state = QuarantineState::Pending;
+        sqlx::query(
+            "INSERT INTO aequora_feed_quarantine (consumer_id,event_id,record) VALUES ($1,$2,$3)",
+        )
+        .bind(record.consumer_id.as_uuid())
+        .bind(event_id)
+        .bind(encode(&record)?)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+async fn quarantined_event(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &ConsumerRow,
+    sequence: Sequence,
+) -> Result<ChangeFeedEvent, FeedError> {
+    let row = sqlx::query(
+        "SELECT event.*,ledger.operation_kind FROM aequora_sync_events AS event
+         LEFT JOIN aequora_applied_operations AS ledger
+           ON ledger.tenant_id=event.tenant_id AND ledger.operation_id=event.operation_id
+         WHERE event.tenant_id=$1 AND event.scope_id=$2 AND event.sequence=$3
+           AND octet_length(event.payload)<=$4",
+    )
+    .bind(source.tenant.as_uuid())
+    .bind(source.scope.as_uuid())
+    .bind(number(sequence.0)?)
+    .bind(
+        i64::try_from(
+            source
+                .registration
+                .batch
+                .max_bytes
+                .min(journal::MAX_SCAN_BYTES),
+        )
+        .map_err(|_| FeedError::ArithmeticOverflow)?,
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_error)?
+    .ok_or(FeedError::MissingRecoveryBoundary)?;
+    journal::decode_event(&row, source)
 }
 
 async fn install_replacement(
