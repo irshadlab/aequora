@@ -74,6 +74,19 @@ fn confirmed() -> ExternalOutcome {
 #[derive(Default)]
 struct Sink(Mutex<Vec<AuthoritativeResultOperation>>);
 
+struct LostResultReply<'a>(&'a Sink);
+
+#[async_trait::async_trait]
+impl AuthoritativeOperationSink for LostResultReply<'_> {
+    async fn submit_result(
+        &self,
+        operation: AuthoritativeResultOperation,
+    ) -> Result<(), SideEffectStoreError> {
+        self.0.submit_result(operation).await?;
+        Err(SideEffectStoreError::Unavailable)
+    }
+}
+
 #[async_trait::async_trait]
 impl AuthoritativeOperationSink for Sink {
     async fn submit_result(
@@ -229,6 +242,68 @@ async fn verify_result_replay(
     assert_ne!(operations[0].operation_id(), intent.operation_id);
     assert_eq!(operations[0].caused_by_operation_id, intent.operation_id);
     assert_eq!(operations[0].correlation_id, intent.correlation_id);
+    verify_queued_result_retry(store, intent, &operations[0]).await?;
+    Ok(())
+}
+
+async fn verify_queued_result_retry(
+    store: &PostgresSideEffectStore,
+    intent: &SideEffectIntent,
+    expected: &AuthoritativeResultOperation,
+) -> TestResult {
+    let tenant = intent.tenant_id;
+    let id = intent.intent_id;
+    assert!(
+        store
+            .queue_provider_result(tenant, id, |_| (1, vec![1]))
+            .await?
+    );
+    assert!(
+        !store
+            .queue_provider_result(tenant, id, |_| (1, vec![1]))
+            .await?
+    );
+    assert_eq!(
+        store
+            .queue_provider_result(tenant, id, |_| (1, vec![2]))
+            .await,
+        Err(SideEffectStoreError::IntentConflict)
+    );
+    let sink = Sink::default();
+    let first = store
+        .deliver_provider_result_page(tenant, None, 1, &LostResultReply(&sink))
+        .await?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].intent_id, id);
+    assert_eq!(first[0].result, Err(SideEffectStoreError::Unavailable));
+    assert_eq!(
+        store
+            .deliver_provider_result_page(tenant, Some(id), 1, &sink)
+            .await?
+            .len(),
+        0
+    );
+    assert_eq!(
+        store
+            .deliver_provider_result_page(TenantId::new(), None, 1, &sink)
+            .await?
+            .len(),
+        0
+    );
+    let retry = store
+        .deliver_provider_result_page(tenant, None, 1, &sink)
+        .await?;
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0].intent_id, id);
+    assert_eq!(retry[0].result, Ok(()));
+    assert_eq!(
+        store
+            .deliver_provider_result_page(tenant, None, 1, &sink)
+            .await?
+            .len(),
+        0
+    );
+    assert_eq!(sink.0.into_inner()?, [expected.clone(), expected.clone()]);
     Ok(())
 }
 
