@@ -869,14 +869,38 @@ pub fn partition_for(
             hasher.update(event.tenant_id.as_uuid().as_bytes());
         }
         ConsumerOrderingPolicy::PerEntity => {
-            hasher.update(event.tenant_id.as_uuid().as_bytes());
-            hasher.update(event.entity.entity_id.as_uuid().as_bytes());
+            return partition_for_entity(registration, event.tenant_id, event.entity, partitions);
         }
         ConsumerOrderingPolicy::Unordered => {
             hasher.update(event.event_id.as_uuid().as_bytes());
         }
     }
-    let bytes = hasher.finalize();
+    partition_index(hasher.finalize(), partitions)
+}
+
+/// Routes a snapshot entity with the same stable key as per-entity feed events.
+pub fn partition_for_entity(
+    registration: &ConsumerRegistration,
+    tenant: TenantId,
+    entity: EntityRef,
+    partitions: &[ConsumerPartitionId],
+) -> Result<ConsumerPartitionId, FeedError> {
+    if registration.ordering != ConsumerOrderingPolicy::PerEntity
+        || partitions.is_empty()
+        || partitions.len() > registration.batch.max_concurrency
+    {
+        return Err(FeedError::InvalidPartitioning);
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(tenant.as_uuid().as_bytes());
+    hasher.update(entity.entity_id.as_uuid().as_bytes());
+    partition_index(hasher.finalize(), partitions)
+}
+
+fn partition_index(
+    bytes: blake3::Hash,
+    partitions: &[ConsumerPartitionId],
+) -> Result<ConsumerPartitionId, FeedError> {
     let index = u64::from_le_bytes(
         bytes.as_bytes()[..8]
             .try_into()
@@ -1674,6 +1698,10 @@ mod tests {
         assert_eq!(
             partition_for(&registration, &first, &partitions),
             partition_for(&registration, &second, &partitions)
+        );
+        assert_eq!(
+            partition_for(&registration, &first, &partitions),
+            partition_for_entity(&registration, tenant, first.entity, &partitions)
         );
         registration.ordering = ConsumerOrderingPolicy::Global;
         assert_eq!(
