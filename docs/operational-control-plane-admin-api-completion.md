@@ -93,7 +93,8 @@ credentials. Those choices are intentionally outside a database-neutral library 
 the fail-closed contracts before mutating endpoints are enabled.
 Hosts compose the PostgreSQL store as both store and audit sink and invoke the synchronous
 service on a blocking executor via `AdminBlockingRuntime`. For reviewed feed snapshot and
-replay resets, skips, and retention pin renewals, `PostgresAdminStore::recover_feed_completion`
+replay resets, skips, retention pin renewals, and partition cutovers,
+`PostgresAdminStore::recover_feed_completion`
 reconstructs the exact reviewed target from the committed subsystem receipt. Recovery checks
 the actor, execution audit, and postcondition and commits completion and audit together.
 `postgres_feed` interrupts an action after the reset commits, rejects mismatched projection
