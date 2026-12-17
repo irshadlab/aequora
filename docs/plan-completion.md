@@ -144,6 +144,8 @@ The PostgreSQL gate runs when `AEQUORA_TEST_POSTGRES_URL` is set. The
 [hosted Neon qualification job](postgresql-neon-authority-completion.md#hosted-neon-qualification)
 requires both endpoint URLs and runs the authoritative transaction and Stoolap pairing tests
 against that database. Stoolap real-engine tests run in the normal all-feature workspace suite.
+The PostgreSQL witness and candidate CI databases also exercise
+[retryable restore preparation](authority-failover-timeline-epochs-fork-detection-completion.md#remaining--left--environment-gates).
 
 ## Historical verification record
 
