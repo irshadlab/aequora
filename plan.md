@@ -94,7 +94,7 @@ difference between framework behavior and completed integrations.
 | 4 | 13 | [Part 13](docs/data-provenance-auditability-explainability-completion.md) | `audit_contracts` | Deployment-specific indexes, archives, anchors and key rotation. Verify restore chains. |
 | 4 | 14 | [Part 14](docs/data-governance-retention-erasure-completion.md) | `governance_contracts` | Host retention, erasure, archive and key-destruction integrations. Verify registered surfaces. |
 | 4 | 15 | [Part 15](docs/cryptographic-integrity-key-management-e2e-completion.md) | `crypto_contracts` | KMS, HSM and OS keystore adapters and deployment custody, rotation and revocation evidence. |
-| 4 | 16 | [Part 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md) | `authority_contracts`, `postgres_epoch_witness` | PostgreSQL witness, serialized epoch reservation, and durable witnessed recovery implemented. Host promotion automation and failover/PITR drills remain. SQLite is on hold. |
+| 4 | 16 | [Part 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md) | `authority_contracts`, `postgres_epoch_witness` | PostgreSQL witnessed restore preparation binds exact approval and supports retry across witness and candidate commits. Physical failover, other promotion classes, and PITR drills remain. SQLite is on hold. |
 | 5 | 17 | [Part 17](docs/multi-region-read-single-writer-global-completion.md) | `regional_contracts` | Split sync pull is deferred. Regional topology and lag/partition acceptance remain. |
 | 5 | 18 | [Part 18](docs/backpressure-admission-fairness-overload-completion.md) | `aequora-authority admission`, `postgres_live`, `axum-server` | Axum load sampler, PostgreSQL pool pressure, permit-backed dispatch, and optional-work brownout implemented. Host pressure sources and worker execution remain. |
 | 5 | 19 | [Part 19](docs/performance-engineering-memory-architecture-completion.md) | `performance` | Target-specific memory, query plans and throughput baselines. |
@@ -146,8 +146,10 @@ difference between framework behavior and completed integrations.
   timeouts on the assigned backend inside each covered transaction. The
   [Neon qualification job](docs/postgresql-neon-authority-completion.md#hosted-neon-qualification)
   requires both test endpoints and exercises Tx B and the Stoolap recovery path.
-- Part 16 still needs deployment-specific promotion orchestration and witness provisioning. Part 18
-  still needs host-specific pressure sources and worker execution over the shared dispatch API.
+- Part 16 provides PostgreSQL witnessed restore orchestration. The deployment still needs
+  authenticated approvals, physical fencing and switchover, independent witness provisioning,
+  and other promotion-class orchestration. Part 18 still needs host-specific pressure sources
+  and worker execution over the shared dispatch API.
 - Part 23 still needs host runtime composition, scheduler and outbox polling policy,
   authenticated workflow event sources and timer delivery scheduling, concrete
   provider adapters and routing, and application command mappings for authoritative results.
