@@ -17,6 +17,9 @@ use crate::job_store::{PostgresJobStore, locked_lease, stored_job};
 
 mod provider;
 pub use provider::ProviderAttempt;
+mod result_queue;
+pub(crate) use result_queue::MIGRATION_0030;
+pub use result_queue::ProviderResultDelivery;
 
 pub(crate) const MIGRATION_0007: &str = "
 ALTER TABLE aequora_runtime_side_effect_intents
