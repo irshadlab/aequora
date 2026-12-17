@@ -717,6 +717,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "reviewed_feed_partition_cutovers",
         sql: feed_store::MIGRATION_0031,
     },
+    PostgresMigration {
+        version: 32,
+        name: "feed_partition_drain_barriers",
+        sql: feed_store::MIGRATION_0032,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
