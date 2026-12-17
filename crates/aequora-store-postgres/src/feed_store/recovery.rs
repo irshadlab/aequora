@@ -188,7 +188,7 @@ impl PostgresFeedStore {
         let cursor = snapshot.activate(snapshot.snapshot_sequence, None)?;
         insert_consumer(&mut tx, registration, tenant, scope, cursor).await?;
         let started = database_now(&mut tx).await?;
-        replace_projection(&mut tx, tenant, registration, &snapshot, projection).await?;
+        replace_projection(&mut tx, tenant, registration, &snapshot, None, projection).await?;
         verify_runtime(&mut tx, registration, started).await?;
         tx.commit().await.map_err(db_error)?;
         Ok(cursor)
@@ -249,6 +249,7 @@ impl PostgresFeedStore {
             current.tenant,
             &current.registration,
             &snapshot,
+            current.partition.as_ref(),
             projection,
         )
         .await?;
@@ -380,6 +381,7 @@ async fn replace_projection(
     tenant: TenantId,
     registration: &ConsumerRegistration,
     plan: &ConsumerRebuildPlan,
+    partition: Option<&super::partitions::PartitionMembership>,
     projection: &dyn PostgresFeedSnapshotProjection,
 ) -> Result<Option<[u8; 32]>, FeedError> {
     let (count, bytes, first, last): (i64, i64, Option<i64>, Option<i64>) = sqlx::query_as(
@@ -418,13 +420,15 @@ async fn replace_projection(
     .fetch_all(&mut **tx)
     .await
     .map_err(db_error)?;
-    let entities = rows
-        .iter()
-        .map(|row| {
+    let mut entities = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let entity =
             crate::snapshot_entity_from_row(row, row.try_get("payload").map_err(db_error)?)
-                .map_err(|_| FeedError::CorruptJournalEvent)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+                .map_err(|_| FeedError::CorruptJournalEvent)?;
+        if super::partitions::selects_entity(partition, registration, tenant, entity.entity)? {
+            entities.push(entity);
+        }
+    }
     // The snapshot descriptor is authoritative. The projector may verify additional digest evidence.
     let cursor = ConsumerCursor {
         consumer_id: plan.consumer_id,
