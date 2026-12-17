@@ -5,6 +5,12 @@ on:
   pull_request:
   schedule:
     - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      qualify_neon:
+        description: Run live tests against the configured disposable Neon database
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -250,14 +256,14 @@ jobs:
           --health-retries 12
     env:
       AEQUORA_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/aequora
-      AEQUORA_TEST_NEON_DIRECT_URL: ${{ secrets.AEQUORA_TEST_NEON_DIRECT_URL }}
-      AEQUORA_TEST_NEON_POOLED_URL: ${{ secrets.AEQUORA_TEST_NEON_POOLED_URL }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
-      - name: Exercise PostgreSQL and configured Neon transaction boundaries
-        run: cargo +stable test -p aequora-store-postgres --test postgres_live --locked
+      - name: Exercise PostgreSQL transaction boundaries
+        run: |
+          cargo +stable test -p aequora-store-postgres --test postgres_live --locked
+          cargo +stable test -p aequora-store-postgres --lib --locked tests::pooled_authority_timeouts_are_transaction_local -- --ignored --exact
       - name: Exercise the durable PostgreSQL epoch witness
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
@@ -267,7 +273,7 @@ jobs:
           docker exec "$POSTGRES_CONTAINER" createdb -U postgres aequora_witness
           docker exec "$POSTGRES_CONTAINER" createdb -U postgres aequora_recovery
           cargo +stable test -p aequora-store-postgres --test postgres_epoch_witness --locked
-      - name: Exercise Stoolap client through HTTP and Axum to PostgreSQL or Neon
+      - name: Exercise Stoolap client through HTTP and Axum to PostgreSQL
         run: cargo +stable test -p aequora --test database_neutrality_live --no-default-features --features axum,http-client,postgres,stoolap,testkit --locked
       - name: Exercise durable PostgreSQL jobs, workflows, and side effects
         env:
@@ -290,6 +296,33 @@ jobs:
         run: |
           docker exec "$POSTGRES_CONTAINER" createdb -U postgres aequora_feed
           cargo +stable test -p aequora-store-postgres --test postgres_feed --locked
+
+  neon:
+    name: Neon authority and Stoolap pairing
+    if: github.event_name == 'workflow_dispatch' && inputs.qualify_neon
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: neon-qualification
+      cancel-in-progress: false
+    steps:
+      - name: Require both Neon endpoints
+        env:
+          AEQUORA_TEST_NEON_DIRECT_URL: ${{ secrets.AEQUORA_TEST_NEON_DIRECT_URL }}
+          AEQUORA_TEST_NEON_POOLED_URL: ${{ secrets.AEQUORA_TEST_NEON_POOLED_URL }}
+        run: |
+          : "${AEQUORA_TEST_NEON_DIRECT_URL:?Configure the direct Neon test URL}"
+          : "${AEQUORA_TEST_NEON_POOLED_URL:?Configure the pooled Neon test URL}"
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Exercise the Neon Tx B contract and Stoolap recovery through HTTP
+        env:
+          AEQUORA_TEST_NEON_DIRECT_URL: ${{ secrets.AEQUORA_TEST_NEON_DIRECT_URL }}
+          AEQUORA_TEST_NEON_POOLED_URL: ${{ secrets.AEQUORA_TEST_NEON_POOLED_URL }}
+        run: |
+          cargo +stable test -p aequora-store-postgres --test postgres_live --locked neon_pooled_runtime_and_direct_migration_endpoints_are_real -- --ignored --exact
+          cargo +stable test -p aequora --test database_neutrality_live --no-default-features --features axum,http-client,postgres,stoolap,testkit --locked stoolap_client_to_neon_authority_over_http_is_real -- --ignored --exact
 
   artifact-gates:
     name: Fuzz, benchmark, and examples
