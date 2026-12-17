@@ -137,7 +137,9 @@ difference between framework behavior and completed integrations.
 
 ### Open repository and host integration
 
-- SQLite changes are on hold pending explicit authorization.
+- The active pairing is Stoolap local storage and PostgreSQL authority. SQLite is on hold.
+- The pairing test exercises a lost HTTP reply after Tx B, reopening the Stoolap outbox
+  for retry, and reopening again after Tx C. CI selects the five features needed for this lane.
 - Part 16 still needs deployment-specific promotion orchestration and witness provisioning. Part 18
   still needs host-specific pressure sources and worker execution over the shared dispatch API.
 - Part 23 still needs host runtime composition, scheduler and outbox polling policy,
