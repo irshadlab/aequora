@@ -50,6 +50,8 @@ proof at the journal floor in the same transaction as deletion.
 Eligible PostgreSQL feed checkpoints extend and commit the proof with the cursor.
 Single-scope per-entity partitions use independent durable cursors and one immutable routing set.
 Unordered groups register multiple same-tenant scopes atomically and retain independent offsets.
+Bounded archive passes publish and checkpoint one segment, compact within a requested
+boundary, and stop replay at the hot journal.
 
 [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the live
 PostgreSQL 18 verification for jobs, workflows, recurring schedule materialization, and typed
