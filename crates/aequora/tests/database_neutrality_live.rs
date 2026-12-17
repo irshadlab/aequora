@@ -18,18 +18,28 @@ use aequora_protocol::clock::TestClock;
 use aequora_protocol::conflict::RejectConflicts;
 use aequora_protocol::{OperationEnvelope, OperationKind, OperationMetadata, SessionMetadata};
 use aequora_server::{ExchangeService, SyncServer};
-use aequora_store::{EntityReader, OutboxState, OutboxStateStore, StoreError};
+use aequora_store::{
+    ChangeJournal, CursorStore, EntityReader, OutboxState, OutboxStateStore, StoreError,
+};
 use aequora_store_postgres::{PostgresPoolConfig, PostgresStore, SqlxPostgresBackend};
 use aequora_store_stoolap::{StoolapDatabase, StoolapStore};
 use aequora_testkit::AllowAllExecutor;
 use aequora_types::{
     ActorId, AuthorityId, AuthorityInstanceId, DeviceId, EntityId, EntityRef, EntityType,
-    HybridTimestamp, NodeId, OperationId, ProtocolVersion, SchemaVersion, SessionId, SyncScopeId,
-    TenantId,
+    HybridTimestamp, NodeId, OperationId, ProtocolVersion, SchemaVersion, Sequence, SessionId,
+    SyncScopeId, TenantId,
 };
-use axum::Extension;
+use axum::{
+    Extension,
+    extract::{Request, State},
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+};
 use reqwest::Url;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 #[tokio::test]
@@ -91,7 +101,7 @@ async fn exercise_database_independent_stack(
         metadata: OperationMetadata::default(),
     };
 
-    let (_directory, local_backend) = prepare_local_database(&operation, scope, &payload)?;
+    let directory = prepare_local_database(&operation, scope, &payload)?;
 
     let authority = Arc::new(PostgresStore::new(backend));
     authority.backend().health_check().await?;
@@ -127,18 +137,19 @@ async fn exercise_database_independent_stack(
             AuthorityPromotionPolicy::default(),
         )),
     );
-    let app = router(service, 1024 * 1024).layer(Extension(auth));
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let app =
+        router(service, 1024 * 1024)
+            .layer(Extension(auth))
+            .layer(middleware::from_fn_with_state(
+                interrupted.clone(),
+                interrupt_first_reply,
+            ));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let address = listener.local_addr()?;
     let server_task = tokio::spawn(async move { axum::serve(listener, app).await });
 
     let base_url = Url::parse(&format!("http://{address}/"))?;
-    let transport = HttpTransport::new(
-        reqwest::Client::builder(),
-        &base_url,
-        NoRequestHeaders,
-        HttpTransportConfig::default(),
-    )?;
     let session = SessionMetadata {
         session_id: SessionId::new(),
         device_id: device,
@@ -147,29 +158,136 @@ async fn exercise_database_independent_stack(
         scope_id: scope,
         partitions: Vec::new(),
     };
-    let engine = ClientSyncEngine::new(
-        StoolapStore::new(local_backend),
-        transport,
-        ClientConfig::new(session),
-    );
-    let outcome = engine.run_once().await?;
-
-    assert_eq!(outcome.acknowledged, 1);
-    verify_reconciled(&engine, &authority, &operation, scope, &payload).await?;
+    let result = exercise_lost_reply(
+        &directory,
+        &base_url,
+        session,
+        &interrupted,
+        &authority,
+        &operation,
+    )
+    .await;
 
     server_task.abort();
     let _server_result = server_task.await;
+    result
+}
+
+type PersistentClient = ClientSyncEngine<StoolapStore<StoolapDatabase>, HttpTransport>;
+
+async fn interrupt_first_reply(
+    State(interrupted): State<Arc<AtomicBool>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let response = next.run(request).await;
+    if response.status().is_success() && !interrupted.swap(true, Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    response
+}
+
+async fn exercise_lost_reply(
+    directory: &tempfile::TempDir,
+    base_url: &Url,
+    session: SessionMetadata,
+    interrupted: &AtomicBool,
+    authority: &PostgresStore<SqlxPostgresBackend>,
+    operation: &OperationEnvelope,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let scope = session.scope_id;
+    let engine = open_client(directory, base_url, session.clone())?;
+    assert!(matches!(
+        engine.run_once().await,
+        Err(aequora_client::ClientError::Transport(_))
+    ));
+    assert!(interrupted.load(Ordering::SeqCst));
+    assert_eq!(
+        engine
+            .store()
+            .operation_state(operation.operation_id)
+            .await?,
+        Some(OutboxState::Retry)
+    );
+    assert_eq!(engine.store().load_cursor(scope).await?, None);
+    let first = only_change(authority, operation, scope).await?;
+    drop(engine);
+
+    let engine = open_client(directory, base_url, session.clone())?;
+    assert_eq!(
+        engine
+            .store()
+            .operation_state(operation.operation_id)
+            .await?,
+        Some(OutboxState::Retry)
+    );
+    assert_eq!(engine.store().load_cursor(scope).await?, None);
+    assert_eq!(engine.run_once().await?.acknowledged, 1);
+    verify_reconciled(&engine, authority, operation, scope, &operation.payload).await?;
+    assert_eq!(only_change(authority, operation, scope).await?, first);
+    let cursor = engine
+        .store()
+        .load_cursor(scope)
+        .await?
+        .ok_or("missing reconciled cursor")?;
+    assert_eq!(cursor.sequence, Sequence(1));
+    drop(engine);
+
+    let reopened = open_client(directory, base_url, session)?;
+    verify_reconciled(&reopened, authority, operation, scope, &operation.payload).await?;
+    assert_eq!(reopened.store().load_cursor(scope).await?, Some(cursor));
+    assert_eq!(reopened.run_once().await?.acknowledged, 0);
+    assert_eq!(only_change(authority, operation, scope).await?, first);
     Ok(())
+}
+
+async fn only_change(
+    authority: &PostgresStore<SqlxPostgresBackend>,
+    operation: &OperationEnvelope,
+    scope: SyncScopeId,
+) -> Result<aequora_types::EventId, Box<dyn std::error::Error>> {
+    let page = authority
+        .read_changes_after(operation.tenant_id, scope, Sequence(0), 2, 4096)
+        .await?;
+    assert_eq!(page.journal_head, Sequence(1));
+    assert_eq!(page.changes.len(), 1);
+    assert_eq!(page.changes[0].operation_id, operation.operation_id);
+    Ok(page.changes[0].event_id)
+}
+
+fn open_client(
+    directory: &tempfile::TempDir,
+    base_url: &Url,
+    session: SessionMetadata,
+) -> Result<PersistentClient, Box<dyn std::error::Error>> {
+    let backend = StoolapDatabase::open(&local_dsn(directory))?;
+    let transport = HttpTransport::new(
+        reqwest::Client::builder(),
+        base_url,
+        NoRequestHeaders,
+        HttpTransportConfig::default(),
+    )?;
+    let mut config = ClientConfig::new(session);
+    config.retry.initial_delay = Duration::ZERO;
+    config.retry.max_delay = Duration::ZERO;
+    Ok(ClientSyncEngine::new(
+        StoolapStore::new(backend),
+        transport,
+        config,
+    ))
+}
+
+fn local_dsn(directory: &tempfile::TempDir) -> String {
+    format!("file://{}", directory.path().join("client").display())
 }
 
 fn prepare_local_database(
     operation: &OperationEnvelope,
     scope: SyncScopeId,
     payload: &[u8],
-) -> Result<(tempfile::TempDir, StoolapDatabase), Box<dyn std::error::Error>> {
+) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))?;
-    let dsn = format!("file://{}", directory.path().join("client").display());
-    let backend = StoolapDatabase::open(&dsn)?;
+    let backend = StoolapDatabase::open(&local_dsn(&directory))?;
     backend.transact_local_mutation(operation, |transaction| {
         transaction
             .execute(
@@ -184,7 +302,7 @@ fn prepare_local_database(
             .map_err(|error| StoreError::transient(error.to_string()))?;
         Ok(())
     })?;
-    Ok((directory, backend))
+    Ok(directory)
 }
 
 async fn verify_reconciled(
