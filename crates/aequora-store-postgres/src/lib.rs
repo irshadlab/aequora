@@ -1256,7 +1256,9 @@ impl SqlxPostgresBackend {
                 SET authority_epoch=$1,authority_instance_id=$2,role=$3,fence_token=$4,
                     runtime_mode=$5,promotion_class=$6,transition_id=$7,updated_at_unix_ms=$8
               WHERE singleton=TRUE AND authority_id=$9 AND authority_epoch=$10
-                AND authority_instance_id=$11 AND fence_token=$12 AND transition_id=$13",
+                AND authority_instance_id=$11 AND fence_token=$12 AND transition_id=$13
+                AND role=$14 AND runtime_mode=$15 AND promotion_class=$16
+                AND updated_at_unix_ms=$17",
         )
         .bind(to_i64(replacement.epoch.get(), "authority epoch")?)
         .bind(replacement.instance_id.as_uuid())
@@ -1280,6 +1282,13 @@ impl SqlxPostgresBackend {
             "expected authority fence token",
         )?)
         .bind(expected.transition_id.as_uuid())
+        .bind(authority_role_name(expected.role))
+        .bind(runtime_mode_name(expected.runtime_mode))
+        .bind(promotion_class_name(expected.last_promotion_class))
+        .bind(to_i64(
+            expected.updated_at_unix_ms,
+            "expected authority update timestamp",
+        )?)
         .execute(&mut *transaction)
         .await
         .map_err(postgres_error)?;
