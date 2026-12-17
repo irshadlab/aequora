@@ -42,7 +42,7 @@ pub use recovery::{
     skip_reset_target, snapshot_reset_target,
 };
 pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012, MIGRATION_0014, MIGRATION_0016};
-pub(crate) use repartition::MIGRATION_0031;
+pub(crate) use repartition::{MIGRATION_0031, MIGRATION_0032};
 pub use repartition::{PostgresFeedPartitionCutover, PostgresFeedRepartitionPlan};
 pub use retention::{RetentionPinBoundary, RetentionPinRenewal};
 pub(crate) use scope_groups::MIGRATION_0028;
@@ -97,6 +97,7 @@ struct ConsumerRow {
     token: u64,
     bootstrap_snapshot: Option<aequora_types::SnapshotId>,
     partition: Option<partitions::PartitionMembership>,
+    partition_drain: Option<repartition::PartitionDrain>,
 }
 
 impl PostgresFeedStore {
@@ -310,8 +311,12 @@ impl PostgresFeedStore {
     }
 
     async fn load_consumer(&self, consumer: ConsumerId) -> Result<Option<ConsumerRow>, FeedError> {
-        sqlx::query("SELECT member.*,groups.partition_ids FROM aequora_feed_consumers AS member
+        sqlx::query("SELECT member.*,groups.partition_ids,
+                    drain.boundary AS drain_boundary,drain.expires_ms AS drain_expires_ms,
+                    drain.authority_epoch AS drain_epoch
+            FROM aequora_feed_consumers AS member
             LEFT JOIN aequora_feed_partition_groups AS groups ON groups.group_id=member.partition_group_id
+            LEFT JOIN aequora_feed_partition_drains AS drain ON drain.admin_operation_id=member.partition_drain_id
             WHERE member.consumer_id=$1")
             .bind(consumer.as_uuid())
             .fetch_optional(&self.pool)
@@ -331,6 +336,12 @@ async fn apply_projection_checkpoint(
     batch: &FeedBatch,
     projection: Option<&dyn PostgresFeedProjection>,
 ) -> Result<ConsumerCursor, FeedError> {
+    if current
+        .active_drain(started)
+        .is_some_and(|drain| batch.through() > drain.boundary)
+    {
+        return Err(FeedError::CheckpointConflict);
+    }
     let target = ConsumerCursor {
         sequence: batch.through(),
         ..current.cursor
@@ -600,8 +611,12 @@ async fn lock_consumer(
     tx: &mut Transaction<'_, Postgres>,
     id: ConsumerId,
 ) -> Result<ConsumerRow, FeedError> {
-    let row = sqlx::query("SELECT member.*,groups.partition_ids FROM aequora_feed_consumers AS member
+    let row = sqlx::query("SELECT member.*,groups.partition_ids,
+                    drain.boundary AS drain_boundary,drain.expires_ms AS drain_expires_ms,
+                    drain.authority_epoch AS drain_epoch
+            FROM aequora_feed_consumers AS member
             LEFT JOIN aequora_feed_partition_groups AS groups ON groups.group_id=member.partition_group_id
+            LEFT JOIN aequora_feed_partition_drains AS drain ON drain.admin_operation_id=member.partition_drain_id
             WHERE member.consumer_id=$1 FOR UPDATE OF member")
         .bind(id.as_uuid())
         .fetch_optional(&mut **tx)
@@ -653,6 +668,7 @@ fn decode_consumer(row: &PgRow) -> Result<ConsumerRow, FeedError> {
         lease,
         token,
         partition,
+        partition_drain: repartition::decode_drain(row)?,
         bootstrap_snapshot: row
             .try_get::<Option<uuid::Uuid>, _>("bootstrap_snapshot_id")
             .map_err(db_error)?
