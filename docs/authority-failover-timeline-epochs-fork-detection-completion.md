@@ -66,11 +66,27 @@ The governing specification is [Part 16](../sys-arch/16-authority-failover-timel
 
 ## Remaining / Left & Environment Gates
 
-**Repository and host integration.** The PostgreSQL reference witness owns serialized allocation
-and restore state transitions. The host still supplies operator approval and stable operation
-identities, infrastructure automation for physical fencing, an independent production witness
-deployment, and its refresh schedule and credential policy. SQLite store-wide epoch trust is
-on hold pending explicit authorization.
+**Repository and host integration.** `epoch_witness::prepare_restore_promotion` accepts a
+`RestorePromotionApproval` for a PostgreSQL candidate, including one using Neon. It checks
+the explicit loss acknowledgement and external fencing evidence before reserving an epoch.
+The independent witness binds the approval operation ID and baseline to the exact promotion
+plan. The candidate compares the full expected authority state and commits the new fence and
+immutable manifest together in read-only verification mode. A retry uses the same approval,
+epoch, and transition identity. On an ambiguous candidate write, it checks the durable manifest
+and authority state. `complete_restore_recovery` separately checks verified recovery and the
+current witness before enabling writes.
+
+Run `epoch_witness::install` against the existing witness before using this orchestration API.
+The migration preserves existing reservations. The host still owns approval authentication,
+physical fencing and switchover, the independent witness deployment, and its refresh schedule
+and credential policy. This API covers restored timelines. Deployment automation for lossless
+and other promotion classes remains open. SQLite store-wide epoch trust is on hold.
+
+**Executable evidence.** `postgres_epoch_witness::witnessed_restore_keeps_the_database_fence_through_tx_b`
+injects a failed candidate write after successful witness reservation. It then verifies that the
+exact approval can resume, changed input fails, concurrent retries return one transition,
+verification is required before activation, and the old token cannot write. The existing CI
+PostgreSQL job supplies the witness and candidate database URLs for this suite.
 
 **Environment.** Run the old-writer fence, restore/PITR, rollback-witness, ambiguous-ACK recovery,
 and fork-quarantine drills against the intended infrastructure. The [Part 17 report](multi-region-read-single-writer-global-completion.md)
