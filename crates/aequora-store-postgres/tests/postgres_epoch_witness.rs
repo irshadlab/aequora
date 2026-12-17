@@ -1,12 +1,13 @@
 use aequora_authority::{
-    AuthorityCommitContext, AuthorityController, AuthorityError, AuthorityPromotionPolicy,
-    AuthorityRole, AuthorityRuntimeMode, AuthorityState, PromotionClass, PromotionEvidence,
-    PromotionRequest, RecoveryVerification, TransitionReason,
+    AuthorityCommitContext, AuthorityController, AuthorityError, AuthorityPromotionPlan,
+    AuthorityPromotionPolicy, AuthorityRole, AuthorityRuntimeMode, AuthorityState, PromotionClass,
+    PromotionEvidence, PromotionRequest, RecoveryVerification, TransitionReason,
 };
 use aequora_protocol::ChangeKind;
 use aequora_store::{CommitOperation, CommitOutcome};
 use aequora_store_postgres::epoch_witness::{
-    PostgresEpochWitness, install, record_epoch, reserve_next_epoch,
+    PostgresEpochWitness, RestorePromotionApproval, install, prepare_restore_promotion,
+    record_epoch, reserve_next_epoch,
 };
 use aequora_store_postgres::{PostgresBackend, SqlxPostgresBackend};
 use aequora_types::{
@@ -155,25 +156,40 @@ async fn witnessed_restore_keeps_the_database_fence_through_tx_b()
 
     let highest = AuthorityEpoch::new(3)?;
     record_epoch(&pool, id, highest).await?;
-    let epoch = reserve_next_epoch(&pool, id, OperationId::new(), highest).await?;
+    let approval = RestorePromotionApproval {
+        operation_id: OperationId::new(),
+        expected_witness_epoch: highest,
+        plan: AuthorityPromotionPlan {
+            current: old,
+            policy: AuthorityPromotionPolicy::default(),
+            request: restore_request(),
+            old_final_sequence: Some(Sequence(1)),
+            new_base_sequence: Sequence(1),
+        },
+    };
+    let epoch = verify_restore_approval_retry(&backend, &pool, &mut witness, approval).await?;
     witness.refresh().await?;
-    let outcome = controller.promote_to_recorded_epoch(
+    let provisional = controller.promote_to_recorded_epoch(
         restore_request(),
         Some(Sequence(1)),
         Sequence(1),
         epoch,
     )?;
-    let mut wrong_origin = outcome.transition;
+    let mut wrong_origin = provisional.transition;
     wrong_origin.old_epoch = AuthorityEpoch::new(2)?;
     assert!(
         backend
-            .record_restore_epoch_transition(old, outcome.state, wrong_origin)
+            .record_restore_epoch_transition(old, provisional.state, wrong_origin)
             .await
             .is_err()
     );
-    backend
-        .record_restore_epoch_transition(old, outcome.state, outcome.transition)
-        .await?;
+    let (first, retry) = tokio::join!(
+        prepare_restore_promotion(&backend, &pool, approval),
+        prepare_restore_promotion(&backend, &pool, approval),
+    );
+    let outcome = first?;
+    assert_eq!(retry?, outcome);
+    assert_eq!(outcome.state.epoch, epoch);
     assert_eq!(backend.load_authority_state().await?, Some(outcome.state));
     assert!(
         backend
@@ -205,6 +221,11 @@ async fn witnessed_restore_keeps_the_database_fence_through_tx_b()
         serving
     );
     assert_eq!(backend.load_authority_state().await?, Some(serving));
+    assert_eq!(
+        prepare_restore_promotion(&backend, &pool, approval).await?,
+        outcome
+    );
+    assert_eq!(backend.load_authority_state().await?, Some(serving));
     let new_controller = AuthorityController::new(serving, AuthorityPromotionPolicy::default())
         .with_epoch_registry(witness.registry());
     let result = backend
@@ -212,6 +233,63 @@ async fn witnessed_restore_keeps_the_database_fence_through_tx_b()
         .await?;
     assert!(matches!(result, CommitOutcome::Applied(_)));
     Ok(())
+}
+
+async fn verify_restore_approval_retry(
+    backend: &SqlxPostgresBackend,
+    pool: &sqlx::PgPool,
+    witness: &mut PostgresEpochWitness,
+    approval: RestorePromotionApproval,
+) -> Result<AuthorityEpoch, Box<dyn std::error::Error>> {
+    let mut unfenced = approval;
+    unfenced.plan.request.evidence.old_primary_externally_fenced = false;
+    assert!(
+        prepare_restore_promotion(backend, pool, unfenced)
+            .await
+            .is_err()
+    );
+    let mut overflow = approval;
+    overflow.plan.new_base_sequence = Sequence(u64::MAX);
+    assert!(
+        prepare_restore_promotion(backend, pool, overflow)
+            .await
+            .is_err()
+    );
+    assert_eq!(witness.refresh().await?, approval.expected_witness_epoch);
+
+    sqlx::query(
+        "ALTER TABLE aequora_authority_state ADD CONSTRAINT test_restore_failure
+         CHECK (authority_epoch < 4)",
+    )
+    .execute(backend.pool())
+    .await?;
+    assert!(
+        prepare_restore_promotion(backend, pool, approval)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        backend.load_authority_state().await?,
+        Some(approval.plan.current)
+    );
+    let epoch = AuthorityEpoch::new(4)?;
+    assert_eq!(witness.refresh().await?, epoch);
+    sqlx::query("ALTER TABLE aequora_authority_state DROP CONSTRAINT test_restore_failure")
+        .execute(backend.pool())
+        .await?;
+
+    let mut changed = approval;
+    changed.plan.new_base_sequence = Sequence(2);
+    assert!(
+        prepare_restore_promotion(backend, pool, changed)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        backend.load_authority_state().await?,
+        Some(approval.plan.current)
+    );
+    Ok(epoch)
 }
 
 async fn verify_tx_b_holds_the_authority_lock(
