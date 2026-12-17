@@ -53,6 +53,11 @@ not claim unexecuted target certification or platform secure-key integration.
 
 ## Completed verification
 
+The PostgreSQL pairing suite uses a file-backed Stoolap client and replaces the first successful
+HTTP response with a transient failure. It checks that the original outbox item remains retryable
+after reopening, retries its original operation ID, and verifies the terminal result and cursor
+after a second reopen. PostgreSQL must retain exactly one journal event for the operation.
+
 Verified on 2026-11-28 for the Stoolap 0.5.1 upgrade:
 
 - `cargo test --locked -p aequora-store-stoolap` passed all 28 adapter tests.
