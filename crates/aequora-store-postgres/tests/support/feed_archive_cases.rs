@@ -111,46 +111,11 @@ pub(super) async fn verify(
         backend.compact_journal(tenant, scope, Sequence(2)).await?,
         0
     );
-    let archive = feed
-        .prepare_archive(cursor, &surface, registration.batch)
-        .await?
-        .ok_or("archive missing")?;
-    let batch = archive.batch();
-    assert_eq!(batch.events.len(), 2);
     let objects = Objects::default();
-    let proof = archive.publish(&objects).await?;
-    archive.publish(&objects).await?;
-    let proposed = ConsumerCursor {
-        sequence: batch.through(),
-        ..cursor
-    };
-    assert_eq!(
-        feed.read_archived_prefix(proposed, &surface, &objects)
-            .await,
-        Err(FeedError::MissingRecoveryBoundary),
-    );
-    assert_eq!(feed.cursor(cursor.consumer_id).await?, Some(cursor));
-    let lease = feed
-        .claim(cursor.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
-        .await?;
-    let request = ack(cursor, batch, &lease);
-    let end = feed
-        .checkpoint_archive(request, batch, &lease, &proof)
-        .await?;
+    let end =
+        verify_archive_publication(&feed, cursor, &surface, registration.batch, &objects).await?;
     let reopened = PostgresFeedStore::new(backend.pool().clone(), authority);
     assert_eq!(reopened.cursor(cursor.consumer_id).await?, Some(end));
-    assert_eq!(
-        reopened
-            .read_archived_prefix(end, &surface, &objects)
-            .await?,
-        batch.events
-    );
-    assert!(matches!(
-        reopened
-            .checkpoint_archive(ack(cursor, batch, &lease), batch, &lease, &proof)
-            .await,
-        Err(FeedError::CheckpointConflict)
-    ));
     let other_residency = ConsumerStorageSurface {
         residency_policy_id: Some("other-region-policy".to_owned()),
         ..surface.clone()
@@ -173,6 +138,65 @@ pub(super) async fn verify(
     .await?;
     verify_archive_gap(backend, authority).await?;
     Ok(())
+}
+
+async fn verify_archive_publication(
+    feed: &PostgresFeedStore,
+    cursor: ConsumerCursor,
+    surface: &ConsumerStorageSurface,
+    limits: BatchLimits,
+    objects: &Objects,
+) -> TestResult<ConsumerCursor> {
+    let archive = feed
+        .prepare_archive(cursor, surface, limits)
+        .await?
+        .ok_or("archive missing")?;
+    let batch = archive.batch();
+    assert_eq!(batch.events.len(), 2);
+    let proof = archive.publish(objects).await?;
+    archive.publish(objects).await?;
+    let proposed = ConsumerCursor {
+        sequence: batch.through(),
+        ..cursor
+    };
+    assert_eq!(
+        feed.read_archived_prefix(proposed, surface, objects).await,
+        Err(FeedError::MissingRecoveryBoundary),
+    );
+    assert_eq!(feed.cursor(cursor.consumer_id).await?, Some(cursor));
+    let lease = feed
+        .claim(cursor.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
+        .await?;
+    let stale = ConsumerLease {
+        worker_id: ConsumerWorkerId::new(),
+        ..lease
+    };
+    assert_eq!(
+        feed.archive_next_prefix(cursor, &stale, surface, limits, objects)
+            .await,
+        Err(FeedError::StaleWorker)
+    );
+    let end = feed
+        .archive_next_prefix(cursor, &lease, surface, limits, objects)
+        .await?
+        .ok_or("archive pass did not checkpoint")?;
+    assert_eq!(end, proposed);
+    assert_eq!(
+        feed.archive_next_prefix(end, &lease, surface, limits, objects)
+            .await?,
+        None
+    );
+    assert_eq!(feed.cursor(cursor.consumer_id).await?, Some(end));
+    assert_eq!(
+        feed.read_archived_prefix(end, surface, objects).await?,
+        batch.events
+    );
+    assert!(matches!(
+        feed.checkpoint_archive(ack(cursor, batch, &lease), batch, &lease, &proof)
+            .await,
+        Err(FeedError::CheckpointConflict)
+    ));
+    Ok(end)
 }
 
 async fn verify_archive_gap(
@@ -248,39 +272,7 @@ async fn verify_archive_compaction(
     let wrong_scope = feed
         .register(&registration(tenant)?, tenant, SyncScopeId::new())
         .await?;
-    {
-        let mut object = objects.0.lock().map_err(|_| "test object lock")?;
-        object.as_mut().ok_or("test object missing")?.1[0] ^= 1;
-    }
-    assert_eq!(
-        feed.read_archived_prefix(end, surface, objects).await,
-        Err(FeedError::ArchiveVerificationFailed)
-    );
-    assert_eq!(feed.cursor(start.consumer_id).await?, Some(end));
-    assert_eq!(
-        feed.compact_archived_journal(end, surface, objects).await,
-        Err(FeedError::ArchiveVerificationFailed)
-    );
-    {
-        let mut object = objects.0.lock().map_err(|_| "test object lock")?;
-        object.as_mut().ok_or("test object missing")?.1[0] ^= 1;
-    }
-    assert_eq!(
-        backend.minimum_retained_cursor(tenant, scope).await?,
-        Sequence(0)
-    );
-    assert_eq!(
-        feed.compact_archived_journal(end, surface, objects).await?,
-        2
-    );
-    assert_eq!(
-        backend.minimum_retained_cursor(tenant, scope).await?,
-        end.sequence
-    );
-    assert_eq!(
-        feed.compact_archived_journal(end, surface, objects).await?,
-        0
-    );
+    verify_bounded_compaction(backend, feed, surface, objects, end, location).await?;
     assert_eq!(
         feed.read_next_archived_prefix(start, surface, objects)
             .await?,
@@ -319,6 +311,67 @@ async fn verify_archive_compaction(
     Ok(())
 }
 
+async fn verify_bounded_compaction(
+    backend: &SqlxPostgresBackend,
+    feed: &PostgresFeedStore,
+    surface: &ConsumerStorageSurface,
+    objects: &Objects,
+    end: ConsumerCursor,
+    location: (TenantId, SyncScopeId),
+) -> TestResult {
+    let (tenant, scope) = location;
+    {
+        let mut object = objects.0.lock().map_err(|_| "test object lock")?;
+        object.as_mut().ok_or("test object missing")?.1[0] ^= 1;
+    }
+    assert_eq!(
+        feed.read_archived_prefix(end, surface, objects).await,
+        Err(FeedError::ArchiveVerificationFailed)
+    );
+    assert_eq!(feed.cursor(end.consumer_id).await?, Some(end));
+    assert_eq!(
+        feed.compact_next_archived_prefix(end.consumer_id, end.sequence, surface, objects)
+            .await,
+        Err(FeedError::ArchiveVerificationFailed)
+    );
+    {
+        let mut object = objects.0.lock().map_err(|_| "test object lock")?;
+        object.as_mut().ok_or("test object missing")?.1[0] ^= 1;
+    }
+    assert_eq!(
+        backend.minimum_retained_cursor(tenant, scope).await?,
+        Sequence(0)
+    );
+    assert_eq!(
+        feed.compact_next_archived_prefix(end.consumer_id, Sequence(1), surface, objects)
+            .await?,
+        Some(1)
+    );
+    assert_eq!(
+        backend.minimum_retained_cursor(tenant, scope).await?,
+        Sequence(1)
+    );
+    assert_eq!(
+        feed.compact_next_archived_prefix(end.consumer_id, end.sequence, surface, objects)
+            .await?,
+        Some(1)
+    );
+    assert_eq!(
+        backend.minimum_retained_cursor(tenant, scope).await?,
+        end.sequence
+    );
+    assert_eq!(
+        feed.compact_next_archived_prefix(end.consumer_id, end.sequence, surface, objects)
+            .await?,
+        None
+    );
+    assert_eq!(
+        feed.compact_archived_journal(end, surface, objects).await?,
+        0
+    );
+    Ok(())
+}
+
 async fn verify_archive_replay(
     feed: &PostgresFeedStore,
     end: ConsumerCursor,
@@ -332,6 +385,23 @@ async fn verify_archive_replay(
         .await?;
     let incomplete = Projection { fail: true };
     let complete = Projection { fail: false };
+    let missing_surface = ConsumerStorageSurface {
+        consumer_id: start.consumer_id,
+        ..surface.clone()
+    };
+    assert_eq!(
+        feed.replay_next_archived_prefix(
+            start.consumer_id,
+            start,
+            &lease,
+            &missing_surface,
+            objects,
+            &complete,
+        )
+        .await,
+        Err(FeedError::MissingRecoveryBoundary)
+    );
+    assert_eq!(feed.cursor(start.consumer_id).await?, Some(start));
     // The first archived event is excluded by the target's operation-kind filter.
     let middle = feed
         .replay_archived_prefix(end, start, &lease, surface, objects, &incomplete)
