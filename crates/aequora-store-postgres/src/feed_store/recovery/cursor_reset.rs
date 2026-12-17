@@ -215,7 +215,7 @@ impl PostgresFeedStore {
         }
         let finished = verify_runtime(&mut tx, &current.registration, now).await?;
         plan.validate(&current.registration.authorization, finished)?;
-        apply_reset_cursor(&mut tx, &current.registration, cursor).await?;
+        apply_reset_cursor(&mut tx, &current, cursor).await?;
         write_receipt(&mut tx, plan, admin, &bytes, cursor, evidence, finished).await?;
         tx.commit().await.map_err(db_error)?;
         Ok(cursor)
