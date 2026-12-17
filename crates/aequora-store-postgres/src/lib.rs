@@ -702,6 +702,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "durable_feed_scope_groups",
         sql: feed_store::MIGRATION_0028,
     },
+    PostgresMigration {
+        version: 29,
+        name: "pending_workflow_timer_discovery",
+        sql: workflow_store::MIGRATION_0029,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
@@ -1608,12 +1613,25 @@ impl SqlxPostgresBackend {
         registry: Arc<dyn ExternalEpochRegistry>,
         updated_at_unix_ms: u64,
     ) -> Result<AuthorityState, StoreError> {
+        if expected.last_promotion_class != PromotionClass::RestoredTimeline {
+            return Err(corrupt("invalid authority state for restore completion"));
+        }
+        self.complete_authority_recovery(expected, verification, registry, updated_at_unix_ms)
+            .await
+    }
+
+    async fn complete_authority_recovery(
+        &self,
+        expected: AuthorityState,
+        verification: RecoveryVerification,
+        registry: Arc<dyn ExternalEpochRegistry>,
+        updated_at_unix_ms: u64,
+    ) -> Result<AuthorityState, StoreError> {
         if expected.role != AuthorityRole::Primary
             || expected.runtime_mode != AuthorityRuntimeMode::ReadOnlyVerification
-            || expected.last_promotion_class != PromotionClass::RestoredTimeline
             || updated_at_unix_ms < expected.updated_at_unix_ms
         {
-            return Err(corrupt("invalid authority state for restore completion"));
+            return Err(corrupt("invalid authority state for recovery completion"));
         }
         let controller = AuthorityController::new(expected, AuthorityPromotionPolicy::default())
             .with_epoch_registry(registry);
@@ -1628,7 +1646,7 @@ impl SqlxPostgresBackend {
              WHERE singleton=TRUE AND authority_id=$2 AND authority_epoch=$3
                AND authority_instance_id=$4 AND fence_token=$5 AND transition_id=$6
                AND role='primary' AND runtime_mode='read_only_verification'
-               AND promotion_class='restored_timeline' AND updated_at_unix_ms=$7",
+               AND promotion_class=$7 AND updated_at_unix_ms=$8",
         )
         .bind(to_i64(updated_at_unix_ms, "recovery completion timestamp")?)
         .bind(expected.authority_id.as_uuid())
@@ -1636,6 +1654,7 @@ impl SqlxPostgresBackend {
         .bind(expected.instance_id.as_uuid())
         .bind(to_i64(expected.fence_token.get(), "restore fence token")?)
         .bind(expected.transition_id.as_uuid())
+        .bind(promotion_class_name(expected.last_promotion_class))
         .bind(to_i64(
             expected.updated_at_unix_ms,
             "restore verification timestamp",
