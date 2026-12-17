@@ -17,7 +17,7 @@ This report records executable repository evidence and does not replace that des
 | Restore and readiness | `record_restore_epoch_transition` accepts only a strictly increasing `RestoredTimeline` transition. Structured readiness checks reachability, writer state, exact schema, critical timeouts, and initialized authority metadata. |
 | Observability | Lock-free payload-free metrics cover pool wait, transaction/cursor latency, committed journal work, duplicate rates, and serialization/deadlock retries; safe snapshots can be exported by the deployment observability backend. |
 | Profiles and invariants | `PostgresAuthorityFull` and `NeonOperationalProfile`, conformance tests 59–68, and `AEQ-INV-PG001`–`010` are registered in canonical RON and generated Rust/Markdown snapshots. |
-| Structural gate | `cargo xtask check postgres-authority` verifies module ownership, DDL/contracts, neutral dependency boundaries, invariants/registry parity, focused tests, and registry integrity. CI runs the gate and the live PostgreSQL/optional Neon job. |
+| Structural gate | `cargo xtask check postgres-authority` verifies module ownership, DDL/contracts, neutral dependency boundaries, invariants/registry parity, focused tests, and registry integrity. CI runs the gate, the local PostgreSQL job, and a separately dispatched hosted Neon job. |
 
 ## Verification contract
 
@@ -38,6 +38,10 @@ database-neutrality, registry verification, and diff hygiene.
 
 ## Completed verification
 
+On December 18, 2026, the live PostgreSQL contract, the transaction-local timeout test, and
+the Stoolap 0.5.1 lost-reply recovery test passed on a disposable PostgreSQL database. Explicitly
+selected Neon tests failed as expected with missing or blank qualification URLs.
+
 Verified on 2026-09-01:
 
 - the focused Part 37 architecture gate, including its contract and registry checks;
@@ -51,14 +55,46 @@ Verified on 2026-09-01:
 The first sandboxed workspace test attempt could not bind loopback ports. The permitted rerun passed;
 this was an execution-environment restriction rather than a product failure.
 
-## Environment-bound evidence
+## Hosted Neon qualification
+
+`SqlxPostgresBackend::connect_neon_with_config` requires the matching pooled and direct endpoint
+hostnames and the same database before it can run migrations. The roles may differ. Both connections
+use verified TLS, and the migration pool closes before the runtime pool opens.
+`SqlxPostgresBackend::begin_authority_transaction` applies the configured statement, lock, and
+idle-in-transaction timeouts inside the transactions it opens for Tx B, authority transitions,
+snapshot creation, integrity capture, authority journal compaction, and readiness and health
+probes. The direct PostgreSQL pool retains its session defaults. Use role or database defaults for
+timeouts on standalone queries and transactions the deployment opens through the pooled connection.
+[Neon connection pooling](https://neon.com/docs/connect/connection-pooling)
+
+Run the CI workflow with `qualify_neon` enabled. Set `AEQUORA_TEST_NEON_DIRECT_URL` and
+`AEQUORA_TEST_NEON_POOLED_URL` as secrets for the same disposable test database on an authorized
+Neon branch. The tests apply migrations and write fixture data. The job fails on absent or empty
+credentials. The same suites can be explicitly selected with the credentials in the environment.
+
+```sh
+cargo test --locked -p aequora-store-postgres --test postgres_live neon_pooled_runtime_and_direct_migration_endpoints_are_real -- --ignored --exact
+cargo test --locked -p aequora --test database_neutrality_live --no-default-features --features axum,http-client,postgres,stoolap,testkit stoolap_client_to_neon_authority_over_http_is_real -- --ignored --exact
+```
+
+`neon_rejects_mismatched_endpoint_pairs_before_migration` checks the endpoint contract without
+network access. `pooled_authority_timeouts_are_transaction_local` uses PostgreSQL to check all
+three timeouts, the repeatable-read isolation and read-only mode, and restoration of settings
+when the transaction ends.
+
+## Remaining / Left & Environment Gates
+
+**Repository and host integration.** Deployment-owned promotion orchestration and independent
+witness provisioning are tracked in the [Part 16 report](authority-failover-timeline-epochs-fork-detection-completion.md).
+
+**Environment.** The hosted CI job requires the disposable Neon database and its two endpoint
+URLs. Cold start, connection churn, branch migration rehearsal, and restore and epoch drills
+still need operational evidence from the deployment.
 
 The checked-in live suite runs automatically against PostgreSQL 18 when
 `AEQUORA_TEST_POSTGRES_URL` is present. It exercises migrations, Tx B behavior, duplicate and
 payload-mismatch handling, snapshot boundaries, compaction, and rollback after an injected
-mid-transaction SQL failure. Neon cold start, connection churn, branch rehearsal, and restore drills
-run only when deployment URLs and operational infrastructure are supplied. No repository-only run
-claims a Neon environment certification.
+mid-transaction SQL failure.
 
 On November 27, 2026, `postgres_live::authoritative_transaction_snapshot_and_compaction_are_real`
 passed on a disposable PostgreSQL 18.7 cluster. The fixture exercises concurrent idempotency,
