@@ -1,9 +1,12 @@
 //! Epoch witness storage for a PostgreSQL control plane outside the authority restore boundary.
 
-use crate::{postgres_error, to_i64};
-use aequora_authority::{AuthorityError, ExternalEpochRegistry};
+use crate::{SqlxPostgresBackend, authority_state_from_row, postgres_error, to_i64};
+use aequora_authority::{
+    AuthorityController, AuthorityError, AuthorityPromotionPlan, AuthorityRuntimeMode,
+    ExternalEpochRegistry, InMemoryEpochRegistry, PromotionClass, PromotionOutcome,
+};
 use aequora_store::StoreError;
-use aequora_types::{AuthorityEpoch, AuthorityId, OperationId};
+use aequora_types::{AuthorityEpoch, AuthorityId, AuthorityTransitionId, OperationId};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{
     sync::{Arc, RwLock},
@@ -43,6 +46,14 @@ pub async fn install(pool: &PgPool) -> Result<(), StoreError> {
             PRIMARY KEY (authority_id, operation_id),
             UNIQUE (authority_id, reserved_epoch)
         )",
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(postgres_error)?;
+    sqlx::query(
+        "ALTER TABLE aequora_epoch_witness.epoch_reservations
+         ADD COLUMN IF NOT EXISTS restore_approval_digest bytea
+         CHECK (octet_length(restore_approval_digest) = 32)",
     )
     .execute(&mut *transaction)
     .await
@@ -98,6 +109,16 @@ pub async fn reserve_next_epoch(
     operation_id: OperationId,
     expected_highest: AuthorityEpoch,
 ) -> Result<AuthorityEpoch, StoreError> {
+    reserve_epoch(pool, authority_id, operation_id, expected_highest, None).await
+}
+
+async fn reserve_epoch(
+    pool: &PgPool,
+    authority_id: AuthorityId,
+    operation_id: OperationId,
+    expected_highest: AuthorityEpoch,
+    approval_digest: Option<&[u8]>,
+) -> Result<AuthorityEpoch, StoreError> {
     validate_authority_id(authority_id)?;
     if operation_id.as_uuid().is_nil() || expected_highest.get() == 0 {
         return Err(StoreError::permanent(
@@ -118,8 +139,8 @@ pub async fn reserve_next_epoch(
     .await
     .map_err(postgres_error)?
     .ok_or_else(|| StoreError::transient("authority has no recorded witness epoch"))?;
-    let reserved: Option<i64> = sqlx::query_scalar(
-        "SELECT reserved_epoch FROM aequora_epoch_witness.epoch_reservations
+    let reserved: Option<(i64, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT reserved_epoch, restore_approval_digest FROM aequora_epoch_witness.epoch_reservations
          WHERE authority_id = $1 AND operation_id = $2",
     )
     .bind(authority_id.as_uuid())
@@ -127,10 +148,10 @@ pub async fn reserve_next_epoch(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(postgres_error)?;
-    if let Some(reserved) = reserved {
-        if reserved != next_value {
+    if let Some((reserved, stored_digest)) = reserved {
+        if reserved != next_value || stored_digest.as_deref() != approval_digest {
             return Err(StoreError::permanent(
-                "epoch reservation operation reused with a different baseline",
+                "epoch reservation operation reused with a different baseline or approval",
             ));
         }
         if highest != reserved {
@@ -148,11 +169,13 @@ pub async fn reserve_next_epoch(
     }
     sqlx::query(
         "INSERT INTO aequora_epoch_witness.epoch_reservations
-         (authority_id, operation_id, reserved_epoch) VALUES ($1, $2, $3)",
+         (authority_id, operation_id, reserved_epoch, restore_approval_digest)
+         VALUES ($1, $2, $3, $4)",
     )
     .bind(authority_id.as_uuid())
     .bind(operation_id.as_uuid())
     .bind(next_value)
+    .bind(approval_digest)
     .execute(&mut *transaction)
     .await
     .map_err(postgres_error)?;
@@ -167,6 +190,139 @@ pub async fn reserve_next_epoch(
     .map_err(postgres_error)?;
     transaction.commit().await.map_err(postgres_error)?;
     Ok(next)
+}
+
+/// Host-approved restore input. Replay requires the original operation ID, baseline and plan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RestorePromotionApproval {
+    pub operation_id: OperationId,
+    pub expected_witness_epoch: AuthorityEpoch,
+    pub plan: AuthorityPromotionPlan,
+}
+
+/// Reserves the witnessed epoch and records the restore in read-only verification.
+///
+/// The witness pool must belong to an independent control plane. The host authenticates the
+/// approval and performs physical fencing before calling this function. If the candidate write
+/// fails, retry with the same approval. Activation is a separate verified operation. Replaying
+/// after activation returns the original preparation outcome and leaves serving mode intact.
+///
+/// # Errors
+/// Rejects missing approval or fencing evidence, stale candidates or witnesses, changed
+/// approval input, superseded reservations, and storage failures.
+pub async fn prepare_restore_promotion(
+    backend: &SqlxPostgresBackend,
+    witness: &PgPool,
+    approval: RestorePromotionApproval,
+) -> Result<PromotionOutcome, StoreError> {
+    let plan = approval.plan;
+    if plan.request.class != PromotionClass::RestoredTimeline
+        || !plan.request.evidence.old_primary_externally_fenced
+        || !plan.request.manually_approved
+        || !plan.request.allow_data_loss
+        || plan.request.new_instance_id == plan.current.instance_id
+        || plan.request.new_instance_id.as_uuid().is_nil()
+        || plan.request.created_at_unix_ms < plan.current.updated_at_unix_ms
+        || approval.expected_witness_epoch < plan.current.epoch
+    {
+        return Err(StoreError::permanent("invalid approved restore plan"));
+    }
+    let preview = plan
+        .evaluate()
+        .map_err(|error| StoreError::permanent(error.to_string()))?;
+    to_i64(preview.state.fence_token.get(), "restore fence token")?;
+    to_i64(plan.request.created_at_unix_ms, "restore timestamp")?;
+    to_i64(plan.new_base_sequence.0, "restore base sequence")?;
+    if let Some(sequence) = plan.old_final_sequence {
+        to_i64(sequence.0, "restore final sequence")?;
+    }
+    let authority_id = plan.current.authority_id;
+    let transition_id = AuthorityTransitionId::from_uuid(approval.operation_id.as_uuid());
+    let candidate = backend.load_authority_state().await?;
+    if candidate != Some(plan.current)
+        && !candidate.is_some_and(|state| {
+            state.authority_id == authority_id && state.transition_id == transition_id
+        })
+    {
+        return Err(StoreError::leadership_lost("restore candidate is stale"));
+    }
+
+    let bytes = postcard::to_allocvec(&plan)
+        .map_err(|_| StoreError::permanent("cannot encode restore approval"))?;
+    let mut digest = blake3::Hasher::new();
+    digest.update(b"aequora-restore-promotion-approval-v1");
+    digest.update(&bytes);
+    let epoch = reserve_epoch(
+        witness,
+        authority_id,
+        approval.operation_id,
+        approval.expected_witness_epoch,
+        Some(digest.finalize().as_bytes()),
+    )
+    .await?;
+
+    // Serialize the candidate CAS against any subsequent witness allocation.
+    let mut guard = witness.begin().await.map_err(postgres_error)?;
+    let highest: i64 = sqlx::query_scalar(
+        "SELECT highest_epoch FROM aequora_epoch_witness.authority_epochs
+         WHERE authority_id = $1 FOR UPDATE",
+    )
+    .bind(authority_id.as_uuid())
+    .fetch_one(&mut *guard)
+    .await
+    .map_err(postgres_error)?;
+    if decode_epoch(highest)? != epoch {
+        return Err(StoreError::leadership_lost(
+            "restore reservation was superseded",
+        ));
+    }
+    let view = InMemoryEpochRegistry::default();
+    view.record_epoch(authority_id, epoch)
+        .map_err(|error| StoreError::leadership_lost(error.to_string()))?;
+    let mut outcome = AuthorityController::new(plan.current, plan.policy)
+        .with_epoch_registry(Arc::new(view))
+        .promote_to_recorded_epoch(
+            plan.request,
+            plan.old_final_sequence,
+            plan.new_base_sequence,
+            epoch,
+        )
+        .map_err(|error| StoreError::leadership_lost(error.to_string()))?;
+    outcome.state.transition_id = transition_id;
+    outcome.transition.transition_id = transition_id;
+
+    if let Err(error) = backend
+        .record_restore_epoch_transition(plan.current, outcome.state, outcome.transition)
+        .await
+        && !restore_preparation_matches(backend, outcome).await?
+    {
+        return Err(error);
+    }
+    guard.commit().await.map_err(postgres_error)?;
+    Ok(outcome)
+}
+
+async fn restore_preparation_matches(
+    backend: &SqlxPostgresBackend,
+    outcome: PromotionOutcome,
+) -> Result<bool, StoreError> {
+    let row = sqlx::query(
+        "SELECT s.* FROM aequora_authority_state s
+         JOIN aequora_authority_transitions t USING (transition_id, authority_id)
+         WHERE s.singleton=TRUE AND t.manifest_digest=$1",
+    )
+    .bind(outcome.transition.canonical_digest().as_slice())
+    .fetch_optional(backend.pool())
+    .await
+    .map_err(postgres_error)?;
+    let Some(state) = row.as_ref().map(authority_state_from_row).transpose()? else {
+        return Ok(false);
+    };
+    let mut activated = outcome.state;
+    activated.runtime_mode = AuthorityRuntimeMode::Serving;
+    activated.updated_at_unix_ms = state.updated_at_unix_ms;
+    Ok(state == outcome.state
+        || (state == activated && state.updated_at_unix_ms >= outcome.state.updated_at_unix_ms))
 }
 
 async fn begin_witness_write(pool: &PgPool) -> Result<Transaction<'static, Postgres>, StoreError> {
