@@ -44,7 +44,7 @@ Stoolap 0.5.1 is the active local store for the PostgreSQL and Neon pairing. The
 CI job and separately dispatched [hosted Neon job](postgresql-neon-authority-completion.md#hosted-neon-qualification)
 exercise a lost reply after Tx B and durable Tx C after resubmission. Hosted Neon execution and
 Stoolap platform certification remain environment gates for release claims.
-The [witnessed restore preparation test](authority-failover-timeline-epochs-fork-detection-completion.md#remaining--left--environment-gates)
+The [witnessed promotion test](authority-failover-timeline-epochs-fork-detection-completion.md#postgresql-promotion-orchestration)
 covers local replay after an interrupted promotion. Release acceptance still requires a restore
 drill on the intended infrastructure.
 
