@@ -63,6 +63,17 @@ to 64 items, sorted by due time and job ID. A host starts each polling round fro
 so jobs that completed behind a previous page are picked up. The `postgres_jobs` suite checks
 readiness before and after job completion, tenant isolation, page boundaries, disappearance
 after delivery, and idempotent delivery by competing workers.
+`PostgresWorkflowStore::deliver_ready_timer_page` composes discovery with fenced timer
+delivery. Each timer commits independently. A planner failure leaves that timer pending and
+returns an error for that item, allowing the rest of the page to continue.
+
+`PostgresSideEffectStore::queue_provider_result` records the exact authoritative command for a
+confirmed provider outcome in migration 0030's result queue. A repeated queue request must
+agree with the original command. `deliver_provider_result_page` submits at most 64 commands
+per tenant through `AuthoritativeOperationSink` and marks a command submitted only after
+success. After a lost reply, retry sends the stored payload and the same
+`AuthoritativeResultOperation::operation_id` through Tx B. The live `postgres_jobs` suite
+checks replay after an ambiguous sink reply and rejection of a changed command.
 
 For a fixed interval, `RunImmediately` materializes the oldest due instant and coalescing uses
 the latest due instant. `Skip` advances a backlog without materializing it. `RunAll` consumes
@@ -72,10 +83,10 @@ policy when needed.
 
 ## Remaining / Left & Environment Gates
 
-**Repository and host integration.** The host supplies worker runtime hooks, scheduler and outbox
-poll cadence and tenant discovery, authenticated workflow event sources and timer polling,
-provider adapters and bulkheads, tenant and provider routing, and
-command mapping and submission through its authority operation pipeline. Expired external jobs
+**Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
+tenant discovery, authenticated workflow event sources, provider adapters and bulkheads, tenant
+and provider routing, and concrete result command mapping and submission through its authority
+operation pipeline. Expired external jobs
 remain quarantined until released through the reviewed admin path.
 The workflow store rejects transition actions that would emit an authoritative operation
 until that pipeline is wired into the transition. Existing hook-produced jobs continue to be
