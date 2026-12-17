@@ -268,7 +268,7 @@ jobs:
           docker exec "$POSTGRES_CONTAINER" createdb -U postgres aequora_recovery
           cargo +stable test -p aequora-store-postgres --test postgres_epoch_witness --locked
       - name: Exercise Stoolap client through HTTP and Axum to PostgreSQL or Neon
-        run: cargo +stable test -p aequora --test database_neutrality_live --all-features --locked
+        run: cargo +stable test -p aequora --test database_neutrality_live --no-default-features --features axum,http-client,postgres,stoolap,testkit --locked
       - name: Exercise durable PostgreSQL jobs, workflows, and side effects
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
