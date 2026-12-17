@@ -115,8 +115,8 @@ difference between framework behavior and completed integrations.
 | 8 | 34 | [Part 34](docs/reference-implementation-workspace-boundaries-completion.md) | `reference-implementation` | Current 35-crate graph governs local boundaries. Target acceptance is tracked by integration. |
 | 8 | 35 | [Part 35](docs/public-rust-sdk-completion.md) | `public-sdk` | Released consumers and supported upgrade windows require artifact-specific evidence. |
 | 8 | 36 | [Part 36](docs/storage-adapter-sdk-completion.md) | `storage-adapter-sdk` | Independent object store and other adapter integrations. Certify the real engine and capability profile. |
-| 8 | 37 | [Part 37](docs/postgresql-neon-authority-completion.md) | `postgres-authority`, `postgres_live`, `postgres_epoch_witness` | Isolated PostgreSQL 18.7 including witnessed restore and concurrent fencing passed. Hosted Neon and production PITR remain. |
-| 8 | 38 | [Part 38](docs/stoolap-local-persistence-completion.md) | `stoolap-local-persistence` | Stoolap 0.5.1, Rust 1.88 minimum, and documented one-way engine upgrade. Device/filesystem fault and production suitability evidence remain. |
+| 8 | 37 | [Part 37](docs/postgresql-neon-authority-completion.md) | `postgres-authority`, `postgres_live`, `postgres_epoch_witness` | Local PostgreSQL, witnessed restore, concurrent fencing, and transaction-local timeout checks passed. Hosted Neon qualification and production PITR remain. |
+| 8 | 38 | [Part 38](docs/stoolap-local-persistence-completion.md) | `stoolap-local-persistence`, `aequora::database_neutrality_live` | Stoolap 0.5.1 passed lost-reply recovery with local PostgreSQL. The same hosted Neon test, device and filesystem faults, and production suitability remain to be qualified. |
 | 8 | 39 | [Part 39](docs/axum-server-integration-completion.md) | `axum-server` | Host live routes, proxy/TLS and CORS/CSRF policy. Mixed-version and slow-client qualification. |
 | 9 | 41 | [Part 41](docs/cli-developer-toolchain-completion.md) | `cli-toolchain, aequora-cli lib` | Clap generates shell completions and the top-level manual page. Advanced tooling, package delivery, and credential integration remain. |
 | 9 | 42 | [Part 42](docs/sqlite-local-adapter-completion.md) | `sqlite-local-adapter, aequora-store-sqlite lib` | Windows, macOS, Android and iOS full-profile filesystem/device evidence. |
@@ -137,9 +137,15 @@ difference between framework behavior and completed integrations.
 
 ### Open repository and host integration
 
-- The active pairing is Stoolap local storage and PostgreSQL authority. SQLite is on hold.
+- The active pairing is Stoolap 0.5.1 local storage with self-hosted PostgreSQL or Neon authority.
+  SQLite is on hold.
 - The pairing test exercises a lost HTTP reply after Tx B, reopening the Stoolap outbox
-  for retry, and reopening again after Tx C. CI selects the five features needed for this lane.
+  for retry, and reopening again after Tx C. CI selects the five features needed for the
+  PostgreSQL lane and the separately dispatched Neon lane.
+- Part 37 validates the Neon endpoint pair before migration and applies the authority transaction
+  timeouts on the assigned backend inside each covered transaction. The
+  [Neon qualification job](docs/postgresql-neon-authority-completion.md#hosted-neon-qualification)
+  requires both test endpoints and exercises Tx B and the Stoolap recovery path.
 - Part 16 still needs deployment-specific promotion orchestration and witness provisioning. Part 18
   still needs host-specific pressure sources and worker execution over the shared dispatch API.
 - Part 23 still needs host runtime composition, scheduler and outbox polling policy,
@@ -164,7 +170,8 @@ difference between framework behavior and completed integrations.
 
 ### Open environment and release gates
 
-- Qualify hosted PostgreSQL/Neon and deployment-specific HA, failover, PITR, upgrades, and restore.
+- Run hosted Neon qualification with pooled and direct credentials for a disposable test database.
+  Qualify deployment-specific HA, failover, PITR, upgrades, and restore.
 - Qualify deployed brokers for durable attempt fencing under delayed requests and lost responses.
 - Exercise physical desktop/mobile devices and filesystems, air-gapped deployments, mixed load,
   capacity and soak on supported configurations.
