@@ -640,7 +640,8 @@ impl PostgresFeedStore {
 
 fn require_archive_source(current: &super::ConsumerRow) -> Result<(), FeedError> {
     let filter = &current.registration.filter;
-    if !filter.entity_types.is_empty()
+    if current.partition.is_some()
+        || !filter.entity_types.is_empty()
         || !filter.event_kinds.is_empty()
         || !filter.operation_kinds.is_empty()
     {
@@ -677,7 +678,7 @@ fn bounded_replay_batch(
     if scanned.is_empty() {
         return Err(FeedError::LimitExceeded("archive replay batch"));
     }
-    FeedBatch::build(current.cursor, scanned, &current.registration)
+    super::partitions::build_batch(current, scanned)
 }
 
 fn verify_surface(
