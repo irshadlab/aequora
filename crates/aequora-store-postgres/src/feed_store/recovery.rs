@@ -1,8 +1,8 @@
 //! Atomic snapshot replacement and reviewed recovery receipts.
 
 use super::{
-    PostgresFeedStore, database_now, db_error, encode, insert_consumer, journal, lock_consumer,
-    number, require_active, unsigned, verify_registration,
+    ConsumerRow, PostgresFeedStore, database_now, db_error, encode, insert_consumer, journal,
+    lock_consumer, number, require_active, unsigned, verify_registration,
 };
 use aequora_authority::admin::{
     AdminApproval, AdminCommand, AdminOperationRecord, AdminOperationStatus, AdminTarget,
@@ -257,7 +257,7 @@ impl PostgresFeedStore {
         let finished = verify_runtime(&mut tx, &current.registration, now).await?;
         plan.validate(&current.registration.authorization, finished)?;
 
-        apply_reset_cursor(&mut tx, &current.registration, cursor).await?;
+        apply_reset_cursor(&mut tx, &current, cursor).await?;
         write_receipt(
             &mut tx,
             plan,
@@ -346,10 +346,14 @@ fn require_reset_ready(
 
 async fn apply_reset_cursor(
     tx: &mut Transaction<'_, Postgres>,
-    registration: &ConsumerRegistration,
+    current: &ConsumerRow,
     cursor: ConsumerCursor,
 ) -> Result<(), FeedError> {
-    let mut registration = registration.clone();
+    if current.partition_drain.is_some() && current.active_drain(database_now(tx).await?).is_some()
+    {
+        return Err(FeedError::CheckpointConflict);
+    }
+    let mut registration = current.registration.clone();
     registration.status = registration.status.transition(ConsumerStatus::Paused)?;
     sqlx::query(
         "UPDATE aequora_feed_consumers SET authority_epoch=$2,offset_sequence=$3,
