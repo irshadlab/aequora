@@ -164,7 +164,7 @@ async fn verify_recovery(
             .await,
         Err(FeedError::ResetNotAuthorized)
     );
-    tokio::task::spawn_blocking(move || verify_reviewed_reset(pool, authority, tenant, task))
+    tokio::task::spawn_blocking(move || verify_reviewed_reset(&pool, authority, tenant, task))
         .await?
         .map_err(|error| -> Box<dyn std::error::Error> { error })?;
     verify_cursor_resets(backend, authority, store, tenant, scope, cursor).await?;
@@ -233,20 +233,78 @@ impl AdminCommandExecutor for ResetExecutor {
     }
 }
 
+struct CompletionInterrupted;
+
+struct InterruptAfterReset(ResetExecutor);
+
+impl AdminCommandExecutor for InterruptAfterReset {
+    fn safety_snapshot(&self, command: &AdminCommand) -> Result<SafetySnapshot, AdminError> {
+        self.0.safety_snapshot(command)
+    }
+
+    fn execute(&self, action: &AdminAction) -> Result<ExecutionResult, AdminError> {
+        self.0.execute(action)?;
+        std::panic::panic_any(CompletionInterrupted);
+    }
+}
+
 fn verify_reviewed_reset(
-    pool: sqlx::PgPool,
+    pool: &sqlx::PgPool,
     authority: AuthorityCommitContext,
     tenant: TenantId,
     executor: ResetExecutor,
 ) -> RecoveryResult {
     let target = snapshot_reset_target(tenant, &executor.plan, Some(DIGEST))?;
     let admin = Arc::new(PostgresAdminStore::new(
-        pool,
+        pool.clone(),
         authority,
         Runtime(executor.runtime.clone()),
     ));
-    let executor = Arc::new(executor);
-    approve_review(admin, Arc::clone(&executor), &executor.plan, target)?;
+    let interrupted = Arc::new(InterruptAfterReset(executor));
+    let executor = &interrupted.0;
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        approve_review(
+            Arc::clone(&admin),
+            Arc::clone(&interrupted),
+            &executor.plan,
+            target,
+        )
+    }));
+    match outcome {
+        Err(panic) if panic.is::<CompletionInterrupted>() => {}
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(result) => {
+            result?;
+            panic!("expected interruption after committing the reset");
+        }
+    }
+    let operation_id = AdminOperationId::from_uuid(
+        executor
+            .plan
+            .audit_event_id
+            .ok_or("missing admin operation")?,
+    );
+    let now = executor.plan.expires_at_unix_ms - 60_000;
+    let reviewer = principal("reviewer", now);
+    // A receipt without the reviewed projection digest cannot finalize the admin record.
+    for digest in [None, Some(DIGEST.as_slice())] {
+        executor.runtime.block_on(
+            sqlx::query("UPDATE aequora_feed_recovery_receipts SET projection_digest=$2 WHERE admin_operation_id=$1")
+                .bind(operation_id.as_uuid()).bind(digest).execute(pool),
+        )?;
+        if digest.is_none() {
+            assert_eq!(
+                admin.recover_feed_completion(operation_id, &reviewer, now),
+                Err(AdminError::PostconditionNotVerified)
+            );
+        }
+    }
+    let recovered = admin.recover_feed_completion(operation_id, &reviewer, now)?;
+    assert_eq!(recovered.status, AdminOperationStatus::Completed);
+    assert_eq!(
+        admin.recover_feed_completion(operation_id, &reviewer, now)?,
+        recovered
+    );
     executor.runtime.block_on(async {
         // Retry reuses the stored result and must not call the replacement hook again.
         let cursor = executor
