@@ -46,15 +46,12 @@ impl BrokerRetryReview {
     }
 
     fn target(&self, digest: [u8; 32]) -> AdminTarget {
-        AdminTarget {
-            kind: "consumer-broker-retry".to_owned(),
-            id: format!(
-                "{}:{}",
-                self.proof.attempt.boundary.consumer_id.as_uuid(),
-                hex::encode(digest)
-            ),
-            tenant_id: Some(self.tenant),
-        }
+        super::broker_review_target(
+            "consumer-broker-retry",
+            self.tenant,
+            self.proof.attempt.boundary.consumer_id,
+            &digest,
+        )
     }
 
     fn digest(&self) -> Result<[u8; 32], FeedError> {
