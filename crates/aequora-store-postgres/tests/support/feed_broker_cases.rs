@@ -26,6 +26,9 @@ mod epoch_mapping_cases;
 #[path = "feed_broker_retry_cases.rs"]
 pub(super) mod retry_cases;
 
+#[path = "feed_broker_rollover_cases.rs"]
+mod rollover_cases;
+
 const DESTINATION: &str = "test-broker/topic";
 
 struct Broker {
@@ -271,7 +274,7 @@ async fn verify_prior_epoch_recovery(
     );
     let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
     let mapping = epoch_mapping_cases::stage(backend, authority).await?;
-    let current = restore_test_authority(backend, tail.sequence, now).await?;
+    let current = restore_with_rollover(backend, authority, tail.sequence, now).await?;
     let feed = PostgresFeedStore::new(pool.clone(), current);
     let pending = feed
         .pending_broker_outbox(boundary.consumer_id)
@@ -390,6 +393,18 @@ impl AdminCommandExecutor for BrokerRecoveryExecutor {
             .map_err(|_| AdminError::PostconditionNotVerified)?;
         std::panic::panic_any(BrokerCompletionInterrupted)
     }
+}
+
+async fn restore_with_rollover(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    sequence: Sequence,
+    now: u64,
+) -> TestResult<AuthorityCommitContext> {
+    let rollover = rollover_cases::stage(backend, authority).await?;
+    let current = restore_test_authority(backend, sequence, now).await?;
+    Box::pin(rollover.verify(backend, current, now)).await?;
+    Ok(current)
 }
 
 async fn restore_test_authority(
