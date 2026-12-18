@@ -1,8 +1,8 @@
-use super::feed_recovery_cases::{Runtime, approve_consumer_action};
+use super::feed_recovery_cases::{Runtime, approve_consumer_action, principal};
 use super::*;
 use aequora_authority::admin::{
-    AdminAction, AdminCommand, AdminCommandExecutor, AdminError, AdminOperationId, AdminResultCode,
-    ConfigGeneration, ExecutionResult, SafetySnapshot,
+    AdminAction, AdminCommand, AdminCommandExecutor, AdminError, AdminOperationId,
+    AdminOperationStatus, ConfigGeneration, ExecutionResult, SafetySnapshot,
 };
 use aequora_protocol::feed::{
     ConsumerGroupId, ConsumerPartitionId, ConsumerQuarantineRecord, QuarantineState,
@@ -10,12 +10,14 @@ use aequora_protocol::feed::{
 use aequora_store_postgres::{
     admin_store::PostgresAdminStore,
     feed_store::{
-        PostgresFeedPartition, PostgresFeedPartitionCutover, PostgresFeedRepartitionPlan,
+        PartitionCutoverProgress, PostgresFeedPartition, PostgresFeedPartitionCutover,
+        PostgresFeedRepartitionPlan, ScheduledPartitionCutoverPoll,
     },
 };
 use std::{
+    num::NonZeroU64,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub(super) async fn verify(
@@ -202,6 +204,7 @@ async fn approve_cutover(
     ));
     let target = plan.admin_target()?;
     let operation = plan.admin_operation_id;
+    let recovery_admin = admin.clone();
     tokio::task::spawn_blocking(move || {
         let executor = Arc::new(CutoverExecutor {
             runtime,
@@ -209,10 +212,43 @@ async fn approve_cutover(
             plan,
             pending,
         });
-        approve_consumer_action(admin, executor, operation, target, now)
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            approve_consumer_action(admin, executor, operation, target, now)
+        }));
+        match interrupted {
+            Err(error) if error.is::<CutoverInterrupted>() => {
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            }
+            Err(error) => std::panic::resume_unwind(error),
+            Ok(result) => {
+                result?;
+                panic!("expected interruption after scheduling the cutover");
+            }
+        }
     })
     .await?
     .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+
+    let reopened = PostgresFeedStore::new(backend.pool().clone(), authority);
+    let completed = next_scheduled(&reopened, &Transfer { fail: false }).await?;
+    assert_eq!(completed.admin_operation_id, operation);
+    assert!(matches!(
+        completed.result,
+        Ok(PartitionCutoverProgress::Complete(_))
+    ));
+    assert!(
+        reopened
+            .poll_next_scheduled_partition_cutover(NonZeroU64::MIN, &Transfer { fail: true })
+            .await?
+            .is_none()
+    );
+    tokio::task::spawn_blocking(move || {
+        let reviewer = principal("reviewer", now);
+        let completed = recovery_admin.recover_feed_completion(operation, &reviewer, now)?;
+        assert_eq!(completed.status, AdminOperationStatus::Completed);
+        Ok::<_, AdminError>(())
+    })
+    .await??;
     Ok(())
 }
 
@@ -268,6 +304,27 @@ async fn verify_replacement(
     Ok(())
 }
 
+struct CutoverInterrupted;
+
+async fn next_scheduled(
+    store: &PostgresFeedStore,
+    transfer: &Transfer,
+) -> Result<ScheduledPartitionCutoverPoll, FeedError> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(polled) = store
+                .poll_next_scheduled_partition_cutover(NonZeroU64::MIN, transfer)
+                .await?
+            {
+                return Ok(polled);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| FeedError::MissingRecoveryBoundary)?
+}
+
 struct CutoverExecutor {
     runtime: tokio::runtime::Handle,
     store: Arc<PostgresFeedStore>,
@@ -277,13 +334,19 @@ struct CutoverExecutor {
 
 impl CutoverExecutor {
     async fn drain(&self) -> Result<(), FeedError> {
+        for _ in 0..2 {
+            assert_eq!(
+                self.store.schedule_partition_cutover(&self.plan).await?,
+                self.pending.len()
+            );
+        }
+        let polled = next_scheduled(&self.store, &Transfer { fail: true }).await?;
+        assert_eq!(polled.admin_operation_id, self.plan.admin_operation_id);
         assert_eq!(
-            self.store
-                .poll_partition_cutover(&self.plan, &Transfer { fail: true })
-                .await?,
-            aequora_store_postgres::feed_store::PartitionCutoverProgress::Draining {
-                remaining: self.pending.len(),
-            }
+            polled.result,
+            Ok(PartitionCutoverProgress::Draining {
+                remaining: self.pending.len()
+            })
         );
         for (index, source) in self.pending.iter().enumerate() {
             assert_eq!(
@@ -337,28 +400,16 @@ impl AdminCommandExecutor for CutoverExecutor {
         self.runtime
             .block_on(async {
                 self.drain().await?;
-                assert_eq!(
-                    self.store
-                        .repartition_at_checkpoint(&self.plan, &Transfer { fail: true })
-                        .await,
-                    Err(FeedError::EffectNotDurable)
-                );
+                let polled = next_scheduled(&self.store, &Transfer { fail: true }).await?;
+                assert_eq!(polled.admin_operation_id, self.plan.admin_operation_id);
+                assert_eq!(polled.result, Err(FeedError::EffectNotDurable));
                 for member in &self.plan.members {
                     assert_eq!(self.store.cursor(member.consumer_id).await?, None);
                 }
-                assert!(matches!(
-                    self.store
-                        .poll_partition_cutover(&self.plan, &Transfer { fail: false })
-                        .await?,
-                    aequora_store_postgres::feed_store::PartitionCutoverProgress::Complete(_)
-                ));
-                Ok::<_, FeedError>(ExecutionResult {
-                    result_code: AdminResultCode::Applied,
-                    job_id: None,
-                    postcondition_verified: true,
-                })
+                Ok::<_, FeedError>(())
             })
-            .map_err(|_| AdminError::PostconditionNotVerified)
+            .map_err(|_| AdminError::PostconditionNotVerified)?;
+        std::panic::panic_any(CutoverInterrupted)
     }
 }
 
