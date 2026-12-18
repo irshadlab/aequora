@@ -43,8 +43,8 @@ runs that gate after Parts 48 and 49.
 Stoolap 0.5.1 is the active local store for the PostgreSQL and Neon pairing. The local PostgreSQL
 CI job and separately dispatched [hosted Neon job](postgresql-neon-authority-completion.md#hosted-neon-qualification)
 exercise a lost reply after Tx B and durable Tx C after resubmission. The hosted Stoolap
-recovery test passed. Full Neon authority qualification and Stoolap platform certification
-remain environment gates for release claims.
+recovery and Neon authority contracts passed. Deployment qualification and Stoolap platform
+certification remain environment gates for release claims.
 The [witnessed promotion test](authority-failover-timeline-epochs-fork-detection-completion.md#postgresql-promotion-orchestration)
 covers local replay after an interrupted promotion. Release acceptance still requires a restore
 drill on the intended infrastructure.
@@ -77,7 +77,9 @@ retry for current-epoch attempts with verified non-delivery, reviewed historical
 and paged epoch continuation with compaction anchors, automatic checkpoint attestations,
 per-entity partitioning within a scope, unordered same-tenant scope groups, and ordered
 cross-scope broker handoff over archived and retained events with reviewed same-epoch fenced
-retry, prior-epoch receipt recovery, and reviewed rollover of drained routes. Production throughput,
+retry, prior-epoch receipt recovery and best-effort disposition, and reviewed rollover
+of drained routes. Reviewed archive repair, rebuild evidence, or best-effort disposition can resolve compacted
+quarantines. Production throughput,
 deployed poll scheduling, and broker qualification remain open.
 The [supply-chain report](supply-chain-governance-completion.md) records the current lockfile
 audit and the open bundled SQLite advisory.
