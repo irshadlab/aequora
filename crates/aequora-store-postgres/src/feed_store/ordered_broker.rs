@@ -2,10 +2,10 @@
 
 use aequora_protocol::feed::{
     BrokerAdapter, BrokerReceipt, ConsumerCursor, ConsumerId, ConsumerRegistration,
-    FeedBatchManifest, FeedError, IntegrationEvent,
+    FeedBatchManifest, FeedError, FencedBrokerAdapter, FencedBrokerAttempt, IntegrationEvent,
 };
 use aequora_types::{Sequence, SyncScopeId, TenantId};
-use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow, types::Uuid};
 
 use super::ordered::OrderedEffect;
 use super::{
@@ -31,6 +31,26 @@ CREATE TABLE aequora_ordered_broker_outbox (
 CREATE INDEX aequora_ordered_broker_pending
     ON aequora_ordered_broker_outbox (consumer_id,position) WHERE receipt IS NULL;
 ";
+
+pub(crate) const MIGRATION_0037: &str = r"
+ALTER TABLE aequora_ordered_broker_outbox ADD COLUMN attempt_id uuid;
+ALTER TABLE aequora_ordered_broker_outbox ADD COLUMN retry_authorized boolean NOT NULL DEFAULT false;
+ALTER TABLE aequora_ordered_broker_outbox ADD CHECK (attempt_id IS NULL OR attempting);
+ALTER TABLE aequora_ordered_broker_outbox ADD CHECK (
+    NOT retry_authorized OR (attempt_id IS NOT NULL AND receipt IS NULL)
+);
+CREATE UNIQUE INDEX aequora_ordered_broker_attempt_id
+    ON aequora_ordered_broker_outbox (attempt_id) WHERE attempt_id IS NOT NULL;
+CREATE TABLE aequora_ordered_broker_retry_reviews (
+    admin_operation_id uuid PRIMARY KEY REFERENCES aequora_admin_operations(operation_id),
+    consumer_id uuid NOT NULL REFERENCES aequora_ordered_broker_routes,
+    attempt_id uuid NOT NULL UNIQUE,
+    review_digest bytea NOT NULL CHECK (octet_length(review_digest)=32),
+    proof bytea NOT NULL CHECK (octet_length(proof) BETWEEN 1 AND 4096)
+);
+";
+
+mod retry;
 
 /// Maps one selected source event to an authorized minimized payload.
 /// The mapper runs inside the ordered checkpoint transaction and must never perform I/O.
@@ -184,6 +204,68 @@ impl PostgresFeedStore {
         destination: &str,
         broker: &dyn BrokerAdapter,
     ) -> Result<Option<ConsumerCursor>, FeedError> {
+        let Some(head) = self
+            .begin_ordered_attempt(tenant, consumer, destination, None)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let receipt = broker
+            .publish(&head.manifest, std::slice::from_ref(&head.event))
+            .await?;
+        self.confirm_ordered_broker_outbox(tenant, head.cursor, destination, receipt)
+            .await?;
+        Ok(Some(head.cursor))
+    }
+
+    /// Dispatches the unresolved head with a fresh attempt ID committed before provider I/O.
+    pub async fn publish_next_fenced_ordered_broker_outbox(
+        &self,
+        tenant: TenantId,
+        consumer: ConsumerId,
+        destination: &str,
+        broker: &dyn FencedBrokerAdapter,
+    ) -> Result<Option<ConsumerCursor>, FeedError> {
+        let id = Uuid::now_v7();
+        let Some(head) = self
+            .begin_ordered_attempt(tenant, consumer, destination, Some(id))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let attempt = head.attempt(id, destination);
+        let receipt = broker
+            .publish_fenced(&attempt, std::slice::from_ref(&head.event))
+            .await?;
+        self.confirm_fenced_ordered_broker_outbox(tenant, &attempt, receipt)
+            .await?;
+        Ok(Some(head.cursor))
+    }
+
+    /// Confirms a fenced publication only for the exact current attempt.
+    pub async fn confirm_fenced_ordered_broker_outbox(
+        &self,
+        tenant: TenantId,
+        attempt: &FencedBrokerAttempt,
+        receipt: BrokerReceipt,
+    ) -> Result<(), FeedError> {
+        self.confirm_ordered_attempt(
+            tenant,
+            attempt.boundary,
+            &attempt.destination,
+            Some(attempt),
+            receipt,
+        )
+        .await
+    }
+
+    async fn begin_ordered_attempt(
+        &self,
+        tenant: TenantId,
+        consumer: ConsumerId,
+        destination: &str,
+        attempt_id: Option<Uuid>,
+    ) -> Result<Option<OrderedPublication>, FeedError> {
         let mut tx = self.transaction().await?;
         let cursor = self
             .lock_ordered_broker(&mut tx, tenant, consumer, destination)
@@ -191,25 +273,23 @@ impl PostgresFeedStore {
         let Some(head) = load_head(&mut tx, cursor).await? else {
             return Ok(None);
         };
-        if head.attempting {
+        if (head.attempting && !head.retry_authorized)
+            || (head.attempt_id.is_some() && attempt_id.is_none())
+        {
             return Err(FeedError::BrokerPublicationNotDurable);
         }
         sqlx::query(
-            "UPDATE aequora_ordered_broker_outbox SET attempting=true
+            "UPDATE aequora_ordered_broker_outbox SET attempting=true,attempt_id=$3,retry_authorized=false
                      WHERE consumer_id=$1 AND position=$2",
         )
         .bind(consumer.as_uuid())
         .bind(number(head.cursor.sequence.0)?)
+        .bind(attempt_id)
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
         tx.commit().await.map_err(db_error)?;
-        let receipt = broker
-            .publish(&head.manifest, std::slice::from_ref(&head.event))
-            .await?;
-        self.confirm_ordered_broker_outbox(tenant, head.cursor, destination, receipt)
-            .await?;
-        Ok(Some(head.cursor))
+        Ok(Some(head))
     }
 
     /// Stores exact durable receipt evidence for a previously attempted position.
@@ -221,6 +301,18 @@ impl PostgresFeedStore {
         destination: &str,
         receipt: BrokerReceipt,
     ) -> Result<(), FeedError> {
+        self.confirm_ordered_attempt(tenant, boundary, destination, None, receipt)
+            .await
+    }
+
+    async fn confirm_ordered_attempt(
+        &self,
+        tenant: TenantId,
+        boundary: ConsumerCursor,
+        destination: &str,
+        attempt: Option<&FencedBrokerAttempt>,
+        receipt: BrokerReceipt,
+    ) -> Result<(), FeedError> {
         self.verify_timeline(&boundary)?;
         let mut tx = self.transaction().await?;
         let cursor = self
@@ -230,7 +322,7 @@ impl PostgresFeedStore {
             return Err(FeedError::MissingRecoveryBoundary);
         }
         let row = sqlx::query(
-            "SELECT position,payload,digest,attempting,receipt
+            "SELECT position,payload,digest,attempting,attempt_id,retry_authorized,receipt
              FROM aequora_ordered_broker_outbox WHERE consumer_id=$1 AND position=$2 FOR UPDATE",
         )
         .bind(boundary.consumer_id.as_uuid())
@@ -240,7 +332,12 @@ impl PostgresFeedStore {
         .map_err(db_error)?
         .ok_or(FeedError::MissingRecoveryBoundary)?;
         let publication = decode_publication(&row, cursor)?;
-        if !publication.attempting {
+        if !publication.attempting
+            || publication.retry_authorized
+            || publication.attempt_id != attempt.map(|attempt| attempt.id)
+            || attempt
+                .is_some_and(|attempt| publication.attempt(attempt.id, destination) != *attempt)
+        {
             return Err(FeedError::BrokerPublicationNotDurable);
         }
         if receipt.publication_id.len() > super::broker::MAX_PUBLICATION_ID_BYTES {
@@ -303,6 +400,19 @@ struct OrderedPublication {
     manifest: FeedBatchManifest,
     event: IntegrationEvent,
     attempting: bool,
+    attempt_id: Option<Uuid>,
+    retry_authorized: bool,
+}
+
+impl OrderedPublication {
+    fn attempt(&self, id: Uuid, destination: &str) -> FencedBrokerAttempt {
+        FencedBrokerAttempt {
+            id,
+            boundary: self.cursor,
+            destination: destination.to_owned(),
+            manifest: self.manifest.clone(),
+        }
+    }
 }
 
 async fn load_head(
@@ -310,7 +420,7 @@ async fn load_head(
     cursor: ConsumerCursor,
 ) -> Result<Option<OrderedPublication>, FeedError> {
     let row = sqlx::query(
-        "SELECT position,payload,digest,attempting FROM aequora_ordered_broker_outbox
+        "SELECT position,payload,digest,attempting,attempt_id,retry_authorized FROM aequora_ordered_broker_outbox
          WHERE consumer_id=$1 AND receipt IS NULL ORDER BY position LIMIT 1 FOR UPDATE",
     )
     .bind(cursor.consumer_id.as_uuid())
@@ -347,5 +457,7 @@ fn decode_publication(
         manifest,
         event,
         attempting: row.try_get("attempting").map_err(db_error)?,
+        attempt_id: row.try_get("attempt_id").map_err(db_error)?,
+        retry_authorized: row.try_get("retry_authorized").map_err(db_error)?,
     })
 }
