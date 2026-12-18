@@ -78,7 +78,7 @@ and paged epoch continuation with compaction anchors, automatic checkpoint attes
 per-entity partitioning within a scope, unordered same-tenant scope groups, and ordered
 cross-scope broker handoff over archived and retained events with reviewed same-epoch fenced
 retry, prior-epoch receipt recovery and best-effort disposition, and reviewed rollover
-of drained routes. Reviewed archive repair, rebuild evidence, or best-effort disposition can resolve compacted
+of drained routes, including source-tip verification when the evidence is retained. Reviewed cutovers also have durable polling reservations. Reviewed archive repair, rebuild evidence, or best-effort disposition can resolve compacted
 quarantines. Production throughput,
 deployed poll scheduling, and broker qualification remain open.
 The [supply-chain report](supply-chain-governance-completion.md) records the current lockfile
