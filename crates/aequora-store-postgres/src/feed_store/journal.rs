@@ -107,15 +107,24 @@ pub(super) fn decode_event(
     row: &PgRow,
     consumer: &ConsumerRow,
 ) -> Result<ChangeFeedEvent, FeedError> {
+    decode_scoped_event(row, consumer.tenant, consumer.scope, consumer.cursor)
+}
+
+pub(super) fn decode_scoped_event(
+    row: &PgRow,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    cursor: aequora_protocol::feed::ConsumerCursor,
+) -> Result<ChangeFeedEvent, FeedError> {
     let authority: Option<uuid::Uuid> = row.try_get("authority_id").map_err(db_error)?;
     let epoch: Option<i64> = row.try_get("authority_epoch").map_err(db_error)?;
-    if authority != Some(consumer.cursor.authority_id.as_uuid())
-        || epoch != Some(number(consumer.cursor.authority_epoch.get())?)
+    if authority != Some(cursor.authority_id.as_uuid())
+        || epoch != Some(number(cursor.authority_epoch.get())?)
     {
         return Err(FeedError::MissingRecoveryBoundary);
     }
     let payload = row.try_get("payload").map_err(db_error)?;
-    let change = crate::remote_change_from_row(consumer.tenant, consumer.scope, row, payload)
+    let change = crate::remote_change_from_row(tenant, scope, row, payload)
         .map_err(|_| FeedError::CorruptJournalEvent)?;
     let kind: Option<i32> = row.try_get("operation_kind").map_err(db_error)?;
     let operation_kind = Some(
@@ -127,9 +136,9 @@ pub(super) fn decode_event(
         .map_err(|_| FeedError::ArithmeticOverflow)?;
     Ok(ChangeFeedEvent {
         event_id: change.event_id,
-        authority_epoch: consumer.cursor.authority_epoch,
+        authority_epoch: cursor.authority_epoch,
         sequence: change.sequence,
-        tenant_id: consumer.tenant,
+        tenant_id: tenant,
         entity: change.entity,
         entity_version: change.version,
         event_kind: EventKind::new(match change.change_kind {
