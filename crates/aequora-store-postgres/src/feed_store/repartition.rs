@@ -450,8 +450,8 @@ async fn handoff_quarantine(
         .iter()
         .map(|source| source.cursor.consumer_id.as_uuid())
         .collect::<Vec<_>>();
-    let records: Vec<(Uuid, Uuid, Vec<u8>)> = sqlx::query_as(
-        "SELECT consumer_id,event_id,record FROM aequora_feed_quarantine
+    let records: Vec<(Uuid, Uuid, Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT consumer_id,event_id,record,repair_operation_id IS NOT NULL FROM aequora_feed_quarantine
          WHERE consumer_id=ANY($1) ORDER BY consumer_id,event_id LIMIT 257",
     )
     .bind(ids)
@@ -466,17 +466,19 @@ async fn handoff_quarantine(
         .iter()
         .map(|member| member.partition_id)
         .collect::<Vec<_>>();
-    for (consumer_id, event_id, bytes) in records {
+    for (consumer_id, event_id, bytes, repaired) in records {
         let mut record: ConsumerQuarantineRecord =
             postcard::from_bytes(&bytes).map_err(|_| FeedError::CorruptJournalEvent)?;
         record.validate()?;
         if record.consumer_id.as_uuid() != consumer_id || record.event_id.as_uuid() != event_id {
             return Err(FeedError::EventIdentityMismatch);
         }
-        if matches!(
-            record.state,
-            QuarantineState::IgnoredWithAudit | QuarantineState::ResolvedByRebuild
-        ) {
+        if repaired
+            || matches!(
+                record.state,
+                QuarantineState::IgnoredWithAudit | QuarantineState::ResolvedByRebuild
+            )
+        {
             continue;
         }
         if record.sequence <= plan.boundary {
