@@ -41,8 +41,10 @@ pub(crate) use ordered::{MIGRATION_0033, MIGRATION_0034};
 pub use ordered::{
     OrderedArchiveLookup, OrderedHistoryBoundary, OrderedScopeEvent, PostgresOrderedScopeProjection,
 };
-pub(crate) use ordered_broker::{MIGRATION_0036, MIGRATION_0037, MIGRATION_0038};
-pub use ordered_broker::{OrderedBrokerMapper, OrderedBrokerRollover};
+pub(crate) use ordered_broker::{MIGRATION_0036, MIGRATION_0037, MIGRATION_0038, MIGRATION_0039};
+pub use ordered_broker::{
+    OrderedBrokerMapper, OrderedBrokerReceiptRecovery, OrderedBrokerRollover,
+};
 pub(crate) use partitions::MIGRATION_0027;
 pub use partitions::PostgresFeedPartition;
 pub use recovery::{
