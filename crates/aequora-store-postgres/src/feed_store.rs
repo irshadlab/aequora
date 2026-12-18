@@ -20,6 +20,7 @@ mod broker;
 mod epoch_mapping;
 mod journal;
 mod ordered;
+mod ordered_broker;
 mod partitions;
 mod recovery;
 mod repartition;
@@ -29,7 +30,7 @@ pub(crate) use archive::{
     ArchiveCompactionProof, MIGRATION_0019, MIGRATION_0020, MIGRATION_0035,
     archive_compaction_limit,
 };
-pub use archive::{PreparedFeedArchive, PublishedFeedArchive};
+pub use archive::{PreparedFeedArchive, PublishedFeedArchive, VerifiedOrderedArchive};
 pub use broker::{
     BrokerOutboxDisposition, BrokerOutboxRecovery, BrokerRetryReview, BrokerSkipEvidence,
     PendingBrokerPublication,
@@ -37,7 +38,11 @@ pub use broker::{
 pub(crate) use broker::{MIGRATION_0021, MIGRATION_0022, MIGRATION_0023, MIGRATION_0024};
 pub(crate) use epoch_mapping::{MIGRATION_0025, MIGRATION_0026, preserve_compacted_prefix};
 pub(crate) use ordered::{MIGRATION_0033, MIGRATION_0034};
-pub use ordered::{OrderedHistoryBoundary, OrderedScopeEvent, PostgresOrderedScopeProjection};
+pub use ordered::{
+    OrderedArchiveLookup, OrderedHistoryBoundary, OrderedScopeEvent, PostgresOrderedScopeProjection,
+};
+pub(crate) use ordered_broker::MIGRATION_0036;
+pub use ordered_broker::OrderedBrokerMapper;
 pub(crate) use partitions::MIGRATION_0027;
 pub use partitions::PostgresFeedPartition;
 pub use recovery::{
@@ -585,6 +590,19 @@ fn verify_registration(
     if registration.visibility != FeedVisibility::InternalOnly {
         return Err(FeedError::VisibilityDenied);
     }
+    if registration.delivery_mode == DeliveryMode::BrokerPublication {
+        return Err(FeedError::InvalidRegistration(
+            "PostgreSQL internal scope feed",
+        ));
+    }
+    verify_scope_access(registration, tenant, scope)
+}
+
+fn verify_scope_access(
+    registration: &ConsumerRegistration,
+    tenant: TenantId,
+    scope: SyncScopeId,
+) -> Result<(), FeedError> {
     let authorized = registration.authorization.tenants.contains(&tenant)
         && match &registration.filter.tenants {
             TenantSelector::AllAuthorized => true,
@@ -596,7 +614,6 @@ fn verify_registration(
     if registration.consumer_id.as_uuid().is_nil()
         || tenant.as_uuid().is_nil()
         || scope.as_uuid().is_nil()
-        || registration.delivery_mode == DeliveryMode::BrokerPublication
     {
         return Err(FeedError::InvalidRegistration(
             "PostgreSQL internal scope feed",
