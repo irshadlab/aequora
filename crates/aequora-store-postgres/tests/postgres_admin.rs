@@ -131,6 +131,7 @@ async fn postgres_admin_persists_approval_audit_and_fences_execution() -> TestRe
             Err(AdminError::AuthorityNotPrimary)
         );
         verify_maintenance(&store, &reopened, now)?;
+        verify_maintenance_admin(&store, now)?;
         verify_dynamic_policy(&store, &reopened, now)?;
         verify_missing_audit(&store, &executor, now)?;
         verify_interrupted_completion(&reopened, now)?;
@@ -284,6 +285,92 @@ fn verify_maintenance(
         Err(AdminError::ConfigGenerationConflict)
     );
     Ok(())
+}
+
+fn verify_maintenance_admin(store: &Arc<PostgresAdminStore<Blocking>>, now: u64) -> TestResult {
+    let actor = principal("maintenance-operator", PermissionId::MaintenanceManage, now);
+    let service = AdminService::new(store.clone(), store.clone(), store.clone());
+    let interrupt = AdminService::new(
+        store.clone(),
+        Arc::new(MaintenanceInterruptedExecutor(store.clone())),
+        store.clone(),
+    );
+    let mut change = action(
+        actor.clone(),
+        AdminCommand::SetMaintenanceMode {
+            target: store.maintenance_target()?,
+            mode: MaintenanceMode::ReadOnly,
+        },
+    );
+    let planned = interrupt.plan(&actor, &change.command, now)?;
+    change.plan = Some(PlanReference {
+        plan_id: planned.plan_id,
+        action_digest: planned.action_digest,
+    });
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        interrupt.submit(change.clone(), now)
+    }));
+    match interrupted {
+        Err(panic) if panic.is::<MaintenanceInterrupted>() => {}
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(result) => {
+            result?;
+            panic!("expected interruption after committing maintenance state");
+        }
+    }
+    let committed = store.current()?;
+    assert_eq!(committed.mode, MaintenanceMode::ReadOnly);
+    assert_eq!(
+        store.execute(&change)?.result_code,
+        AdminResultCode::IdempotentReplay
+    );
+    assert_eq!(store.current()?, committed);
+    assert_eq!(
+        service.plan(&actor, &change.command, now),
+        Err(AdminError::PlanStale)
+    );
+
+    let mut restore = action(
+        actor.clone(),
+        AdminCommand::SetMaintenanceMode {
+            target: store.maintenance_target()?,
+            mode: MaintenanceMode::Normal,
+        },
+    );
+    let planned = service.plan(&actor, &restore.command, now)?;
+    restore.plan = Some(PlanReference {
+        plan_id: planned.plan_id,
+        action_digest: planned.action_digest,
+    });
+    assert_eq!(
+        service.submit(restore, now)?.status,
+        AdminOperationStatus::Completed
+    );
+    let latest = store.current()?;
+    assert_eq!(latest.mode, MaintenanceMode::Normal);
+    assert_eq!(Some(latest.generation), committed.generation.next());
+    let recovered = store.recover_maintenance_completion(change.admin_operation_id, &actor, now)?;
+    assert_eq!(recovered.status, AdminOperationStatus::Completed);
+    assert_eq!(
+        store.recover_maintenance_completion(change.admin_operation_id, &actor, now)?,
+        recovered
+    );
+    assert_eq!(store.current()?, latest);
+    Ok(())
+}
+
+struct MaintenanceInterrupted;
+struct MaintenanceInterruptedExecutor(Arc<PostgresAdminStore<Blocking>>);
+
+impl AdminCommandExecutor for MaintenanceInterruptedExecutor {
+    fn safety_snapshot(&self, command: &AdminCommand) -> Result<SafetySnapshot, AdminError> {
+        self.0.safety_snapshot(command)
+    }
+
+    fn execute(&self, action: &AdminAction) -> Result<ExecutionResult, AdminError> {
+        self.0.execute(action)?;
+        std::panic::panic_any(MaintenanceInterrupted)
+    }
 }
 
 async fn initialize(backend: &SqlxPostgresBackend) -> TestResult<AuthorityCommitContext> {
