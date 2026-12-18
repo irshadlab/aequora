@@ -307,6 +307,19 @@ receipts. Exact review replay returns the initial target without resetting later
 and unread old-epoch events, successful reviewed continuation, and reuse of an ordinal
 in the new epoch.
 
+### Prior-epoch broker receipt recovery
+
+After a direct epoch transition, `pending_prior_ordered_broker_outbox` exposes the
+oldest unresolved publication and its stored provider attempt ID.
+`recover_prior_ordered_broker_outbox` validates independently reviewed positive acceptance
+against the original event, manifest, attempt, destination, and both epochs.
+Migration 39 records the receipt and its review evidence atomically. This recovery moves
+no cursor and performs no broker I/O. A drained route can then use reviewed rollover.
+Exact receipt-review replay remains valid after rollover in the same active epoch.
+
+`postgres_feed` covers receipt recovery after an ambiguous send, wrong-attempt rejection,
+admin completion recovery after interruption, rollover, and exact replay.
+
 ## Remaining / Left & Environment Gates
 
 PostgreSQL admin recovery verifies the original reviewed target using the committed snapshot,
@@ -336,7 +349,7 @@ evidence. Prior-epoch publications without an approved terminal disposition rema
 block later publication. Destinations and reviewers must supply exact evidence when a previous
 attempt may have reached the broker. The internal archive API requires a host-authorized immutable
 object store, retention policy, and residency controls. Host scheduling for archive replay
-and compaction remains open. Rollover with unresolved publications, an unproven source prefix, or a changed transition boundary requires a separate recovery path. External delivery uses the minimized
+and compaction remains open. Rollover with missing positive receipt evidence, an unproven source prefix, or a changed transition boundary requires a separate recovery path. External delivery uses the minimized
 integration-event contract. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority.
 
