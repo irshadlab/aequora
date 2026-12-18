@@ -106,7 +106,7 @@ difference between framework behavior and completed integrations.
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
-| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL per-entity cutover durably drains source workers to the approved boundary and hands off quarantine work from the retained suffix. Ordered cross-scope SQL projection supports historical replay from complete numbered scopes or after a proven compaction floor. Verified archive fragments retain ordered positions, and a bounded poll can finish reviewed cutovers. Cross-scope archive merge, broker-ordered delivery, and deployment scheduling remain. |
+| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL per-entity cutover durably drains source workers to the approved boundary and hands off quarantine work from the retained suffix. Ordered cross-scope SQL projection supports historical replay from complete numbered scopes or after a proven compaction floor. Verified archive fragments retain ordered positions, and a bounded poll can finish reviewed cutovers. A lagging ordered consumer can merge verified archive fragments with retained events. A bounded poll looks up committed archive receipts for lagging scopes. The ordered broker outbox stages minimized events atomically and blocks later positions pending exact head receipt evidence. Deployed scheduling and broker qualification remain. |
 | 7 | 29 | [Part 29](docs/schema-operation-registry-developer-governance-completion.md) | `registry` | Signed registry packages, hosted namespace allocation, macros and schema UI are deferred. |
 | 7 | 30 | [Part 30](docs/certification-conformance-ecosystem-completion.md) | `certification` | Target-bound certificates, reviewer keys and publishing/revocation custody. |
 | 8 | 31 | [Part 31](docs/android-ios-mobile-runtime-platform-completion.md) | `mobile` | Application OS bindings and physical Android/iOS target campaigns. |
@@ -161,7 +161,7 @@ difference between framework behavior and completed integrations.
   and real identity policy.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
-  archive-backed, pre-numbering, and broker-ordered delivery, multi-tenant groups, deployment scheduling for the reviewed drain
+  pre-numbering ordered replay, multi-tenant groups, deployment scheduling for the reviewed drain
   and cutover, recovery for quarantines outside the retained suffix, deployment integration for
   pin reviews and archive object storage, broker adapters
   and receipt lookup, and host scheduling for the bounded archive passes remain. The broker
@@ -169,7 +169,10 @@ difference between framework behavior and completed integrations.
   attempts irreversibly fenced before delivery. Independently reviewed skips can resolve a
   historical best-effort head that never started or has exact provider fencing evidence.
   Historical attempts with unresolved delivery and consumers without skip permission remain
-  blocked pending valid reconciliation. Production fencing adapter integration remains open.
+  blocked pending valid reconciliation. The cross-scope ordered outbox supports exact positive
+  receipt recovery. Fenced retry and cross-epoch continuation for that outbox remain open.
+  Part 24 can recover reviewed single-scope broker receipt, fenced retry, and disposition
+  actions from immutable evidence. Production fencing adapter integration remains open.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
   remain deferred under the database interoperability spec. The per-part reports give the
   remaining host and optional feature boundaries.
@@ -225,8 +228,7 @@ difference between framework behavior and completed integrations.
   fence and preserves the cursor.
 - Part 28 adds same-sequence continuation for an opted-in consumer across a direct, durable
   authority transition. It compares a pre-transition proof of the complete retained prefix
-  before rebinding the cursor, revoking the old lease, and recording the mapping receipt.
-  An eligible worker claim commits continuation and the fresh lease together.
+  before rebinding the cursor, revoking the old lease, and recording the mapping receipt.  An eligible worker claim commits continuation and the fresh lease together.
 - Part 28 adds paged epoch proofs and transactional compaction anchors. Older scopes
   compacted without an anchor still require reviewed recovery.
 - Part 28 extends the epoch proof in each eligible PostgreSQL checkpoint transaction
