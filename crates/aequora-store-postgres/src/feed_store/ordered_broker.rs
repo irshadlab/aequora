@@ -4,7 +4,7 @@ use aequora_protocol::feed::{
     BrokerAdapter, BrokerReceipt, ConsumerCursor, ConsumerId, ConsumerRegistration,
     FeedBatchManifest, FeedError, FencedBrokerAdapter, FencedBrokerAttempt, IntegrationEvent,
 };
-use aequora_types::{Sequence, SyncScopeId, TenantId};
+use aequora_types::{AuthorityEpoch, Sequence, SyncScopeId, TenantId};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow, types::Uuid};
 
 use super::ordered::OrderedEffect;
@@ -50,7 +50,32 @@ CREATE TABLE aequora_ordered_broker_retry_reviews (
 );
 ";
 
+pub(crate) const MIGRATION_0038: &str = r"
+ALTER TABLE aequora_ordered_broker_outbox ADD COLUMN authority_epoch bigint;
+UPDATE aequora_ordered_broker_outbox o SET authority_epoch=c.authority_epoch
+    FROM aequora_ordered_feed_consumers c WHERE o.consumer_id=c.consumer_id;
+ALTER TABLE aequora_ordered_broker_outbox ALTER COLUMN authority_epoch SET NOT NULL;
+ALTER TABLE aequora_ordered_broker_outbox ADD CHECK (authority_epoch > 0);
+ALTER TABLE aequora_ordered_broker_outbox DROP CONSTRAINT aequora_ordered_broker_outbox_pkey;
+ALTER TABLE aequora_ordered_broker_outbox ADD PRIMARY KEY (consumer_id,authority_epoch,position);
+DROP INDEX aequora_ordered_broker_pending;
+CREATE INDEX aequora_ordered_broker_pending
+    ON aequora_ordered_broker_outbox (consumer_id,authority_epoch,position) WHERE receipt IS NULL;
+CREATE TABLE aequora_ordered_broker_rollovers (
+    consumer_id uuid NOT NULL REFERENCES aequora_ordered_broker_routes,
+    source_epoch bigint NOT NULL CHECK (source_epoch > 0),
+    source_position bigint NOT NULL CHECK (source_position >= 0),
+    target_epoch bigint NOT NULL CHECK (target_epoch > source_epoch),
+    admin_operation_id uuid NOT NULL UNIQUE REFERENCES aequora_admin_operations(operation_id),
+    review_digest bytea NOT NULL CHECK (octet_length(review_digest)=32),
+    PRIMARY KEY (consumer_id,source_epoch),
+    UNIQUE (consumer_id,target_epoch)
+);
+";
+
 mod retry;
+mod rollover;
+pub use rollover::OrderedBrokerRollover;
 
 /// Maps one selected source event to an authorized minimized payload.
 /// The mapper runs inside the ordered checkpoint transaction and must never perform I/O.
@@ -102,9 +127,10 @@ pub(super) async fn stage_ordered_publications(
         }
         sqlx::query(
             "INSERT INTO aequora_ordered_broker_outbox
-                     (consumer_id,position,payload,digest) VALUES ($1,$2,$3,$4)",
+                     (consumer_id,authority_epoch,position,payload,digest) VALUES ($1,$2,$3,$4,$5)",
         )
         .bind(cursor.consumer_id.as_uuid())
+        .bind(number(cursor.authority_epoch.get())?)
         .bind(number(entry.position.0)?)
         .bind(&payload)
         .bind(blake3::hash(&payload).as_bytes().as_slice())
@@ -273,16 +299,18 @@ impl PostgresFeedStore {
         let Some(head) = load_head(&mut tx, cursor).await? else {
             return Ok(None);
         };
-        if (head.attempting && !head.retry_authorized)
+        if head.cursor.authority_epoch != cursor.authority_epoch
+            || (head.attempting && !head.retry_authorized)
             || (head.attempt_id.is_some() && attempt_id.is_none())
         {
             return Err(FeedError::BrokerPublicationNotDurable);
         }
         sqlx::query(
-            "UPDATE aequora_ordered_broker_outbox SET attempting=true,attempt_id=$3,retry_authorized=false
-                     WHERE consumer_id=$1 AND position=$2",
+            "UPDATE aequora_ordered_broker_outbox SET attempting=true,attempt_id=$4,retry_authorized=false
+                     WHERE consumer_id=$1 AND authority_epoch=$2 AND position=$3",
         )
         .bind(consumer.as_uuid())
+        .bind(number(head.cursor.authority_epoch.get())?)
         .bind(number(head.cursor.sequence.0)?)
         .bind(attempt_id)
         .execute(&mut *tx)
@@ -313,25 +341,26 @@ impl PostgresFeedStore {
         attempt: Option<&FencedBrokerAttempt>,
         receipt: BrokerReceipt,
     ) -> Result<(), FeedError> {
-        self.verify_timeline(&boundary)?;
         let mut tx = self.transaction().await?;
         let cursor = self
             .lock_ordered_broker(&mut tx, tenant, boundary.consumer_id, destination)
             .await?;
-        if boundary.sequence > cursor.sequence {
+        let limit = publication_limit(&mut tx, cursor, boundary.authority_epoch).await?;
+        if boundary.authority_id != cursor.authority_id || boundary.sequence > limit.sequence {
             return Err(FeedError::MissingRecoveryBoundary);
         }
         let row = sqlx::query(
             "SELECT position,payload,digest,attempting,attempt_id,retry_authorized,receipt
-             FROM aequora_ordered_broker_outbox WHERE consumer_id=$1 AND position=$2 FOR UPDATE",
+             FROM aequora_ordered_broker_outbox WHERE consumer_id=$1 AND authority_epoch=$2 AND position=$3 FOR UPDATE",
         )
         .bind(boundary.consumer_id.as_uuid())
+        .bind(number(boundary.authority_epoch.get())?)
         .bind(number(boundary.sequence.0)?)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_error)?
         .ok_or(FeedError::MissingRecoveryBoundary)?;
-        let publication = decode_publication(&row, cursor)?;
+        let publication = decode_publication(&row, limit)?;
         if !publication.attempting
             || publication.retry_authorized
             || publication.attempt_id != attempt.map(|attempt| attempt.id)
@@ -353,11 +382,15 @@ impl PostgresFeedStore {
                 return Err(FeedError::CheckpointConflict);
             }
         } else {
+            if boundary.authority_epoch != cursor.authority_epoch {
+                return Err(FeedError::MissingRecoveryBoundary);
+            }
             sqlx::query(
-                "UPDATE aequora_ordered_broker_outbox SET receipt=$3
-                         WHERE consumer_id=$1 AND position=$2",
+                "UPDATE aequora_ordered_broker_outbox SET receipt=$4
+                         WHERE consumer_id=$1 AND authority_epoch=$2 AND position=$3",
             )
             .bind(boundary.consumer_id.as_uuid())
+            .bind(number(boundary.authority_epoch.get())?)
             .bind(number(boundary.sequence.0)?)
             .bind(bytes)
             .execute(&mut *tx)
@@ -420,16 +453,44 @@ async fn load_head(
     cursor: ConsumerCursor,
 ) -> Result<Option<OrderedPublication>, FeedError> {
     let row = sqlx::query(
-        "SELECT position,payload,digest,attempting,attempt_id,retry_authorized FROM aequora_ordered_broker_outbox
-         WHERE consumer_id=$1 AND receipt IS NULL ORDER BY position LIMIT 1 FOR UPDATE",
+        "SELECT authority_epoch,position,payload,digest,attempting,attempt_id,retry_authorized FROM aequora_ordered_broker_outbox
+         WHERE consumer_id=$1 AND receipt IS NULL ORDER BY authority_epoch,position LIMIT 1 FOR UPDATE",
     )
     .bind(cursor.consumer_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(db_error)?;
-    row.as_ref()
-        .map(|row| decode_publication(row, cursor))
-        .transpose()
+    let Some(row) = row else { return Ok(None) };
+    let epoch = AuthorityEpoch::new(unsigned(row.try_get("authority_epoch").map_err(db_error)?)?)
+        .map_err(|_| FeedError::WrongEpochOrOrder)?;
+    let limit = publication_limit(tx, cursor, epoch).await?;
+    decode_publication(&row, limit).map(Some)
+}
+
+async fn publication_limit(
+    tx: &mut Transaction<'_, Postgres>,
+    current: ConsumerCursor,
+    epoch: AuthorityEpoch,
+) -> Result<ConsumerCursor, FeedError> {
+    if epoch == current.authority_epoch {
+        return Ok(current);
+    }
+    let position: i64 = sqlx::query_scalar(
+        "SELECT source_position FROM aequora_ordered_broker_rollovers
+         WHERE consumer_id=$1 AND source_epoch=$2 AND target_epoch<=$3",
+    )
+    .bind(current.consumer_id.as_uuid())
+    .bind(number(epoch.get())?)
+    .bind(number(current.authority_epoch.get())?)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_error)?
+    .ok_or(FeedError::MissingRecoveryBoundary)?;
+    Ok(ConsumerCursor {
+        authority_epoch: epoch,
+        sequence: Sequence(unsigned(position)?),
+        ..current
+    })
 }
 
 fn decode_publication(
