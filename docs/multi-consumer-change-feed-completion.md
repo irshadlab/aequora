@@ -320,6 +320,19 @@ Exact receipt-review replay remains valid after rollover in the same active epoc
 `postgres_feed` covers receipt recovery after an ambiguous send, wrong-attempt rejection,
 admin completion recovery after interruption, rollover, and exact replay.
 
+### Quarantine resolution after journal compaction
+
+`PostgresFeedStore::resolve_quarantine_from_rebuild` associates an exact quarantine record
+with an approved snapshot rebuild receipt for the same consumer. The rebuilt cursor must cover
+the event in its original epoch, and the installed projection digest must match the reviewed
+digest. Migration 40 records source epoch evidence on newly verified quarantine writes and
+preserves the rebuild receipt link when marking the record `ResolvedByRebuild`.
+Recovery leaves the consumer cursor untouched. The terminal record remains available for audit
+and partition cutover can proceed past it. Records with unknown epoch or missing rebuild proof
+still require intervention. `postgres_feed` compacts the quarantined journal event,
+rejects a missing rebuild receipt, and verifies exact retry and an unchanged cursor
+(`AEQ-INV-FEED002` and `AEQ-INV-FEED005`).
+
 ## Remaining / Left & Environment Gates
 
 PostgreSQL admin recovery verifies the original reviewed target using the committed snapshot,
@@ -336,7 +349,7 @@ Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
 pre-numbering ordered replay, multi-tenant groups, deployment scheduling for drain and cutover,
-recovery of quarantines outside the retained suffix, and deployment integration for retention
+recovery of quarantines without proven rebuild coverage, and deployment integration for retention
 reviews remain open.
 Scopes whose prefix was deleted before a
 floor anchor was recorded require reviewed recovery. Version 1 attestations remain readable
