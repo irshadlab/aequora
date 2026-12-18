@@ -722,6 +722,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "feed_partition_drain_barriers",
         sql: feed_store::MIGRATION_0032,
     },
+    PostgresMigration {
+        version: 33,
+        name: "ordered_cross_scope_feed",
+        sql: feed_store::MIGRATION_0033,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
