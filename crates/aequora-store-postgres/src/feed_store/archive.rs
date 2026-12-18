@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 
 use super::{
-    PostgresFeedProjection, PostgresFeedStore, apply_projection_checkpoint, database_now, db_error,
-    encode, journal, lock_consumer, number, require_active,
+    OrderedScopeEvent, PostgresFeedProjection, PostgresFeedStore, apply_projection_checkpoint,
+    database_now, db_error, encode, journal, lock_consumer, number, require_active,
 };
 
 pub(crate) const MIGRATION_0019: &str = r"
@@ -36,6 +36,11 @@ CREATE TABLE aequora_feed_archive_requirements (
     residency_digest bytea NOT NULL CHECK (octet_length(residency_digest)=32),
     PRIMARY KEY (tenant_id, scope_id)
 );
+";
+
+pub(crate) const MIGRATION_0035: &str = r"
+ALTER TABLE aequora_feed_archive_receipts ADD COLUMN feed_positions bigint[]
+    CHECK (cardinality(feed_positions) BETWEEN 1 AND 512);
 ";
 
 // The journal scan is capped at 8 MiB of payload. Leave room for metadata in the object.
@@ -279,13 +284,35 @@ impl PostgresFeedProjection for PublishedFeedArchive {
         {
             return Err(FeedError::CheckpointConflict);
         }
-        sqlx::query(
-            "INSERT INTO aequora_feed_archive_receipts (consumer_id,authority_epoch,through_sequence,receipt)
-             VALUES ($1,$2,$3,$4)",
+        let positions: Vec<i64> = sqlx::query_scalar(
+            "SELECT feed_order FROM aequora_sync_events
+             WHERE tenant_id=$1 AND scope_id=$2 AND authority_id=$3 AND authority_epoch=$4
+               AND sequence>$5 AND sequence<=$6 AND feed_order IS NOT NULL ORDER BY sequence",
         )
-        .bind(boundary.consumer.as_uuid()).bind(number(boundary.epoch.get())?)
-        .bind(number(boundary.through.0)?).bind(encode(receipt)?)
-        .execute(&mut **tx).await.map_err(db_error)?;
+        .bind(boundary.tenant.as_uuid())
+        .bind(boundary.scope.as_uuid())
+        .bind(boundary.authority.as_uuid())
+        .bind(number(boundary.epoch.get())?)
+        .bind(number(boundary.after.0)?)
+        .bind(number(boundary.through.0)?)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db_error)?;
+        let ordered =
+            (!positions.is_empty() && positions.len() == batch.events.len()).then_some(positions);
+        sqlx::query(
+            "INSERT INTO aequora_feed_archive_receipts
+               (consumer_id,authority_epoch,through_sequence,receipt,feed_positions)
+             VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(boundary.consumer.as_uuid())
+        .bind(number(boundary.epoch.get())?)
+        .bind(number(boundary.through.0)?)
+        .bind(encode(receipt)?)
+        .bind(ordered)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
         Ok(())
     }
 }
@@ -583,6 +610,49 @@ impl PostgresFeedStore {
     ) -> Result<Vec<ChangeFeedEvent>, FeedError> {
         let receipt = self.archive_receipt(end, surface).await?;
         receipt.read_verified(objects).await
+    }
+
+    /// Reads a verified archive segment with its original cross-scope positions.
+    /// A legacy or incompletely numbered receipt has no recoverable order evidence.
+    /// The result is a single scope fragment and does not advance any cursor.
+    pub async fn read_ordered_archived_prefix(
+        &self,
+        end: ConsumerCursor,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+    ) -> Result<Vec<OrderedScopeEvent>, FeedError> {
+        let receipt = self.archive_receipt(end, surface).await?;
+        let positions: Vec<i64> = sqlx::query_scalar(
+            "SELECT feed_positions FROM aequora_feed_archive_receipts
+             WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3
+               AND receipt=$4 AND feed_positions IS NOT NULL",
+        )
+        .bind(end.consumer_id.as_uuid())
+        .bind(number(end.authority_epoch.get())?)
+        .bind(number(end.sequence.0)?)
+        .bind(encode(&receipt)?)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?
+        .ok_or(FeedError::MissingRecoveryBoundary)?;
+        let events = receipt.read_verified(objects).await?;
+        if positions.len() != events.len()
+            || positions.first().is_none_or(|position| *position <= 0)
+            || positions.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(FeedError::ArchiveVerificationFailed);
+        }
+        positions
+            .into_iter()
+            .zip(events)
+            .map(|(position, event)| {
+                Ok(OrderedScopeEvent {
+                    position: Sequence(super::unsigned(position)?),
+                    scope: receipt.boundary.scope,
+                    event,
+                })
+            })
+            .collect()
     }
 
     /// Reads the next verified segment from an exact archive boundary without moving any cursor.
