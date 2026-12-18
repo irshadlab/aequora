@@ -67,6 +67,35 @@ struct ArchiveReceipt {
     event_root: [u8; 32],
 }
 
+pub(super) struct ArchivedQuarantineEvent {
+    receipt: ArchiveReceipt,
+    pub(super) event: ChangeFeedEvent,
+}
+
+impl ArchivedQuarantineEvent {
+    pub(super) async fn confirm_receipt(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), FeedError> {
+        let boundary = self.receipt.boundary;
+        let found: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM aequora_feed_archive_receipts
+             WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3 AND receipt=$4)",
+        )
+        .bind(boundary.consumer.as_uuid())
+        .bind(number(boundary.epoch.get())?)
+        .bind(number(boundary.through.0)?)
+        .bind(encode(&self.receipt)?)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?;
+        if !found {
+            return Err(FeedError::ArchiveVerificationFailed);
+        }
+        Ok(())
+    }
+}
+
 /// A verified, bounded archive fragment tied to its committed receipt.
 pub struct VerifiedOrderedArchive {
     receipt: ArchiveReceipt,
@@ -663,6 +692,30 @@ impl PostgresFeedStore {
     ) -> Result<Vec<ChangeFeedEvent>, FeedError> {
         let receipt = self.archive_receipt(end, surface).await?;
         receipt.read_verified(objects).await
+    }
+
+    pub(super) async fn load_quarantine_event(
+        &self,
+        review: &super::QuarantineRepair,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+    ) -> Result<ArchivedQuarantineEvent, FeedError> {
+        let receipt = self.archive_receipt(review.archive_end, surface).await?;
+        if receipt.boundary.tenant != review.tenant || receipt.boundary.scope != review.scope {
+            return Err(FeedError::ReplayDenied);
+        }
+        let record = &review.record;
+        let event = receipt
+            .read_verified(objects)
+            .await?
+            .into_iter()
+            .find(|event| {
+                event.sequence == record.sequence
+                    && event.event_id == record.event_id
+                    && event.payload_digest == record.payload_digest
+            })
+            .ok_or(FeedError::EventIdentityMismatch)?;
+        Ok(ArchivedQuarantineEvent { receipt, event })
     }
 
     /// Reads a verified archive segment with its original cross-scope positions.
