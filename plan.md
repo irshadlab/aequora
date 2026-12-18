@@ -106,7 +106,7 @@ difference between framework behavior and completed integrations.
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
-| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL per-entity cutover durably drains source workers to the approved boundary and hands off quarantine work from the retained suffix. Ordered cross-scope SQL projection supports historical replay from complete numbered scopes or after a proven compaction floor. Verified archive fragments retain ordered positions, and a bounded poll can finish reviewed cutovers. A lagging ordered consumer can merge verified archive fragments with retained events. A bounded poll looks up committed archive receipts for lagging scopes. The ordered broker outbox stages minimized events atomically and blocks later positions pending exact head receipt evidence. Deployed scheduling and broker qualification remain. |
+| 7 | 28 | [Part 28](docs/multi-consumer-change-feed-completion.md) | `change-feed`, `postgres_feed` | PostgreSQL per-entity cutover durably drains source workers to the approved boundary and hands off quarantine work from the retained suffix. Ordered cross-scope SQL projection supports historical replay from complete numbered scopes or after a proven compaction floor. Verified archive fragments retain ordered positions, and a bounded poll can finish reviewed cutovers. A lagging ordered consumer can merge verified archive fragments with retained events. A bounded poll looks up committed archive receipts for lagging scopes. Reviewed cutovers have a durable due queue that survives worker interruption. The ordered broker outbox stages minimized events atomically and blocks later positions pending exact head receipt evidence. Deployed scheduling and broker qualification remain. |
 | 7 | 29 | [Part 29](docs/schema-operation-registry-developer-governance-completion.md) | `registry` | Signed registry packages, hosted namespace allocation, macros and schema UI are deferred. |
 | 7 | 30 | [Part 30](docs/certification-conformance-ecosystem-completion.md) | `certification` | Target-bound certificates, reviewer keys and publishing/revocation custody. |
 | 8 | 31 | [Part 31](docs/android-ios-mobile-runtime-platform-completion.md) | `mobile` | Application OS bindings and physical Android/iOS target campaigns. |
@@ -156,13 +156,14 @@ difference between framework behavior and completed integrations.
   PostgreSQL provides bounded projection reads, fenced dispatch and reconciliation, and stable
   result operation identities. It exposes bounded timer delivery and an immutable queue for
   provider result commands.
-- Part 24 can recover feed admin completion from reviewed subsystem receipts. It still needs
+- Part 24 executes PostgreSQL scope-feed pause and resume and recovers them from exact
+  status receipts. It executes planned maintenance state changes and verifies historical
+  completion from committed receipts. It can also recover reviewed feed actions from subsystem receipts. It still needs
   subsystem executors, evidence for remaining admin action kinds, private listener composition,
   and real identity policy.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
-  pre-numbering ordered replay, multi-tenant groups, deployment scheduling for the reviewed drain
-  and cutover, recovery for quarantines without verified archive and repair evidence, proven rebuild coverage,
+  pre-numbering ordered replay, multi-tenant groups, deployment polling for the durable reviewed drain and cutover schedule, recovery for quarantines without verified archive and repair evidence, proven rebuild coverage,
   or an eligible reviewed disposition,
   deployment integration for
   pin reviews and archive object storage, broker adapters
@@ -178,7 +179,10 @@ difference between framework behavior and completed integrations.
   A reviewed positive receipt can drain a prior-epoch
   attempt before rollover. Best-effort routes with skip permission can also use audited disposition
   with provider proof of publication-wide non-delivery. Missing delivery evidence and unproven
-  source prefixes remain open.
+  source prefixes remain open. A host can independently retain a digest of the drained
+  source checkpoint and scope tips for witnessed rollover. Verified archive fragments can
+  establish a compacted source-epoch tip. Rollover below the successor floor also requires
+  a contiguous successor-epoch archive through the anchored floor.
   Part 24 can recover reviewed single-scope broker receipt, fenced retry, and disposition
   actions, ordered broker retry authorizations, and ordered rollover from immutable evidence. Production fencing
   adapter integration remains open.
