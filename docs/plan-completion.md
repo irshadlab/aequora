@@ -59,14 +59,17 @@ side effects in Tx B, plus bounded local and provider attempts, reconciliation, 
 operation identity. Host integrations remain tracked in [plan.md](../plan.md#open-repository-and-host-integration).
 
 [Part 24](operational-control-plane-admin-api-completion.md) records PostgreSQL admin plan,
-approval, audit, and maintenance persistence and the host's execution and recovery obligations.
+approval, audit, and maintenance execution and recovery, plus scope-feed pause and resume with durable recovery receipts.
+
+Reviewed PostgreSQL feed cutovers persist the scheduled poll with the source drain.
+The host can resume it after interruption and recover admin completion from its receipt.
 
 [Part 28](multi-consumer-change-feed-completion.md) records PostgreSQL scope feeds,
 reviewed resets, staged rebuilds, and time-bounded retention pins. Ordered cross-scope
 checkpoints can stage minimized broker publications while merging archived and retained
 events. Dispatch waits for durable receipt evidence before advancing to the next position.
 A fenced provider can retry the same position after approved permanent non-delivery evidence.
-An independently reviewed, drained route can retain its native scope offsets across a direct epoch transition. An exact reviewed prior-epoch receipt can resolve an ambiguous send before rollover. Eligible best-effort routes also support reviewed disposition backed by publication-wide non-delivery evidence.
+An independently reviewed, drained route can retain its native scope offsets across a direct epoch transition. Witnessed rollover verifies an externally retained source digest against retained or verified archived scope tips. A compacted successor prefix needs contiguous verified archive coverage through the journal floor. An exact reviewed prior-epoch receipt can resolve an ambiguous send before rollover. Eligible best-effort routes also support reviewed disposition backed by publication-wide non-delivery evidence.
 Reviewed archive repair, proven snapshot rebuild, and independently reviewed best-effort disposition can resolve a compacted quarantine while preserving its history.
 
 | Sections | Requirement area | Current evidence | Status / remaining proof |
