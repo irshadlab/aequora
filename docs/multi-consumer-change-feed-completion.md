@@ -201,6 +201,21 @@ It verifies ordinary scan caps, rejection of prefetched acknowledgements, drain 
 rollback on projection failure, receipt replay, lease revocation, pin deadline preservation,
 and quarantine handoff to exactly one replacement member.
 
+### Durable cutover polling
+
+`PostgresFeedStore::schedule_partition_cutover` saves the exact independently reviewed
+plan in the transaction that arms the source drain. Migration 44 adds the durable
+schedule and due index. `poll_next_scheduled_partition_cutover` reserves one due plan
+using database time and row locking, then calls the existing bounded poll. A worker
+interruption or failed transfer leaves the plan eligible after its reservation.
+Completed and expired plans are excluded. A poll revalidates the approval and
+authority fence before committing a cutover.
+
+`postgres_feed` verifies idempotent admission, drain progress, transfer rollback,
+interruption of admin execution, successful polling by a reopened store, and admin
+completion from the committed cutover receipt. The host still supplies the polling
+loop, cadence, projection callback, and completion reviewer.
+
 ## Ordered PostgreSQL scope projection
 
 Migration 0033 assigns an ordinal to each bound journal insertion in the transaction that
@@ -307,6 +322,26 @@ receipts. Exact review replay returns the initial target without resetting later
 and unread old-epoch events, successful reviewed continuation, and reuse of an ordinal
 in the new epoch.
 
+`attest_ordered_broker_prefix` captures a bounded digest of the exact source checkpoint,
+destination, registration, scope offsets, and event identities and payload digests at the
+scope tips. The source must be caught up on all selected scopes. The host captures the
+digest after draining writers and retains it outside the database being promoted.
+
+If a tip coincides with its compaction floor, `attest_ordered_broker_prefix_with_archives`
+and `continue_ordered_broker_epoch_with_prefix_and_archives` accept a verified fragment
+from the source epoch covering that exact event. The transaction rechecks the committed
+archive receipt, and the archived tip produces the same digest as the original journal row.
+Independent approval binds that digest, and the existing delivery and transition checks
+still apply. If the old offset is below the successor floor, verified successor-epoch
+fragments must cover every native sequence from the old offset through the floor.
+The final archived ordinal must match the committed floor anchor. The rollover preserves
+the old native offset so the regular ordered reader can replay that prefix. Missing tip
+evidence, archive gaps, or an inconsistent floor block rollover.
+
+`postgres_feed` verifies digest equality before and after compaction, refusal when the
+fragment is absent or the digest differs, witnessed rollover below the successor floor,
+and replay of the compacted successor event after rollover.
+
 ### Prior-epoch broker receipt recovery
 
 After a direct epoch transition, `pending_prior_ordered_broker_outbox` exposes the
@@ -393,7 +428,7 @@ and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebui
 Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-pre-numbering ordered replay, multi-tenant groups, deployment scheduling for drain and cutover,
+pre-numbering ordered replay, multi-tenant groups, deployed scheduling for the durable drain and cutover poll,
 recovery of quarantines without verified archive and repair evidence, proven rebuild coverage, or an eligible reviewed disposition, and deployment integration for retention
 reviews remain open.
 Scopes whose prefix was deleted before a
