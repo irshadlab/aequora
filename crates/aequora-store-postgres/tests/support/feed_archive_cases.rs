@@ -13,7 +13,7 @@ mod quarantine_cases;
 pub(super) use quarantine_cases::verify_archive_quarantine;
 
 #[derive(Default)]
-struct Objects(Mutex<Vec<StoredObject>>);
+pub(super) struct Objects(Mutex<Vec<StoredObject>>);
 
 type StoredObject = (String, Vec<u8>, Digest);
 
@@ -941,6 +941,90 @@ async fn verify_lookup_failures(
         Err(FeedError::LimitExceeded("ordered archive lookup bytes"))
     );
     Ok(())
+}
+
+pub(super) struct RolloverArchive {
+    start: ConsumerCursor,
+    limits: BatchLimits,
+    pub(super) surface: ConsumerStorageSurface,
+    pub(super) objects: Objects,
+}
+
+impl RolloverArchive {
+    pub(super) async fn start(
+        store: &PostgresFeedStore,
+        tenant: TenantId,
+        scope: SyncScopeId,
+    ) -> TestResult<Self> {
+        let mut spec = registration(tenant)?;
+        spec.filter.operation_kinds.clear();
+        spec.epoch_recovery = ConsumerEpochRecoveryPolicy::ContinueIfMapped;
+        let start = store.register(&spec, tenant, scope).await?;
+        let surface = ConsumerStorageSurface {
+            consumer_id: start.consumer_id,
+            contains_governed_tenant_data: true,
+            governance_registered: true,
+            residency_policy_id: Some("rollover-test-region".into()),
+            region: None,
+        };
+        store
+            .require_archive_for_compaction(start.consumer_id, &surface)
+            .await?;
+        store.attest_feed_epoch_boundary(start).await?;
+        Ok(Self {
+            start,
+            limits: spec.batch,
+            surface,
+            objects: Objects::default(),
+        })
+    }
+
+    pub(super) async fn continue_epoch(&mut self, store: &PostgresFeedStore) -> TestResult {
+        self.start = store.continue_feed_epoch(self.start).await?;
+        Ok(())
+    }
+
+    pub(super) async fn compact(
+        &mut self,
+        backend: &SqlxPostgresBackend,
+        store: &PostgresFeedStore,
+        authority: AuthorityCommitContext,
+        tenant: TenantId,
+        scope: SyncScopeId,
+    ) -> TestResult<aequora_store_postgres::feed_store::VerifiedOrderedArchive> {
+        backend
+            .create_snapshot_in_timeline(
+                tenant,
+                scope,
+                &[],
+                authority.authority_id,
+                authority.epoch,
+            )
+            .await?;
+        let lease = store
+            .claim(self.start.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
+            .await?;
+        let end = store
+            .archive_next_prefix(
+                self.start,
+                &lease,
+                &self.surface,
+                self.limits,
+                &self.objects,
+            )
+            .await?
+            .ok_or("missing rollover archive")?;
+        assert_eq!(
+            store
+                .compact_archived_journal(end, &self.surface, &self.objects)
+                .await?,
+            1
+        );
+        self.start = end;
+        Ok(store
+            .verify_ordered_archive(end, &self.surface, &self.objects)
+            .await?)
+    }
 }
 
 async fn archive_ordered_scope(
