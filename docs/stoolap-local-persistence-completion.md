@@ -60,6 +60,8 @@ after a second reopen. PostgreSQL must retain exactly one journal event for the 
 The same contract runs against Neon in the
 [hosted qualification job](postgresql-neon-authority-completion.md#hosted-neon-qualification),
 using Stoolap 0.5.1 and the same five features.
+`stoolap_client_to_neon_authority_over_http_is_real` passed against a disposable hosted
+Neon database migrated through revision 40.
 
 Verified on 2026-11-28 for the Stoolap 0.5.1 upgrade:
 
