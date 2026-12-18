@@ -74,8 +74,9 @@ reviewed resets, resumable rebuilds, retention pins, archive replay and compacti
 durable broker receipts including independently reviewed prior-epoch confirmation and fenced
 retry for current-epoch attempts with verified non-delivery, reviewed historical disposition,
 and paged epoch continuation with compaction anchors, automatic checkpoint attestations,
-per-entity partitioning within a scope, and unordered same-tenant scope groups. It
-also records the outstanding production feed and broker evidence.
+per-entity partitioning within a scope, unordered same-tenant scope groups, and ordered
+cross-scope broker handoff over archived and retained events. Production throughput,
+deployed poll scheduling, and broker qualification remain open.
 The [supply-chain report](supply-chain-governance-completion.md) records the current lockfile
 audit and the open bundled SQLite advisory.
 
