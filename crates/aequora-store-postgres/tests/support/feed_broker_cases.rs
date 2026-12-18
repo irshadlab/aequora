@@ -24,7 +24,7 @@ mod disposition_cases;
 #[path = "feed_epoch_mapping_cases.rs"]
 mod epoch_mapping_cases;
 #[path = "feed_broker_retry_cases.rs"]
-mod retry_cases;
+pub(super) mod retry_cases;
 
 const DESTINATION: &str = "test-broker/topic";
 
