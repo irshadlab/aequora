@@ -604,6 +604,7 @@ pub(super) async fn verify_ordered_archive_merge(
         broker_spec.consumer_id,
         lookup(&sources, budget),
         &ids,
+        (backend.pool(), authority),
     )
     .await?;
     Ok(())
@@ -645,6 +646,7 @@ async fn verify_ordered_broker(
     consumer: ConsumerId,
     lookup: OrderedArchiveLookup<'_>,
     ids: &[EventId],
+    database: (&sqlx::PgPool, AuthorityCommitContext),
 ) -> TestResult {
     let start = store
         .ordered_scope_position(tenant, consumer)
@@ -710,7 +712,11 @@ async fn verify_ordered_broker(
         .checkpoint_ordered_broker_outbox(tenant, consumer, start, Some(archive()), &map)
         .await?;
     assert_eq!(through, Sequence(start.0 + 3));
-    verify_ordered_dispatch(store, tenant, consumer, start, through, ids).await
+    verify_ordered_dispatch(store, tenant, consumer, start, through, ids).await?;
+    store
+        .checkpoint_ordered_broker_outbox(tenant, consumer, through, Some(archive()), &map)
+        .await?;
+    verify_ordered_retry(store, tenant, consumer, database).await
 }
 
 async fn verify_ordered_dispatch(
@@ -785,6 +791,92 @@ async fn verify_ordered_dispatch(
             .zip(ids[..3].iter().copied())
             .collect::<Vec<_>>()
     );
+    Ok(())
+}
+
+async fn verify_ordered_retry(
+    store: &PostgresFeedStore,
+    tenant: TenantId,
+    consumer: ConsumerId,
+    (pool, authority): (&sqlx::PgPool, AuthorityCommitContext),
+) -> TestResult {
+    use super::feed_broker_cases::retry_cases::{FencedBroker, approve_retry};
+    use aequora_authority::admin::AdminOperationId;
+    use aequora_protocol::feed::FencedBrokerAdapter;
+    use aequora_store_postgres::feed_store::BrokerRetryReview;
+
+    let destination = "ordered-test";
+    let broker = FencedBroker::default();
+    assert_eq!(
+        store
+            .publish_next_fenced_ordered_broker_outbox(tenant, consumer, destination, &broker)
+            .await,
+        Err(FeedError::StoreUnavailable)
+    );
+    let first = store
+        .pending_fenced_ordered_broker_attempt(tenant, consumer, destination)
+        .await?
+        .ok_or("missing attempt")?;
+    let review = BrokerRetryReview {
+        tenant,
+        proof: broker.fence_non_delivery(&first).await?,
+        admin_operation_id: AdminOperationId::new(),
+        authorized_by: "requester".to_owned(),
+    };
+    assert_eq!(
+        store.authorize_fenced_ordered_broker_retry(&review).await,
+        Err(FeedError::ResetNotAuthorized)
+    );
+    approve_retry(pool.clone(), authority, review.clone(), true).await?;
+    assert_eq!(
+        store
+            .publish_next_ordered_broker_outbox(
+                tenant,
+                consumer,
+                destination,
+                &OrderedBroker::default()
+            )
+            .await,
+        Err(FeedError::BrokerPublicationNotDurable)
+    );
+    assert_eq!(
+        store
+            .publish_next_fenced_ordered_broker_outbox(tenant, consumer, destination, &broker)
+            .await,
+        Err(FeedError::StoreUnavailable)
+    );
+    let second = store
+        .pending_fenced_ordered_broker_attempt(tenant, consumer, destination)
+        .await?
+        .ok_or("missing replacement")?;
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.manifest, first.manifest);
+    store.authorize_fenced_ordered_broker_retry(&review).await?;
+    assert_eq!(
+        store
+            .publish_next_fenced_ordered_broker_outbox(tenant, consumer, destination, &broker)
+            .await,
+        Err(FeedError::BrokerPublicationNotDurable)
+    );
+    let pending = store
+        .pending_ordered_broker_outbox(tenant, consumer, destination)
+        .await?
+        .ok_or("missing head")?;
+    let receipt = ordered_receipt(first.boundary.sequence, pending.event_ids[0]);
+    assert_eq!(
+        store
+            .confirm_fenced_ordered_broker_outbox(tenant, &first, receipt.clone())
+            .await,
+        Err(FeedError::BrokerPublicationNotDurable)
+    );
+    store
+        .confirm_fenced_ordered_broker_outbox(tenant, &second, receipt)
+        .await?;
+    let next = store
+        .pending_ordered_broker_outbox(tenant, consumer, destination)
+        .await?
+        .ok_or("missing successor")?;
+    assert!(next.cursor.sequence > first.boundary.sequence);
     Ok(())
 }
 
