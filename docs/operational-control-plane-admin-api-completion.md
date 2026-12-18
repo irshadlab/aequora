@@ -92,16 +92,16 @@ policy, optional Axum JSON routes/OpenAPI, CSRF/CORS middleware, telemetry/alert
 credentials. Those choices are intentionally outside a database-neutral library and must satisfy
 the fail-closed contracts before mutating endpoints are enabled.
 Hosts compose the PostgreSQL store as both store and audit sink and invoke the synchronous
-service on a blocking executor via `AdminBlockingRuntime`. For reviewed feed snapshot and
-replay resets, skips, retention pin renewals, partition cutovers, and reviewed single-scope
-broker confirmation, retry authorization, and disposition, plus ordered broker retry authorization, prior-epoch receipt recovery, and drained epoch rollover,
-`PostgresAdminStore::recover_feed_completion`
+service on a blocking executor via `AdminBlockingRuntime`.
+`PostgresAdminStore::recover_feed_completion` covers reviewed resets, retention pin renewals,
+partition cutovers, broker receipt, retry and disposition actions, drained epoch rollover,
+and quarantine disposition and archive repair. It
 reconstructs the exact reviewed target from the committed subsystem receipt. Recovery checks
 the actor, execution audit, and postcondition and commits completion and audit together.
 `postgres_feed` interrupts an action after the reset commits, rejects mismatched projection
 evidence, then recovers from the restored receipt. The suite also interrupts prior-epoch
-broker receipt recovery after the broker ledger commits and recovers the admin record
-idempotently. Other subsystems still supply their own
+broker receipt recovery, quarantine disposition, and archive repair after their receipts commit and recovers
+the admin records idempotently. Other subsystems still supply their own
 verifiers. A reviewed partition cutover can arm a durable drain before the final receipt is
 committed. The arm alone does not prove admin completion.
 Live policy application and audit export and retention integration remain open.
