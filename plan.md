@@ -170,10 +170,11 @@ difference between framework behavior and completed integrations.
   historical best-effort head that never started or has exact provider fencing evidence.
   Historical attempts with unresolved delivery and consumers without skip permission remain
   blocked pending valid reconciliation. The cross-scope ordered outbox supports exact positive
-  receipt recovery and reviewed fenced retry in the current epoch. Cross-epoch continuation
-  for that outbox remains open.
+  receipt recovery and reviewed fenced retry in the current epoch. A drained route can undergo reviewed epoch rollover
+  at a proven transition boundary. Rollover with pending broker publications or an unproven
+  source prefix remains open.
   Part 24 can recover reviewed single-scope broker receipt, fenced retry, and disposition
-  actions and ordered broker retry authorizations from immutable evidence. Production fencing
+  actions, ordered broker retry authorizations, and ordered rollover from immutable evidence. Production fencing
   adapter integration remains open.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
   remain deferred under the database interoperability spec. The per-part reports give the
