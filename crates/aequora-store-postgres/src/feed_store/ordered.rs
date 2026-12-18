@@ -1,0 +1,318 @@
+//! A single transactional projection cursor over explicitly selected scope journals.
+
+use aequora_protocol::feed::{
+    ChangeFeedEvent, ConsumerBootstrapMode, ConsumerCursor, ConsumerId, ConsumerOrderingPolicy,
+    ConsumerRegistration, ConsumerRetentionPolicy, FeedError,
+};
+use aequora_types::{Sequence, SyncScopeId, TenantId};
+use async_trait::async_trait;
+use sqlx::{Postgres, Row, Transaction, types::Uuid};
+use std::collections::BTreeMap;
+
+use super::{
+    PostgresFeedStore, database_now, db_error, encode, journal, number, require_active, unsigned,
+    verify_registration,
+};
+
+pub(crate) const MIGRATION_0033: &str = r"
+ALTER TABLE aequora_sync_events ADD COLUMN feed_order bigint CHECK (feed_order > 0);
+CREATE TABLE aequora_feed_order_heads (
+    tenant_id uuid NOT NULL, authority_id uuid NOT NULL, authority_epoch bigint NOT NULL,
+    head bigint NOT NULL CHECK (head > 0),
+    PRIMARY KEY (tenant_id,authority_id,authority_epoch)
+);
+CREATE FUNCTION aequora_assign_feed_order() RETURNS trigger LANGUAGE plpgsql
+SET search_path FROM CURRENT AS $$
+DECLARE next_order bigint;
+BEGIN
+    IF NEW.authority_id IS NULL OR NEW.authority_epoch IS NULL
+       OR NEW.authority_id = '00000000-0000-0000-0000-000000000000' THEN
+        RETURN NULL;
+    END IF;
+    INSERT INTO aequora_feed_order_heads VALUES (NEW.tenant_id,NEW.authority_id,NEW.authority_epoch,1)
+    ON CONFLICT (tenant_id,authority_id,authority_epoch) DO UPDATE
+    SET head=aequora_feed_order_heads.head+1 RETURNING head INTO next_order;
+    UPDATE aequora_sync_events SET feed_order=next_order
+    WHERE tenant_id=NEW.tenant_id AND scope_id=NEW.scope_id AND sequence=NEW.sequence;
+    IF NOT FOUND THEN RAISE EXCEPTION 'ordered feed journal row unavailable'; END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER aequora_feed_order_at_commit AFTER INSERT ON aequora_sync_events
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION aequora_assign_feed_order();
+CREATE INDEX aequora_feed_order_by_scope ON aequora_sync_events
+    (tenant_id,authority_id,authority_epoch,scope_id,feed_order) WHERE feed_order IS NOT NULL;
+CREATE TABLE aequora_ordered_feed_consumers (
+    consumer_id uuid PRIMARY KEY, tenant_id uuid NOT NULL,
+    authority_id uuid NOT NULL, authority_epoch bigint NOT NULL,
+    offset_order bigint NOT NULL CHECK (offset_order >= 0),
+    registration bytea NOT NULL CHECK (octet_length(registration) <= 262144)
+);
+CREATE TABLE aequora_ordered_feed_scopes (
+    consumer_id uuid NOT NULL REFERENCES aequora_ordered_feed_consumers,
+    scope_id uuid NOT NULL, offset_sequence bigint NOT NULL CHECK (offset_sequence >= 0),
+    PRIMARY KEY (consumer_id,scope_id)
+);
+";
+
+/// One event in authority commit order, with its original scope and scope sequence intact.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OrderedScopeEvent {
+    pub position: Sequence,
+    pub scope: SyncScopeId,
+    pub event: ChangeFeedEvent,
+}
+
+/// Applies bounded internal projection work using the checkpoint transaction.
+#[async_trait]
+pub trait PostgresOrderedScopeProjection: Send + Sync {
+    async fn apply(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        events: &[OrderedScopeEvent],
+    ) -> Result<(), FeedError>;
+}
+
+impl PostgresFeedStore {
+    /// Starts an internal ordered projection at the current committed heads of two to 64 scopes.
+    /// The registration must explicitly authorize current-only delivery.
+    pub async fn register_ordered_scopes(
+        &self,
+        registration: &ConsumerRegistration,
+        tenant: TenantId,
+        scopes: &[SyncScopeId],
+    ) -> Result<Sequence, FeedError> {
+        if !(2..=64).contains(&scopes.len())
+            || scopes
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != scopes.len()
+        {
+            return Err(FeedError::InvalidPartitioning);
+        }
+        if registration.ordering != ConsumerOrderingPolicy::Global
+            || registration.bootstrap != ConsumerBootstrapMode::CurrentOnly
+            || registration.retention != ConsumerRetentionPolicy::BestEffort
+            || !registration.authorization.can_skip_history
+        {
+            return Err(FeedError::OrderingViolation);
+        }
+        for &scope in scopes {
+            verify_registration(registration, tenant, scope)?;
+        }
+        require_active(registration.status)?;
+        let mut tx = self.transaction().await?;
+        let authority = self.authority.authority_id.as_uuid();
+        let epoch = number(self.authority.epoch.get())?;
+        let head: i64 = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT head FROM aequora_feed_order_heads
+             WHERE tenant_id=$1 AND authority_id=$2 AND authority_epoch=$3),0)",
+        )
+        .bind(tenant.as_uuid())
+        .bind(authority)
+        .bind(epoch)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let id = registration.consumer_id.as_uuid();
+        let inserted = sqlx::query(
+            "INSERT INTO aequora_ordered_feed_consumers VALUES ($1,$2,$3,$4,$5,$6)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(tenant.as_uuid())
+        .bind(authority)
+        .bind(epoch)
+        .bind(head)
+        .bind(encode(registration)?)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        if inserted.rows_affected() != 1 {
+            return Err(FeedError::ConsumerIdentityReused);
+        }
+        for &scope in scopes {
+            let (_, scope_head) = journal::bounds(&mut tx, tenant, scope).await?;
+            sqlx::query("INSERT INTO aequora_ordered_feed_scopes VALUES ($1,$2,$3)")
+                .bind(id)
+                .bind(scope.as_uuid())
+                .bind(number(scope_head.0)?)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(Sequence(unsigned(head)?))
+    }
+
+    /// Reads the durable ordered position for retry after an ambiguous projection response.
+    pub async fn ordered_scope_position(
+        &self,
+        tenant: TenantId,
+        consumer: ConsumerId,
+    ) -> Result<Option<Sequence>, FeedError> {
+        let saved: Option<i64> = sqlx::query_scalar(
+            "SELECT offset_order FROM aequora_ordered_feed_consumers
+             WHERE consumer_id=$1 AND tenant_id=$2 AND authority_id=$3 AND authority_epoch=$4",
+        )
+        .bind(consumer.as_uuid())
+        .bind(tenant.as_uuid())
+        .bind(self.authority.authority_id.as_uuid())
+        .bind(number(self.authority.epoch.get())?)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        saved
+            .map(|position| unsigned(position).map(Sequence))
+            .transpose()
+    }
+
+    /// Applies one bounded ordered prefix and commits its offsets with the projection.
+    /// Supply the last returned position as the expected cursor. A stale cursor fails closed.
+    pub async fn project_ordered_scopes(
+        &self,
+        tenant: TenantId,
+        consumer: ConsumerId,
+        expected: Sequence,
+        projection: &dyn PostgresOrderedScopeProjection,
+    ) -> Result<Sequence, FeedError> {
+        let mut tx = self.transaction().await?;
+        let started = database_now(&mut tx).await?;
+        let id = consumer.as_uuid();
+        let authority = self.authority.authority_id.as_uuid();
+        let epoch = number(self.authority.epoch.get())?;
+        let after = number(expected.0)?;
+        let row = sqlx::query(
+            "SELECT * FROM aequora_ordered_feed_consumers
+             WHERE consumer_id=$1 AND tenant_id=$2 FOR UPDATE",
+        )
+        .bind(id)
+        .bind(tenant.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_error)?
+        .ok_or(FeedError::UnknownConsumer)?;
+        if row.try_get::<Uuid, _>("authority_id").map_err(db_error)? != authority
+            || row.try_get::<i64, _>("authority_epoch").map_err(db_error)? != epoch
+        {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        if row.try_get::<i64, _>("offset_order").map_err(db_error)? != after {
+            return Err(FeedError::CheckpointConflict);
+        }
+        let registration: ConsumerRegistration =
+            postcard::from_bytes(row.try_get("registration").map_err(db_error)?)
+                .map_err(|_| FeedError::CorruptJournalEvent)?;
+        let cursor = ConsumerCursor {
+            consumer_id: consumer,
+            authority_id: self.authority.authority_id,
+            authority_epoch: self.authority.epoch,
+            sequence: expected,
+        };
+        let (next, offsets, events) = read_prefix(&mut tx, tenant, cursor, &registration).await?;
+        if !events.is_empty() {
+            projection.apply(&mut tx, &events).await?;
+        }
+        if database_now(&mut tx).await?.saturating_sub(started)
+            > registration.batch.max_processing_ms
+        {
+            return Err(FeedError::LimitExceeded(
+                "ordered projection processing time",
+            ));
+        }
+        for (scope, sequence) in offsets {
+            sqlx::query("UPDATE aequora_ordered_feed_scopes SET offset_sequence=$3 WHERE consumer_id=$1 AND scope_id=$2")
+                .bind(id).bind(scope).bind(number(sequence.0)?)
+                .execute(&mut *tx).await.map_err(db_error)?;
+        }
+        if next != expected {
+            sqlx::query(
+                "UPDATE aequora_ordered_feed_consumers SET offset_order=$2 WHERE consumer_id=$1",
+            )
+            .bind(id)
+            .bind(number(next.0)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(next)
+    }
+}
+
+async fn read_prefix(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    cursor: ConsumerCursor,
+    registration: &ConsumerRegistration,
+) -> Result<(Sequence, BTreeMap<Uuid, Sequence>, Vec<OrderedScopeEvent>), FeedError> {
+    let id = cursor.consumer_id.as_uuid();
+    let missing: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM aequora_ordered_feed_scopes s JOIN aequora_journal_floors f
+         ON f.tenant_id=$2 AND f.scope_id=s.scope_id
+         WHERE s.consumer_id=$1 AND f.minimum_cursor>s.offset_sequence)",
+    )
+    .bind(id)
+    .bind(tenant.as_uuid())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    if missing {
+        return Err(FeedError::MissingRecoveryBoundary);
+    }
+    let rows = sqlx::query(
+        "WITH prefix AS MATERIALIZED (
+            SELECT e.scope_id,e.sequence,e.feed_order,e.size,s.offset_sequence AS scope_start
+            FROM aequora_ordered_feed_scopes s CROSS JOIN LATERAL (
+                SELECT scope_id,sequence,feed_order,octet_length(payload)::bigint AS size
+                FROM aequora_sync_events WHERE tenant_id=$2 AND authority_id=$3 AND authority_epoch=$4
+                 AND scope_id=s.scope_id AND feed_order>$5
+                ORDER BY feed_order LIMIT $6
+            ) e WHERE s.consumer_id=$1 ORDER BY e.feed_order LIMIT $6
+         ), measured AS (
+            SELECT *,sum(size) OVER (ORDER BY feed_order) AS bytes FROM prefix
+         )
+         SELECT event.*,ledger.operation_kind,measured.scope_start,measured.bytes <= $7::bigint AS fits
+         FROM measured JOIN aequora_sync_events event ON event.tenant_id=$2
+           AND event.scope_id=measured.scope_id AND event.sequence=measured.sequence
+         LEFT JOIN aequora_applied_operations ledger ON ledger.tenant_id=$2 AND ledger.operation_id=event.operation_id
+         WHERE measured.bytes <= $7 OR measured.feed_order=(SELECT min(feed_order) FROM prefix)
+         ORDER BY measured.feed_order",
+    ).bind(id).bind(tenant.as_uuid()).bind(cursor.authority_id.as_uuid())
+        .bind(number(cursor.authority_epoch.get())?).bind(number(cursor.sequence.0)?)
+        .bind(i64::try_from(registration.batch.max_events.min(journal::MAX_SCAN_EVENTS)).map_err(|_| FeedError::ArithmeticOverflow)?)
+        .bind(i64::try_from(registration.batch.max_bytes.min(journal::MAX_SCAN_BYTES)).map_err(|_| FeedError::ArithmeticOverflow)?)
+        .fetch_all(&mut **tx).await.map_err(db_error)?;
+    let mut next = cursor.sequence;
+    let mut offsets = BTreeMap::new();
+    let mut events = Vec::new();
+    for row in rows {
+        if !row.try_get::<bool, _>("fits").map_err(db_error)? {
+            return Err(FeedError::LimitExceeded("ordered journal prefix"));
+        }
+        next = Sequence(unsigned(row.try_get("feed_order").map_err(db_error)?)?);
+        let scope: Uuid = row.try_get("scope_id").map_err(db_error)?;
+        let event =
+            journal::decode_scoped_event(&row, tenant, SyncScopeId::from_uuid(scope), cursor)?;
+        let start = unsigned(row.try_get("scope_start").map_err(db_error)?)?;
+        let previous = offsets
+            .get(&scope)
+            .map_or(start, |sequence: &Sequence| sequence.0);
+        if previous.checked_add(1) != Some(event.sequence.0) {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        offsets.insert(scope, event.sequence);
+        if registration
+            .filter
+            .matches(&event, &registration.authorization)
+        {
+            events.push(OrderedScopeEvent {
+                position: next,
+                scope: SyncScopeId::from_uuid(scope),
+                event,
+            });
+        }
+    }
+    Ok((next, offsets, events))
+}
