@@ -13,6 +13,10 @@ use aequora_store::{StoreError, StoreErrorReason};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::future::Future;
 
+mod consumer_status;
+mod maintenance;
+pub(crate) use consumer_status::MIGRATION_0045;
+pub(crate) use maintenance::MIGRATION_0046;
 mod policy;
 pub(crate) use policy::MIGRATION_0009;
 
@@ -518,31 +522,39 @@ impl<R: AdminBlockingRuntime> MaintenanceStateStore for PostgresAdminStore<R> {
     fn compare_and_swap(
         &self,
         expected: ConfigGeneration,
-        mut next: MaintenanceState,
+        next: MaintenanceState,
     ) -> Result<MaintenanceState, AdminError> {
-        next.generation = expected.next().ok_or(AdminError::GenerationExhausted)?;
-        let current = i64::try_from(expected.get()).map_err(|_| AdminError::GenerationExhausted)?;
-        let new =
-            i64::try_from(next.generation.get()).map_err(|_| AdminError::GenerationExhausted)?;
         self.runtime.wait(async {
             let mut tx = self.transaction().await?;
-            let changed = sqlx::query(
-                "UPDATE aequora_admin_maintenance SET generation=$2,record=$3
-                 WHERE singleton=TRUE AND generation=$1",
-            )
-            .bind(current)
-            .bind(new)
-            .bind(encode(&next)?)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_error)?;
-            if changed.rows_affected() != 1 {
-                return Err(AdminError::ConfigGenerationConflict);
-            }
+            let next = apply_maintenance_state(&mut tx, expected, next).await?;
             tx.commit().await.map_err(db_error)?;
             Ok(next)
         })
     }
+}
+
+async fn apply_maintenance_state(
+    tx: &mut Transaction<'_, Postgres>,
+    expected: ConfigGeneration,
+    mut next: MaintenanceState,
+) -> Result<MaintenanceState, AdminError> {
+    next.generation = expected.next().ok_or(AdminError::GenerationExhausted)?;
+    let current = i64::try_from(expected.get()).map_err(|_| AdminError::GenerationExhausted)?;
+    let new = i64::try_from(next.generation.get()).map_err(|_| AdminError::GenerationExhausted)?;
+    let changed = sqlx::query(
+        "UPDATE aequora_admin_maintenance SET generation=$2,record=$3
+         WHERE singleton=TRUE AND generation=$1",
+    )
+    .bind(current)
+    .bind(new)
+    .bind(encode(&next)?)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    if changed.rows_affected() != 1 {
+        return Err(AdminError::ConfigGenerationConflict);
+    }
+    Ok(next)
 }
 
 fn decode_maintenance((generation, bytes): (i64, Vec<u8>)) -> Result<MaintenanceState, AdminError> {
@@ -591,6 +603,13 @@ async fn require_live_plan(
     if !requires_plan(&record.action.command) {
         return Ok(());
     }
+    load_live_plan(tx, record).await.map(|_| ())
+}
+
+async fn load_live_plan(
+    tx: &mut Transaction<'_, Postgres>,
+    record: &AdminOperationRecord,
+) -> Result<AdminPlan, AdminError> {
     let reference = record.action.plan.ok_or(AdminError::PlanRequired)?;
     let bytes: Vec<u8> =
         sqlx::query_scalar("SELECT record FROM aequora_admin_plans WHERE plan_id=$1")
@@ -609,7 +628,7 @@ async fn require_live_plan(
     if now >= plan.expires_at_unix_ms {
         return Err(AdminError::PlanExpired);
     }
-    Ok(())
+    Ok(plan)
 }
 
 async fn lock_operation(
