@@ -94,7 +94,7 @@ the fail-closed contracts before mutating endpoints are enabled.
 Hosts compose the PostgreSQL store as both store and audit sink and invoke the synchronous
 service on a blocking executor via `AdminBlockingRuntime`. For reviewed feed snapshot and
 replay resets, skips, retention pin renewals, partition cutovers, and reviewed single-scope
-broker confirmation, retry authorization, and disposition, plus ordered broker retry authorization and drained epoch rollover,
+broker confirmation, retry authorization, and disposition, plus ordered broker retry authorization, prior-epoch receipt recovery, and drained epoch rollover,
 `PostgresAdminStore::recover_feed_completion`
 reconstructs the exact reviewed target from the committed subsystem receipt. Recovery checks
 the actor, execution audit, and postcondition and commits completion and audit together.
