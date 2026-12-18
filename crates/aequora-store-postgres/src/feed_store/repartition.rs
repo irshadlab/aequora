@@ -512,11 +512,12 @@ async fn handoff_quarantine(
         record.consumer_id = replacement.consumer_id;
         record.state = QuarantineState::Pending;
         sqlx::query(
-            "INSERT INTO aequora_feed_quarantine (consumer_id,event_id,record) VALUES ($1,$2,$3)",
+            "INSERT INTO aequora_feed_quarantine (consumer_id,event_id,record,source_epoch) VALUES ($1,$2,$3,$4)",
         )
         .bind(record.consumer_id.as_uuid())
         .bind(event_id)
         .bind(encode(&record)?)
+        .bind(number(event.authority_epoch.get())?)
         .execute(&mut **tx)
         .await
         .map_err(db_error)?;
