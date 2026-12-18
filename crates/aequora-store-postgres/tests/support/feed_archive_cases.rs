@@ -2,11 +2,14 @@ use super::*;
 use aequora_adapter_sdk::{
     AdapterError, AdapterErrorKind, Digest, ObjectStore, object::ObjectMetadata,
 };
-use aequora_protocol::feed::ConsumerStorageSurface;
+use aequora_protocol::feed::{
+    BrokerAdapter, BrokerReceipt, ConsumerStorageSurface, FeedBatchManifest, IntegrationEvent,
+};
+use aequora_store_postgres::feed_store::{OrderedArchiveLookup, OrderedScopeEvent};
 use std::sync::Mutex;
 
 #[derive(Default)]
-struct Objects(Mutex<Option<StoredObject>>);
+struct Objects(Mutex<Vec<StoredObject>>);
 
 type StoredObject = (String, Vec<u8>, Digest);
 
@@ -23,13 +26,13 @@ impl ObjectStore for Objects {
         digest: Digest,
     ) -> Result<(), AdapterError> {
         let mut object = self.0.lock().map_err(|_| unavailable())?;
-        if object.is_some() {
+        if object.iter().any(|(stored, _, _)| stored == key) {
             return Err(AdapterError::new(
                 AdapterErrorKind::Conflict,
                 "test object already present",
             ));
         }
-        *object = Some((key.to_owned(), bytes.to_vec(), digest));
+        object.push((key.to_owned(), bytes.to_vec(), digest));
         Ok(())
     }
 
@@ -41,8 +44,8 @@ impl ObjectStore for Objects {
     ) -> Result<Vec<u8>, AdapterError> {
         let object = self.0.lock().map_err(|_| unavailable())?;
         let (_, bytes, _) = object
-            .as_ref()
-            .filter(|(stored, _, _)| stored == key)
+            .iter()
+            .find(|(stored, _, _)| stored == key)
             .ok_or_else(unavailable)?;
         let start = usize::try_from(offset).map_err(|_| unavailable())?;
         let end = start.checked_add(length).ok_or_else(unavailable)?;
@@ -54,8 +57,8 @@ impl ObjectStore for Objects {
             .0
             .lock()
             .map_err(|_| unavailable())?
-            .as_ref()
-            .filter(|(stored, _, _)| stored == key)
+            .iter()
+            .find(|(stored, _, _)| stored == key)
             .map(|(_, bytes, digest)| ObjectMetadata {
                 bytes: bytes.len() as u64,
                 digest: *digest,
@@ -322,7 +325,7 @@ async fn verify_bounded_compaction(
     let (tenant, scope) = location;
     {
         let mut object = objects.0.lock().map_err(|_| "test object lock")?;
-        object.as_mut().ok_or("test object missing")?.1[0] ^= 1;
+        object.first_mut().ok_or("test object missing")?.1[0] ^= 1;
     }
     assert_eq!(
         feed.read_archived_prefix(end, surface, objects).await,
@@ -336,7 +339,7 @@ async fn verify_bounded_compaction(
     );
     {
         let mut object = objects.0.lock().map_err(|_| "test object lock")?;
-        object.as_mut().ok_or("test object missing")?.1[0] ^= 1;
+        object.first_mut().ok_or("test object missing")?.1[0] ^= 1;
     }
     assert_eq!(
         backend.minimum_retained_cursor(tenant, scope).await?,
@@ -467,4 +470,413 @@ async fn verify_archive_replay(
         None
     );
     Ok(())
+}
+
+struct OrderedReplay {
+    consumer: ConsumerId,
+    expected: Vec<EventId>,
+    fail: bool,
+}
+
+#[async_trait::async_trait]
+impl aequora_store_postgres::feed_store::PostgresOrderedScopeProjection for OrderedReplay {
+    async fn apply(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        events: &[aequora_store_postgres::feed_store::OrderedScopeEvent],
+    ) -> Result<(), FeedError> {
+        assert_eq!(
+            events
+                .iter()
+                .map(|entry| entry.event.event_id)
+                .collect::<Vec<_>>(),
+            self.expected
+        );
+        for entry in events {
+            sqlx::query("INSERT INTO feed_test_projection(consumer_id,event_id) VALUES ($1,$2)")
+                .bind(self.consumer.as_uuid())
+                .bind(entry.event.event_id.as_uuid())
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| FeedError::EffectNotDurable)?;
+        }
+        if self.fail {
+            return Err(FeedError::EffectNotDurable);
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn verify_ordered_archive_merge(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    let store = PostgresFeedStore::new(backend.pool().clone(), authority);
+    let tenant = TenantId::new();
+    let scopes = [SyncScopeId::new(), SyncScopeId::new(), SyncScopeId::new()];
+    let mut spec = registration(tenant)?;
+    spec.retention = ConsumerRetentionPolicy::BestEffort;
+    spec.bootstrap = ConsumerBootstrapMode::CurrentOnly;
+    spec.authorization.can_skip_history = true;
+    spec.batch.max_events = 3;
+    let start = store
+        .register_ordered_scopes(&spec, tenant, &scopes)
+        .await?;
+    let mut broker_spec = spec.clone();
+    broker_spec.consumer_id = ConsumerId::new();
+    broker_spec.delivery_mode = DeliveryMode::BrokerPublication;
+    broker_spec.visibility = FeedVisibility::TenantIntegration;
+    broker_spec
+        .authorization
+        .allowed_visibility
+        .insert(broker_spec.visibility);
+    assert_eq!(
+        store
+            .register_ordered_broker_scopes(&broker_spec, tenant, &scopes, None, "ordered-test")
+            .await?,
+        start,
+    );
+    let mut ids = Vec::new();
+    for scope in scopes.into_iter().cycle().take(6) {
+        let entry = commit(authority, tenant, scope, 2)?;
+        ids.push(entry.event_id);
+        backend.commit_operation(entry).await?;
+    }
+    let objects = Objects::default();
+    let sources = [
+        (
+            scopes[0],
+            archive_ordered_scope(backend, &store, authority, tenant, scopes[0], &objects).await?,
+        ),
+        (
+            scopes[1],
+            archive_ordered_scope(backend, &store, authority, tenant, scopes[1], &objects).await?,
+        ),
+    ];
+    let lookup = |sources, max_bytes| aequora_store_postgres::feed_store::OrderedArchiveLookup {
+        sources,
+        objects: &objects,
+        max_bytes,
+    };
+    let budget = 18 * 1024 * 1024;
+    let mut projection = OrderedReplay {
+        consumer: spec.consumer_id,
+        expected: ids[..3].to_vec(),
+        fail: true,
+    };
+    verify_lookup_failures(&store, tenant, start, &sources, &objects, &projection).await?;
+    assert_eq!(projected(backend, spec.consumer_id).await?, 0);
+    projection.fail = false;
+    let first = store
+        .project_ordered_scopes_from_archives(
+            tenant,
+            spec.consumer_id,
+            start,
+            lookup(&sources, budget),
+            &projection,
+        )
+        .await?;
+    assert_eq!(first, Sequence(start.0 + 3));
+    projection.expected = ids[3..].to_vec();
+    let second = store
+        .project_ordered_scopes_from_archives(
+            tenant,
+            spec.consumer_id,
+            first,
+            lookup(&sources, budget),
+            &projection,
+        )
+        .await?;
+    assert_eq!(second, Sequence(start.0 + 6));
+    let live = commit(authority, tenant, scopes[2], 2)?;
+    backend.commit_operation(live.clone()).await?;
+    projection.expected = vec![live.event_id];
+    assert_eq!(
+        store
+            .project_ordered_scopes(tenant, spec.consumer_id, second, &projection)
+            .await?,
+        Sequence(start.0 + 7)
+    );
+    assert_eq!(projected(backend, spec.consumer_id).await?, 7);
+    verify_ordered_broker(
+        &store,
+        tenant,
+        broker_spec.consumer_id,
+        lookup(&sources, budget),
+        &ids,
+    )
+    .await?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct OrderedBroker(Mutex<Vec<(Sequence, EventId)>>);
+
+#[async_trait::async_trait]
+impl BrokerAdapter for OrderedBroker {
+    async fn publish(
+        &self,
+        manifest: &FeedBatchManifest,
+        events: &[IntegrationEvent],
+    ) -> Result<BrokerReceipt, FeedError> {
+        assert_eq!(events.len(), 1);
+        assert_eq!(manifest.start_sequence, manifest.end_sequence);
+        let mut sends = self.0.lock().map_err(|_| FeedError::EffectNotDurable)?;
+        sends.push((manifest.end_sequence, events[0].event_id));
+        if sends.len() == 1 {
+            // The broker accepted the message before the caller lost the response.
+            return Err(FeedError::EffectNotDurable);
+        }
+        Ok(ordered_receipt(manifest.end_sequence, events[0].event_id))
+    }
+}
+
+fn ordered_receipt(position: Sequence, event: EventId) -> BrokerReceipt {
+    BrokerReceipt {
+        publication_id: format!("ordered-{}", position.0),
+        accepted_event_ids: [event].into(),
+        durable: true,
+    }
+}
+
+async fn verify_ordered_broker(
+    store: &PostgresFeedStore,
+    tenant: TenantId,
+    consumer: ConsumerId,
+    lookup: OrderedArchiveLookup<'_>,
+    ids: &[EventId],
+) -> TestResult {
+    let start = store
+        .ordered_scope_position(tenant, consumer)
+        .await?
+        .ok_or("missing broker cursor")?;
+    let destination = "ordered-test";
+    let map = |entry: &OrderedScopeEvent| {
+        Ok(IntegrationEvent {
+            kind: "change".to_owned(),
+            schema_version: 1,
+            visibility: FeedVisibility::TenantIntegration,
+            tenant_id: tenant,
+            event_id: entry.event.event_id,
+            minimized_payload: vec![42],
+        })
+    };
+    let archive = || OrderedArchiveLookup {
+        sources: lookup.sources,
+        objects: lookup.objects,
+        max_bytes: lookup.max_bytes,
+    };
+    let fail_second = |entry: &OrderedScopeEvent| {
+        if entry.event.event_id == ids[1] {
+            Err(FeedError::EffectNotDurable)
+        } else {
+            map(entry)
+        }
+    };
+    assert_eq!(
+        store
+            .checkpoint_ordered_broker_outbox(
+                tenant,
+                consumer,
+                start,
+                Some(archive()),
+                &fail_second
+            )
+            .await,
+        Err(FeedError::EffectNotDurable)
+    );
+    assert_eq!(
+        store.ordered_scope_position(tenant, consumer).await?,
+        Some(start)
+    );
+    assert_eq!(
+        store
+            .pending_ordered_broker_outbox(tenant, consumer, destination)
+            .await?,
+        None
+    );
+    let projection = OrderedReplay {
+        consumer,
+        expected: Vec::new(),
+        fail: false,
+    };
+    assert_eq!(
+        store
+            .project_ordered_scopes_from_archives(tenant, consumer, start, archive(), &projection)
+            .await,
+        Err(FeedError::VisibilityDenied)
+    );
+    let through = store
+        .checkpoint_ordered_broker_outbox(tenant, consumer, start, Some(archive()), &map)
+        .await?;
+    assert_eq!(through, Sequence(start.0 + 3));
+    verify_ordered_dispatch(store, tenant, consumer, start, through, ids).await
+}
+
+async fn verify_ordered_dispatch(
+    store: &PostgresFeedStore,
+    tenant: TenantId,
+    consumer: ConsumerId,
+    start: Sequence,
+    through: Sequence,
+    ids: &[EventId],
+) -> TestResult {
+    let destination = "ordered-test";
+    let broker = OrderedBroker::default();
+    assert_eq!(
+        store
+            .publish_next_ordered_broker_outbox(tenant, consumer, "wrong", &broker)
+            .await,
+        Err(FeedError::VisibilityDenied)
+    );
+    assert_eq!(
+        store
+            .publish_next_ordered_broker_outbox(tenant, consumer, destination, &broker)
+            .await,
+        Err(FeedError::EffectNotDurable)
+    );
+    assert_eq!(
+        store
+            .publish_next_ordered_broker_outbox(tenant, consumer, destination, &broker)
+            .await,
+        Err(FeedError::BrokerPublicationNotDurable)
+    );
+    let pending = store
+        .pending_ordered_broker_outbox(tenant, consumer, destination)
+        .await?
+        .ok_or("missing attempted publication")?;
+    assert!(pending.attempting);
+    assert_eq!(pending.event_ids, vec![ids[0]]);
+    let receipt = ordered_receipt(pending.cursor.sequence, ids[0]);
+    assert_eq!(
+        store
+            .confirm_ordered_broker_outbox(
+                tenant,
+                pending.cursor,
+                destination,
+                ordered_receipt(pending.cursor.sequence, ids[1])
+            )
+            .await,
+        Err(FeedError::BrokerPublicationNotDurable),
+    );
+    for _ in 0..2 {
+        store
+            .confirm_ordered_broker_outbox(tenant, pending.cursor, destination, receipt.clone())
+            .await?;
+    }
+    for position in start.0 + 2..=through.0 {
+        let published = store
+            .publish_next_ordered_broker_outbox(tenant, consumer, destination, &broker)
+            .await?
+            .ok_or("missing publication")?;
+        assert_eq!(published.sequence, Sequence(position));
+    }
+    assert_eq!(
+        store
+            .publish_next_ordered_broker_outbox(tenant, consumer, destination, &broker)
+            .await?,
+        None
+    );
+    let delivered = broker.0.into_inner().map_err(|_| "broker lock poisoned")?;
+    assert_eq!(
+        delivered,
+        (start.0 + 1..=through.0)
+            .map(Sequence)
+            .zip(ids[..3].iter().copied())
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+async fn verify_lookup_failures(
+    store: &PostgresFeedStore,
+    tenant: TenantId,
+    start: Sequence,
+    sources: &[(SyncScopeId, ConsumerStorageSurface)],
+    objects: &Objects,
+    projection: &OrderedReplay,
+) -> TestResult {
+    let lookup = |sources, max_bytes| aequora_store_postgres::feed_store::OrderedArchiveLookup {
+        sources,
+        objects,
+        max_bytes,
+    };
+    let budget = 18 * 1024 * 1024;
+    assert_eq!(
+        store
+            .project_ordered_scopes_from_archives(
+                tenant,
+                projection.consumer,
+                start,
+                lookup(&sources[..1], budget),
+                projection
+            )
+            .await,
+        Err(FeedError::MissingRecoveryBoundary)
+    );
+    assert_eq!(
+        store
+            .project_ordered_scopes_from_archives(
+                tenant,
+                projection.consumer,
+                start,
+                lookup(sources, budget),
+                projection
+            )
+            .await,
+        Err(FeedError::EffectNotDurable)
+    );
+    assert_eq!(
+        store
+            .ordered_scope_position(tenant, projection.consumer)
+            .await?,
+        Some(start)
+    );
+    assert_eq!(
+        store
+            .project_ordered_scopes_from_archives(
+                tenant,
+                projection.consumer,
+                start,
+                lookup(sources, 0),
+                projection
+            )
+            .await,
+        Err(FeedError::LimitExceeded("ordered archive lookup bytes"))
+    );
+    Ok(())
+}
+
+async fn archive_ordered_scope(
+    backend: &SqlxPostgresBackend,
+    store: &PostgresFeedStore,
+    authority: AuthorityCommitContext,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    objects: &Objects,
+) -> TestResult<ConsumerStorageSurface> {
+    let mut spec = registration(tenant)?;
+    spec.filter.operation_kinds.clear();
+    let start = store.register(&spec, tenant, scope).await?;
+    let surface = ConsumerStorageSurface {
+        consumer_id: start.consumer_id,
+        contains_governed_tenant_data: true,
+        governance_registered: true,
+        residency_policy_id: Some("ordered-test-region".into()),
+        region: None,
+    };
+    store
+        .require_archive_for_compaction(start.consumer_id, &surface)
+        .await?;
+    backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    let end = verify_archive_publication(store, start, &surface, spec.batch, objects).await?;
+    assert_eq!(
+        store
+            .compact_archived_journal(end, &surface, objects)
+            .await?,
+        2
+    );
+    Ok(surface)
 }
