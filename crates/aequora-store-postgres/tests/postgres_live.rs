@@ -13,6 +13,7 @@ use aequora_types::{
 };
 use async_trait::async_trait;
 use sqlx::{Postgres, Transaction};
+use std::time::Duration;
 
 struct DurableIntentHook;
 
@@ -137,6 +138,7 @@ async fn exercise_backend(backend: &SqlxPostgresBackend) {
         event_id: EventId::new(),
         ..commit.clone()
     };
+    verify_advisory_lock_retry(backend, &contract_commit).await;
     let reference = verify_authoritative_store(
         &InMemoryAuthoritativeStore::default(),
         contract_commit.clone(),
@@ -177,6 +179,56 @@ async fn exercise_backend(backend: &SqlxPostgresBackend) {
 
     verify_data_path(backend, tenant, scope, operation_id, entity, payload).await;
     verify_mid_transaction_failure_rolls_back(backend, tenant, scope, authority).await;
+}
+
+async fn verify_advisory_lock_retry(backend: &SqlxPostgresBackend, template: &CommitOperation) {
+    let commit = CommitOperation {
+        tenant_id: TenantId::new(),
+        scope_id: SyncScopeId::new(),
+        operation_id: OperationId::new(),
+        event_id: EventId::new(),
+        ..template.clone()
+    };
+    let mut blocker = backend
+        .pool()
+        .begin()
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!(
+            "operation:{}:{}",
+            commit.tenant_id, commit.operation_id
+        ))
+        .execute(&mut *blocker)
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    let before = backend.metrics().advisory_lock_retries();
+    let release = async {
+        let observed = tokio::time::timeout(Duration::from_secs(10), async {
+            while backend.metrics().advisory_lock_retries() == before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        blocker
+            .rollback()
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        observed.unwrap_or_else(|_| panic!("the Tx B advisory timeout did not invoke the retry"));
+    };
+    let (result, ()) = tokio::join!(backend.commit_operation(commit.clone()), release);
+    let CommitOutcome::Applied(ack) = result.unwrap_or_else(|error| panic!("{error}")) else {
+        panic!("the original operation must apply after retry");
+    };
+    assert_eq!(ack.operation_id, commit.operation_id);
+    let result = backend
+        .commit_operation(commit)
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        matches!(result, CommitOutcome::Duplicate(duplicate) if duplicate.event_id == ack.event_id)
+    );
 }
 
 async fn verify_mid_transaction_failure_rolls_back(
