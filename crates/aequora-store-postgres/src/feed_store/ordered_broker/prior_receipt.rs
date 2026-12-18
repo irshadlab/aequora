@@ -117,7 +117,7 @@ impl PostgresFeedStore {
             .await?;
         let row = sqlx::query(
             "SELECT position,payload,digest,attempting,attempt_id,retry_authorized,receipt,
-                    recovery_operation_id,recovery_digest FROM aequora_ordered_broker_outbox
+                    recovery_operation_id,recovery_digest,disposition_operation_id FROM aequora_ordered_broker_outbox
              WHERE consumer_id=$1 AND authority_epoch=$2 AND position=$3 FOR UPDATE",
         )
         .bind(boundary.consumer_id.as_uuid())
@@ -128,7 +128,11 @@ impl PostgresFeedStore {
         .map_err(db_error)?
         .ok_or(FeedError::MissingRecoveryBoundary)?;
         let publication = decode_publication(&row, cursor)?;
-        if publication.manifest != review.manifest
+        if row
+            .try_get::<Option<Uuid>, _>("disposition_operation_id")
+            .map_err(db_error)?
+            .is_some()
+            || publication.manifest != review.manifest
             || publication.attempt_id != review.attempt_id
             || !publication.attempting
             || publication.retry_authorized
@@ -177,7 +181,7 @@ impl PostgresFeedStore {
         tx.commit().await.map_err(db_error)
     }
 
-    async fn lock_prior_ordered_route(
+    pub(super) async fn lock_prior_ordered_route(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         tenant: TenantId,
@@ -211,14 +215,14 @@ impl PostgresFeedStore {
     }
 }
 
-async fn load_prior_head(
+pub(super) async fn load_prior_head(
     tx: &mut Transaction<'_, Postgres>,
     cursor: ConsumerCursor,
 ) -> Result<Option<OrderedPublication>, FeedError> {
     let row = sqlx::query(
         "SELECT position,payload,digest,attempting,attempt_id,retry_authorized
          FROM aequora_ordered_broker_outbox
-         WHERE consumer_id=$1 AND authority_epoch=$2 AND receipt IS NULL
+         WHERE consumer_id=$1 AND authority_epoch=$2 AND receipt IS NULL AND disposition_operation_id IS NULL
          ORDER BY position LIMIT 1 FOR UPDATE",
     )
     .bind(cursor.consumer_id.as_uuid())
