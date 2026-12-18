@@ -11,7 +11,7 @@ enum ProviderState {
 }
 
 #[derive(Default)]
-pub(super) struct FencedBroker {
+pub(crate) struct FencedBroker {
     attempts: Mutex<BTreeMap<Uuid, ProviderState>>,
 }
 
@@ -98,7 +98,7 @@ pub(super) async fn verify(
         feed.authorize_fenced_broker_retry(&review).await,
         Err(FeedError::ResetNotAuthorized)
     );
-    approve_retry(pool, authority, review.clone()).await?;
+    approve_retry(pool, authority, review.clone(), false).await?;
     let legacy = Broker {
         calls: AtomicUsize::new(0),
         ambiguous: false,
@@ -168,10 +168,11 @@ async fn confirm_replacement(
     Ok(())
 }
 
-pub(super) async fn approve_retry(
+pub(crate) async fn approve_retry(
     pool: sqlx::PgPool,
     authority: AuthorityCommitContext,
     review: BrokerRetryReview,
+    ordered: bool,
 ) -> TestResult {
     let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
     let runtime = Handle::current();
@@ -185,12 +186,17 @@ pub(super) async fn approve_retry(
             feed: PostgresFeedStore::new(pool, authority),
             runtime,
             review: review.clone(),
+            ordered,
         });
         approve_consumer_action(
             admin,
             executor,
             review.admin_operation_id,
-            review.admin_target()?,
+            if ordered {
+                review.ordered_admin_target()?
+            } else {
+                review.admin_target()?
+            },
             now,
         )
     })
@@ -202,6 +208,21 @@ struct RetryExecutor {
     feed: PostgresFeedStore,
     runtime: Handle,
     review: BrokerRetryReview,
+    ordered: bool,
+}
+
+impl RetryExecutor {
+    fn authorize(&self, review: &BrokerRetryReview) -> Result<(), FeedError> {
+        self.runtime.block_on(async {
+            if self.ordered {
+                self.feed
+                    .authorize_fenced_ordered_broker_retry(review)
+                    .await
+            } else {
+                self.feed.authorize_fenced_broker_retry(review).await
+            }
+        })
+    }
 }
 
 impl AdminCommandExecutor for RetryExecutor {
@@ -217,13 +238,8 @@ impl AdminCommandExecutor for RetryExecutor {
     fn execute(&self, _: &AdminAction) -> Result<ExecutionResult, AdminError> {
         let mut altered = self.review.clone();
         altered.proof.evidence_id.push_str("-altered");
-        assert_eq!(
-            self.runtime
-                .block_on(self.feed.authorize_fenced_broker_retry(&altered)),
-            Err(FeedError::ResetNotAuthorized)
-        );
-        self.runtime
-            .block_on(self.feed.authorize_fenced_broker_retry(&self.review))
+        assert_eq!(self.authorize(&altered), Err(FeedError::ResetNotAuthorized));
+        self.authorize(&self.review)
             .map_err(|_| AdminError::PostconditionNotVerified)?;
         Ok(ExecutionResult {
             result_code: AdminResultCode::Applied,
