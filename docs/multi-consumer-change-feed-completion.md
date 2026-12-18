@@ -320,6 +320,20 @@ Exact receipt-review replay remains valid after rollover in the same active epoc
 `postgres_feed` covers receipt recovery after an ambiguous send, wrong-attempt rejection,
 admin completion recovery after interruption, rollover, and exact replay.
 
+### Audited prior-epoch broker disposition
+
+`PostgresFeedStore::dispose_prior_ordered_broker_outbox` can resolve a historical head
+for a best-effort consumer with `SkipWithAudit` and skip permission. Independent review
+binds the exact route, epochs, manifest, observed attempt, reason, and provider evidence.
+The evidence must show zero acceptance and a permanent fence for the entire publication,
+including attempts absent from a restored database. A row whose attempt marker is missing
+does not establish non-delivery.
+
+Migration 41 preserves the publication and review, records a terminal disposition without
+sending or advancing the cursor, and lets an otherwise eligible route roll over. Part 24
+can recover admin completion from the committed disposition. `postgres_feed` covers
+policy refusal, required approval, exact replay, and rollover after disposition.
+
 ### Quarantine resolution after journal compaction
 
 `PostgresFeedStore::resolve_quarantine_from_rebuild` associates an exact quarantine record
@@ -331,6 +345,37 @@ Recovery leaves the consumer cursor untouched. The terminal record remains avail
 and partition cutover can proceed past it. Records with unknown epoch or missing rebuild proof
 still require intervention. `postgres_feed` compacts the quarantined journal event,
 rejects a missing rebuild receipt, and verifies exact retry and an unchanged cursor
+(`AEQ-INV-FEED002` and `AEQ-INV-FEED005`).
+
+### Audited disposition for compacted quarantine
+
+`PostgresFeedStore::dispose_compacted_quarantine` lets a best-effort consumer configured
+for `SkipWithAudit` and authorized to skip history resolve one already-checkpointed,
+compacted record. `QuarantineDisposition` binds independent admin approval to the exact
+record, tenant, scope, authority epoch, and reason. Unknown epoch evidence, a changed
+record, or a record past the current checkpoint blocks the operation. Migration 42
+preserves the original record and review, marks the quarantine `IgnoredWithAudit`,
+and records the admin receipt without changing the cursor. Retaining the terminal record
+lets reviewed cutovers recognize the disposition.
+
+`postgres_feed` exercises actual compaction, refusal before compaction and without
+authorization, changed-record rejection, and recovery from an interruption after commit
+(`AEQ-INV-FEED002`, `AEQ-INV-FEED005`, and `AEQ-INV-FEED008`).
+
+### Reviewed repair using an archived quarantine event
+
+`PostgresFeedStore::repair_compacted_quarantine` binds independent approval to the paused
+consumer checkpoint, original quarantine, and exact archive boundary. It verifies governed
+archive bytes, matches the event identity and digest, checks scope and partition ownership,
+and rechecks the durable archive receipt inside the repair transaction.
+`PostgresQuarantineRepair` applies the host's local SQL repair using the original event
+identity. The host must reconcile any existing effect and preserve newer projection state.
+
+Migration 43 commits the repair receipt with the SQL effect and preserves the original
+quarantine record. Partition cutover treats the receipt as terminal, and Part 24 can recover
+admin completion without calling the repair again. The repair leaves the cursor unchanged.
+`postgres_feed` exercises archive compaction, approval and digest checks, rollback after
+a repair write, interrupted admin completion, and exact replay without an object read
 (`AEQ-INV-FEED002` and `AEQ-INV-FEED005`).
 
 ## Remaining / Left & Environment Gates
@@ -349,7 +394,7 @@ Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
 pre-numbering ordered replay, multi-tenant groups, deployment scheduling for drain and cutover,
-recovery of quarantines without proven rebuild coverage, and deployment integration for retention
+recovery of quarantines without verified archive and repair evidence, proven rebuild coverage, or an eligible reviewed disposition, and deployment integration for retention
 reviews remain open.
 Scopes whose prefix was deleted before a
 floor anchor was recorded require reviewed recovery. Version 1 attestations remain readable
@@ -362,7 +407,7 @@ evidence. Prior-epoch publications without an approved terminal disposition rema
 block later publication. Destinations and reviewers must supply exact evidence when a previous
 attempt may have reached the broker. The internal archive API requires a host-authorized immutable
 object store, retention policy, and residency controls. Host scheduling for archive replay
-and compaction remains open. Rollover with missing positive receipt evidence, an unproven source prefix, or a changed transition boundary requires a separate recovery path. External delivery uses the minimized
+and compaction remains open. Rollover without a positive receipt or reviewed publication-wide non-delivery evidence remains blocked. An unproven source prefix or changed transition boundary still requires recovery. External delivery uses the minimized
 integration-event contract. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority.
 
