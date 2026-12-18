@@ -23,7 +23,8 @@ mod ordered;
 mod ordered_broker;
 mod partitions;
 mod quarantine_recovery;
-pub(crate) use quarantine_recovery::MIGRATION_0040;
+pub(crate) use quarantine_recovery::{MIGRATION_0040, MIGRATION_0042, MIGRATION_0043};
+pub use quarantine_recovery::{PostgresQuarantineRepair, QuarantineDisposition, QuarantineRepair};
 mod recovery;
 mod repartition;
 pub(crate) mod retention;
@@ -43,9 +44,12 @@ pub(crate) use ordered::{MIGRATION_0033, MIGRATION_0034};
 pub use ordered::{
     OrderedArchiveLookup, OrderedHistoryBoundary, OrderedScopeEvent, PostgresOrderedScopeProjection,
 };
-pub(crate) use ordered_broker::{MIGRATION_0036, MIGRATION_0037, MIGRATION_0038, MIGRATION_0039};
+pub(crate) use ordered_broker::{
+    MIGRATION_0036, MIGRATION_0037, MIGRATION_0038, MIGRATION_0039, MIGRATION_0041,
+};
 pub use ordered_broker::{
-    OrderedBrokerMapper, OrderedBrokerReceiptRecovery, OrderedBrokerRollover,
+    OrderedBrokerDisposition, OrderedBrokerMapper, OrderedBrokerReceiptRecovery,
+    OrderedBrokerRollover,
 };
 pub(crate) use partitions::MIGRATION_0027;
 pub use partitions::PostgresFeedPartition;
