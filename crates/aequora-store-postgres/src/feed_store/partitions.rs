@@ -6,7 +6,7 @@ use aequora_protocol::feed::{
     partition_for_entity,
 };
 use aequora_types::{EntityRef, SyncScopeId, TenantId};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -28,7 +28,7 @@ CREATE UNIQUE INDEX aequora_feed_partition_member
 ";
 
 /// A partition and the independent consumer identity used by its worker.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PostgresFeedPartition {
     pub partition_id: ConsumerPartitionId,
     pub consumer_id: ConsumerId,
