@@ -1,11 +1,11 @@
-use super::feed_recovery_cases::{Runtime, approve_consumer_action};
+use super::feed_recovery_cases::{Runtime, approve_consumer_action, principal};
 use super::*;
 use aequora_authority::{
     ExternalEpochRegistry, InMemoryEpochRegistry, PromotionClass, PromotionEvidence,
     PromotionRequest, RecoveryVerification, TransitionReason,
     admin::{
         AdminAction, AdminCommand, AdminCommandExecutor, AdminError, AdminOperationId,
-        AdminResultCode, ConfigGeneration, ExecutionResult, SafetySnapshot,
+        AdminOperationStatus, AdminResultCode, ConfigGeneration, ExecutionResult, SafetySnapshot,
     },
 };
 use aequora_protocol::feed::{BrokerAdapter, BrokerReceipt, FeedBatchManifest, IntegrationEvent};
@@ -322,13 +322,27 @@ async fn verify_prior_epoch_recovery(
             runtime,
             review: approved.clone(),
         });
-        approve_consumer_action(
-            admin,
-            executor,
-            approved.admin_operation_id,
-            approved.admin_target()?,
-            now,
-        )
+        let target = approved.admin_target()?;
+        let id = approved.admin_operation_id;
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            approve_consumer_action(admin.clone(), executor, id, target, now)
+        }));
+        match interrupted {
+            Err(panic) if panic.is::<BrokerCompletionInterrupted>() => {}
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => {
+                result?;
+                panic!("expected interruption after committing the broker receipt");
+            }
+        }
+        let reviewer = principal("reviewer", now);
+        let recovered = admin.recover_feed_completion(id, &reviewer, now)?;
+        assert_eq!(recovered.status, AdminOperationStatus::Completed);
+        assert_eq!(
+            admin.recover_feed_completion(id, &reviewer, now)?,
+            recovered
+        );
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     })
     .await?
     .map_err(|error| -> Box<dyn std::error::Error> { error })?;
@@ -351,6 +365,8 @@ struct BrokerRecoveryExecutor {
     review: BrokerOutboxRecovery,
 }
 
+struct BrokerCompletionInterrupted;
+
 impl AdminCommandExecutor for BrokerRecoveryExecutor {
     fn safety_snapshot(&self, _: &AdminCommand) -> Result<SafetySnapshot, AdminError> {
         Ok(SafetySnapshot {
@@ -372,11 +388,7 @@ impl AdminCommandExecutor for BrokerRecoveryExecutor {
         self.runtime
             .block_on(self.feed.recover_broker_outbox(&self.review))
             .map_err(|_| AdminError::PostconditionNotVerified)?;
-        Ok(ExecutionResult {
-            result_code: AdminResultCode::Applied,
-            job_id: None,
-            postcondition_verified: true,
-        })
+        std::panic::panic_any(BrokerCompletionInterrupted)
     }
 }
 
