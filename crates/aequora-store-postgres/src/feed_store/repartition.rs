@@ -149,7 +149,30 @@ pub trait PostgresFeedPartitionCutover: Send + Sync {
     ) -> Result<(), FeedError>;
 }
 
+/// Outcome of one poll of a reviewed partition cutover.
+#[derive(Debug, Eq, PartialEq)]
+pub enum PartitionCutoverProgress {
+    Draining { remaining: usize },
+    Complete(Vec<ConsumerPartitionCursor>),
+}
+
 impl PostgresFeedStore {
+    /// Arms or checks a drain and commits the cutover when every source member has caught up.
+    /// Each call is bounded and can be repeated with the same approval after an interruption.
+    pub async fn poll_partition_cutover(
+        &self,
+        plan: &PostgresFeedRepartitionPlan,
+        projection: &dyn PostgresFeedPartitionCutover,
+    ) -> Result<PartitionCutoverProgress, FeedError> {
+        let remaining = self.arm_repartition_drain(plan).await?;
+        if remaining != 0 {
+            return Ok(PartitionCutoverProgress::Draining { remaining });
+        }
+        self.repartition_at_checkpoint(plan, projection)
+            .await
+            .map(PartitionCutoverProgress::Complete)
+    }
+
     /// Arms the independently reviewed boundary for every source worker in one transaction.
     /// Returns the number of members still below the boundary. Call again to check progress.
     /// Ordinary scans and checkpoints respect the barrier until the approval expires.
