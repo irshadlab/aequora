@@ -291,6 +291,22 @@ durable effects, compacted replay, minimized visibility, and ordered dispatch
 (`AEQ-INV-FEED001`, `AEQ-INV-FEED002`, `AEQ-INV-FEED005`, `AEQ-INV-FEED006`,
 and `AEQ-INV-FEED007`).
 
+### Reviewed epoch rollover
+
+`PostgresFeedStore::continue_ordered_broker_epoch` uses `OrderedBrokerRollover` to bind
+independent approval to the exact source cursor, target epoch, tenant, and destination.
+It requires a direct recorded transition with matching final and base sequences,
+`ContinueIfMapped` policy, a drained outbox, and each selected scope caught up to the
+transition. A gap, a lost replay floor, or an unread old-epoch event blocks rollover.
+The review must check pre-promotion checkpoint and destination evidence.
+
+Migration 38 adds epoch-qualified outbox positions and immutable rollover receipts.
+The new epoch starts at ordinal zero while retaining native scope offsets and old broker
+receipts. Exact review replay returns the initial target without resetting later progress.
+`postgres_feed` exercises a real authority transition, rejection of pending publications
+and unread old-epoch events, successful reviewed continuation, and reuse of an ordinal
+in the new epoch.
+
 ## Remaining / Left & Environment Gates
 
 PostgreSQL admin recovery verifies the original reviewed target using the committed snapshot,
@@ -320,7 +336,7 @@ evidence. Prior-epoch publications without an approved terminal disposition rema
 block later publication. Destinations and reviewers must supply exact evidence when a previous
 attempt may have reached the broker. The internal archive API requires a host-authorized immutable
 object store, retention policy, and residency controls. Host scheduling for archive replay
-and compaction remains open. The cross-scope ordered outbox still needs epoch rollover. External delivery uses the minimized
+and compaction remains open. Rollover with unresolved publications, an unproven source prefix, or a changed transition boundary requires a separate recovery path. External delivery uses the minimized
 integration-event contract. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority.
 
