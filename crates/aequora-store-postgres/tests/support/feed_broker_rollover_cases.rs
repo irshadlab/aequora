@@ -1,6 +1,7 @@
 use super::*;
 use aequora_store_postgres::feed_store::{
-    OrderedBrokerReceiptRecovery, OrderedBrokerRollover, OrderedScopeEvent,
+    OrderedBrokerDisposition, OrderedBrokerReceiptRecovery, OrderedBrokerRollover,
+    OrderedScopeEvent, PendingBrokerPublication,
 };
 
 pub(super) struct Case {
@@ -9,6 +10,7 @@ pub(super) struct Case {
     drained: ConsumerCursor,
     pending: ConsumerCursor,
     behind: ConsumerCursor,
+    disposition: ConsumerCursor,
 }
 
 fn minimize(entry: &OrderedScopeEvent) -> IntegrationEvent {
@@ -41,7 +43,10 @@ pub(super) async fn stage(
         .allowed_visibility
         .insert(policy.visibility);
     let mut cursors = Vec::new();
-    for _ in 0..3 {
+    for index in 0..4 {
+        if index == 3 {
+            policy.failure = ConsumerFailurePolicy::SkipWithAudit;
+        }
         policy.consumer_id = ConsumerId::new();
         let sequence = feed
             .register_ordered_broker_scopes(&policy, tenant, &scopes, None, DESTINATION)
@@ -56,7 +61,11 @@ pub(super) async fn stage(
     backend
         .commit_operation(commit(authority, tenant, scopes[0], 2)?)
         .await?;
-    for cursor in &mut cursors[..2] {
+    let behind = cursors[2].consumer_id;
+    for cursor in cursors
+        .iter_mut()
+        .filter(|cursor| cursor.consumer_id != behind)
+    {
         cursor.sequence = feed
             .checkpoint_ordered_broker_outbox(
                 tenant,
@@ -101,6 +110,7 @@ pub(super) async fn stage(
         drained: cursors[0],
         pending: cursors[1],
         behind: cursors[2],
+        disposition: cursors[3],
     })
 }
 
@@ -134,6 +144,15 @@ impl Case {
                 .await,
             Err(FeedError::MissingRecoveryBoundary)
         );
+        verify_disposition(
+            backend.pool().clone(),
+            authority,
+            self.tenant,
+            self.pending,
+            self.disposition,
+            now,
+        )
+        .await?;
         let receipt = self.recover_receipt(backend, authority, now).await?;
         let rollover = review(self.pending);
         approve_rollover(pool.clone(), authority, rollover.clone(), now).await?;
@@ -278,6 +297,141 @@ impl Case {
             None
         );
         Ok(review)
+    }
+}
+
+async fn verify_disposition(
+    pool: sqlx::PgPool,
+    authority: AuthorityCommitContext,
+    tenant: TenantId,
+    restricted: ConsumerCursor,
+    eligible: ConsumerCursor,
+    now: u64,
+) -> TestResult {
+    let store = PostgresFeedStore::new(pool.clone(), authority);
+    let build = |pending: PendingBrokerPublication, attempt_id| OrderedBrokerDisposition {
+        tenant,
+        boundary: pending.cursor,
+        target_epoch: authority.epoch,
+        destination: pending.destination,
+        manifest: pending.manifest,
+        observed_attempt_id: attempt_id,
+        provider_evidence_id: "provider-whole-publication-fence".to_owned(),
+        reason: "reviewed non-delivery on old timeline".to_owned(),
+        admin_operation_id: AdminOperationId::new(),
+        authorized_by: "requester".to_owned(),
+    };
+    let (pending, attempt) = store
+        .pending_prior_ordered_broker_outbox(
+            tenant,
+            restricted.consumer_id,
+            DESTINATION,
+            restricted.authority_epoch,
+        )
+        .await?
+        .ok_or("missing restricted head")?;
+    assert_eq!(
+        store
+            .dispose_prior_ordered_broker_outbox(&build(pending, attempt))
+            .await,
+        Err(FeedError::UnsafeSkip)
+    );
+    let (pending, attempt) = store
+        .pending_prior_ordered_broker_outbox(
+            tenant,
+            eligible.consumer_id,
+            DESTINATION,
+            eligible.authority_epoch,
+        )
+        .await?
+        .ok_or("missing eligible head")?;
+    let review = build(pending, attempt);
+    assert_eq!(
+        store.dispose_prior_ordered_broker_outbox(&review).await,
+        Err(FeedError::ResetNotAuthorized)
+    );
+    let approved = review.clone();
+    let runtime = Handle::current();
+    let executor = Arc::new(DispositionExecutor {
+        store: PostgresFeedStore::new(pool.clone(), authority),
+        runtime: runtime.clone(),
+        review: approved.clone(),
+    });
+    let reviewer_runtime = Runtime(runtime);
+    let approval_pool = pool.clone();
+    tokio::task::spawn_blocking(move || {
+        let admin = Arc::new(PostgresAdminStore::new(
+            approval_pool,
+            authority,
+            reviewer_runtime,
+        ));
+        approve_consumer_action(
+            admin,
+            executor,
+            approved.admin_operation_id,
+            approved.admin_target()?,
+            now,
+        )
+    })
+    .await?
+    .map_err(|err| -> Box<dyn std::error::Error> { err })?;
+
+    store.dispose_prior_ordered_broker_outbox(&review).await?;
+    assert_eq!(
+        store
+            .pending_prior_ordered_broker_outbox(
+                tenant,
+                eligible.consumer_id,
+                DESTINATION,
+                eligible.authority_epoch
+            )
+            .await?,
+        None
+    );
+    let rollover = OrderedBrokerRollover {
+        tenant,
+        source: eligible,
+        target_epoch: authority.epoch,
+        destination: DESTINATION.to_owned(),
+        admin_operation_id: AdminOperationId::new(),
+        authorized_by: "requester".to_owned(),
+    };
+    approve_rollover(pool, authority, rollover, now).await?;
+    assert_eq!(
+        store
+            .ordered_scope_position(tenant, eligible.consumer_id)
+            .await?,
+        Some(Sequence(0))
+    );
+    store.dispose_prior_ordered_broker_outbox(&review).await?;
+    Ok(())
+}
+
+struct DispositionExecutor {
+    store: PostgresFeedStore,
+    runtime: Handle,
+    review: OrderedBrokerDisposition,
+}
+
+impl AdminCommandExecutor for DispositionExecutor {
+    fn safety_snapshot(&self, _: &AdminCommand) -> Result<SafetySnapshot, AdminError> {
+        Ok(SafetySnapshot {
+            authority_epoch: self.review.target_epoch,
+            policy_generation: ConfigGeneration::INITIAL,
+            governance_generation: 1,
+            target_version: 1,
+        })
+    }
+
+    fn execute(&self, _: &AdminAction) -> Result<ExecutionResult, AdminError> {
+        self.runtime
+            .block_on(self.store.dispose_prior_ordered_broker_outbox(&self.review))
+            .map_err(|_| AdminError::PostconditionNotVerified)?;
+        Ok(ExecutionResult {
+            result_code: AdminResultCode::Applied,
+            job_id: None,
+            postcondition_verified: true,
+        })
     }
 }
 
