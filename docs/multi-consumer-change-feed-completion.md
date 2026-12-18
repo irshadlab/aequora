@@ -174,7 +174,9 @@ Migration 0031 adds reviewed cutover receipts. Migration 0032 adds a durable dra
 `PostgresFeedStore::arm_repartition_drain` verifies the exact approval, attaches the
 checkpoint to every source member, and reports the number of workers still behind it. Ordinary
 scans stop at that boundary, and checkpoint submission rejects a batch prefetched past it.
-The drain applies in the reviewed authority epoch until the approval expires. At cutover, all old
+`PostgresFeedStore::poll_partition_cutover` arms or observes the drain in one bounded pass and
+commits the cutover once all source cursors reach the boundary. The drain applies in the reviewed
+authority epoch until the approval expires. At cutover, all old
 members must have committed that exact checkpoint in the same authority timeline. The
 replacement roster must fit the original concurrency limit and keeps the source filter,
 projection version, and delivery policy. The host submits the target from
@@ -212,13 +214,28 @@ the current committed heads of two to 64 explicitly selected scopes in one tenan
 `project_ordered_scopes` applies a bounded prefix through `PostgresOrderedScopeProjection`
 and commits the ordered position and inspected scope offsets in the same transaction.
 `ordered_scope_position` supports restart and ambiguous-reply recovery. A stale position
-or any lost scope prefix blocks projection. Historical global ordering, archive recovery
-for ordered consumers, and broker delivery remain open. The per-tenant ordinal also needs
-deployed throughput qualification.
+or any lost scope prefix blocks projection. `register_ordered_scopes_from` accepts a
+timeline-bound `OrderedHistoryBoundary` for replay from zero or after an explicitly authorized
+position. Migration 0034 preserves the timeline and ordinal of a scope's last compacted
+event in the same transaction as the floor advance and deletion. A new consumer can start at
+or after that proven ordinal if every event in the remaining scope suffix is numbered in the
+requested epoch. An older floor without evidence, or a requested position before the floor,
+requires recovery. Pre-numbering history, archive-backed replay of deleted events, and
+broker-ordered delivery remain open. The per-tenant ordinal still needs deployed throughput
+qualification.
 
 `postgres_feed` inserts an event in one transaction, commits another scope first, then
 checks the observed commit order, projection rollback, successful retry, duplicate suppression,
-and fail-closed behavior after compaction removes an unread event.
+historical replay from zero and selected positions, rejection before a compaction floor, and
+replay from the exact preserved floor after a no-op compaction.
+
+Migration 0035 records the ordered positions of a fully numbered archive segment in the same
+transaction as its archive receipt. `PostgresFeedStore::read_ordered_archived_prefix` verifies
+the object against that receipt and pairs deleted events with their original ordered positions
+and scope sequences. The original archive object format remains readable through the ordinary
+archive API. Receipts without complete order evidence fail the ordered read. The live
+`postgres_feed` suite reads the numbered segment after journal compaction. Merging archive
+fragments across scopes and committing an ordered recovery cursor remain open.
 
 ## Remaining / Left & Environment Gates
 
@@ -233,7 +250,7 @@ and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebui
 Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-historical and broker-ordered delivery, multi-tenant groups, deployment scheduling for drain and cutover,
+archive-backed, pre-numbering, and broker-ordered delivery, multi-tenant groups, deployment scheduling for drain and cutover,
 recovery of quarantines outside the retained suffix, and deployment integration for retention
 reviews remain open.
 Scopes whose prefix was deleted before a
