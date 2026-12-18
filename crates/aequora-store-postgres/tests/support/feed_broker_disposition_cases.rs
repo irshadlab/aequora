@@ -42,6 +42,7 @@ pub(super) async fn stage_historical_publications(
             admin_operation_id: AdminOperationId::new(),
             authorized_by: "requester".to_owned(),
         },
+        false,
     )
     .await?;
     assert_eq!(
