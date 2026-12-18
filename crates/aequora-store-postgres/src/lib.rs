@@ -737,6 +737,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "archive_order_evidence",
         sql: feed_store::MIGRATION_0035,
     },
+    PostgresMigration {
+        version: 36,
+        name: "ordered_feed_broker_outbox",
+        sql: feed_store::MIGRATION_0036,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
