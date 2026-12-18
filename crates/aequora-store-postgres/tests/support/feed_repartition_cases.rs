@@ -278,8 +278,12 @@ struct CutoverExecutor {
 impl CutoverExecutor {
     async fn drain(&self) -> Result<(), FeedError> {
         assert_eq!(
-            self.store.arm_repartition_drain(&self.plan).await?,
-            self.pending.len()
+            self.store
+                .poll_partition_cutover(&self.plan, &Transfer { fail: true })
+                .await?,
+            aequora_store_postgres::feed_store::PartitionCutoverProgress::Draining {
+                remaining: self.pending.len(),
+            }
         );
         for (index, source) in self.pending.iter().enumerate() {
             assert_eq!(
@@ -342,9 +346,12 @@ impl AdminCommandExecutor for CutoverExecutor {
                 for member in &self.plan.members {
                     assert_eq!(self.store.cursor(member.consumer_id).await?, None);
                 }
-                self.store
-                    .repartition_at_checkpoint(&self.plan, &Transfer { fail: false })
-                    .await?;
+                assert!(matches!(
+                    self.store
+                        .poll_partition_cutover(&self.plan, &Transfer { fail: false })
+                        .await?,
+                    aequora_store_postgres::feed_store::PartitionCutoverProgress::Complete(_)
+                ));
                 Ok::<_, FeedError>(ExecutionResult {
                     result_code: AdminResultCode::Applied,
                     job_id: None,
