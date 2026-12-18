@@ -9,7 +9,10 @@ use serde::Serialize;
 use sqlx::{Postgres, Transaction, types::Uuid};
 
 use super::{PostgresFeedStore, db_error, number, unsigned};
+mod prefix;
+
 use crate::feed_store::{
+    VerifiedOrderedArchive,
     broker::broker_review_target,
     encode, journal,
     recovery::{verify_consumer_admin_review, verify_snapshot_tail},
@@ -43,12 +46,20 @@ impl OrderedBrokerRollover {
 
     /// Binds an independent admin approval to the exact old cursor and new epoch.
     pub fn admin_target(&self) -> Result<AdminTarget, FeedError> {
-        Ok(broker_review_target(
-            "consumer-ordered-broker-rollover",
+        Ok(self.target(self.digest()?, false))
+    }
+
+    fn target(&self, digest: [u8; 32], witnessed: bool) -> AdminTarget {
+        broker_review_target(
+            if witnessed {
+                "consumer-ordered-broker-witnessed-rollover"
+            } else {
+                "consumer-ordered-broker-rollover"
+            },
             self.tenant,
             self.source.consumer_id,
-            &self.digest()?,
-        ))
+            &digest,
+        )
     }
 }
 
@@ -62,8 +73,21 @@ impl PostgresFeedStore {
         &self,
         review: &OrderedBrokerRollover,
     ) -> Result<ConsumerCursor, FeedError> {
+        self.continue_ordered_broker_epoch_reviewed(review, None, &[])
+            .await
+    }
+
+    async fn continue_ordered_broker_epoch_reviewed(
+        &self,
+        review: &OrderedBrokerRollover,
+        prefix_digest: Option<[u8; 32]>,
+        archives: &[VerifiedOrderedArchive],
+    ) -> Result<ConsumerCursor, FeedError> {
         let source = review.source;
-        let digest = review.digest()?;
+        let digest = match prefix_digest {
+            Some(prefix_digest) => review.digest_with_prefix(prefix_digest)?,
+            None => review.digest()?,
+        };
         let admin = review.admin_operation_id.as_uuid();
         let target = ConsumerCursor {
             authority_epoch: self.authority.epoch,
@@ -115,18 +139,21 @@ impl PostgresFeedStore {
         if (epoch, offset) != (from, position) {
             return Err(FeedError::CheckpointConflict);
         }
+        if let Some(expected) = prefix_digest {
+            prefix::verify(&mut tx, review, &registration, expected, archives).await?;
+        }
         let registration: ConsumerRegistration =
             postcard::from_bytes(&registration).map_err(|_| FeedError::CorruptJournalEvent)?;
         if registration.epoch_recovery != ConsumerEpochRecoveryPolicy::ContinueIfMapped {
             return Err(FeedError::MissingRecoveryBoundary);
         }
-        self.verify_ordered_rollover(&mut tx, review.tenant, source)
+        self.verify_ordered_rollover(&mut tx, review.tenant, source, target, archives)
             .await?;
         verify_consumer_admin_review(
             &mut tx,
             admin,
             &review.authorized_by,
-            review.admin_target()?,
+            review.target(digest, prefix_digest.is_some()),
         )
         .await?;
         sqlx::query("INSERT INTO aequora_ordered_broker_rollovers VALUES ($1,$2,$3,$4,$5,$6)")
@@ -151,6 +178,8 @@ impl PostgresFeedStore {
         tx: &mut Transaction<'_, Postgres>,
         tenant: TenantId,
         source: ConsumerCursor,
+        target: ConsumerCursor,
+        archives: &[VerifiedOrderedArchive],
     ) -> Result<(), FeedError> {
         let direct: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM aequora_authority_transitions
@@ -172,7 +201,7 @@ impl PostgresFeedStore {
         if pending {
             return Err(FeedError::BrokerPublicationNotDurable);
         }
-        self.verify_ordered_rollover_scopes(tx, tenant, source.consumer_id.as_uuid())
+        self.verify_ordered_rollover_scopes(tx, tenant, target, archives)
             .await?;
         Ok(())
     }
@@ -181,13 +210,14 @@ impl PostgresFeedStore {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         tenant: TenantId,
-        consumer: Uuid,
+        target: ConsumerCursor,
+        archives: &[VerifiedOrderedArchive],
     ) -> Result<(), FeedError> {
         let scopes: Vec<(Uuid, i64)> = sqlx::query_as(
             "SELECT scope_id,offset_sequence FROM aequora_ordered_feed_scopes
              WHERE consumer_id=$1 ORDER BY scope_id LIMIT 65",
         )
-        .bind(consumer)
+        .bind(target.consumer_id.as_uuid())
         .fetch_all(&mut **tx)
         .await
         .map_err(db_error)?;
@@ -198,11 +228,18 @@ impl PostgresFeedStore {
             let scope = SyncScopeId::from_uuid(scope);
             let sequence = Sequence(unsigned(sequence)?);
             let (floor, head) = journal::bounds(tx, tenant, scope).await?;
-            if sequence < floor || sequence > head {
+            if sequence > head {
                 return Err(FeedError::MissingRecoveryBoundary);
             }
-            if sequence < head {
-                verify_snapshot_tail(tx, tenant, scope, sequence, self.authority).await?;
+            if sequence < floor {
+                prefix::verify_compacted_successor(
+                    tx, tenant, scope, target, sequence, floor, archives,
+                )
+                .await?;
+            }
+            let retained_after = sequence.max(floor);
+            if retained_after < head {
+                verify_snapshot_tail(tx, tenant, scope, retained_after, self.authority).await?;
             }
         }
         Ok(())
