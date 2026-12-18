@@ -65,6 +65,7 @@ approval, audit, and maintenance persistence and the host's execution and recove
 reviewed resets, staged rebuilds, and time-bounded retention pins. Ordered cross-scope
 checkpoints can stage minimized broker publications while merging archived and retained
 events. Dispatch waits for durable receipt evidence before advancing to the next position.
+A fenced provider can retry the same position after approved permanent non-delivery evidence.
 
 | Sections | Requirement area | Current evidence | Status / remaining proof |
 |---|---|---|---|
