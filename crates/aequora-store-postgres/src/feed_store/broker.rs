@@ -48,8 +48,8 @@ CREATE INDEX aequora_feed_broker_pending
     WHERE receipt IS NULL;
 ";
 
-const MAX_PUBLICATION_BYTES: usize = 1024 * 1024;
-const MAX_PUBLICATION_ID_BYTES: usize = 1_024;
+pub(super) const MAX_PUBLICATION_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_PUBLICATION_ID_BYTES: usize = 1_024;
 
 pub(crate) const MIGRATION_0022: &str = r"
 ALTER TABLE aequora_feed_broker_outbox ADD COLUMN recovery_operation_id uuid
@@ -82,15 +82,12 @@ impl BrokerOutboxRecovery {
     }
 
     fn target(&self, digest: [u8; 32]) -> AdminTarget {
-        AdminTarget {
-            kind: "consumer-broker-receipt-recovery".to_owned(),
-            id: format!(
-                "{}:{}",
-                self.boundary.consumer_id.as_uuid(),
-                hex::encode(digest)
-            ),
-            tenant_id: Some(self.tenant),
-        }
+        broker_review_target(
+            "consumer-broker-receipt-recovery",
+            self.tenant,
+            self.boundary.consumer_id,
+            &digest,
+        )
     }
 
     fn digest(&self) -> Result<[u8; 32], FeedError> {
@@ -107,6 +104,19 @@ impl BrokerOutboxRecovery {
             "aequora/feed-broker-receipt-recovery/v1",
             &encode(self)?,
         ))
+    }
+}
+
+pub(super) fn broker_review_target(
+    kind: &str,
+    tenant: TenantId,
+    consumer: ConsumerId,
+    digest: &[u8],
+) -> AdminTarget {
+    AdminTarget {
+        kind: kind.to_owned(),
+        id: format!("{}:{}", consumer.as_uuid(), hex::encode(digest)),
+        tenant_id: Some(tenant),
     }
 }
 
