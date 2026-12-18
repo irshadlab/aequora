@@ -17,6 +17,7 @@ struct MetricsInner {
     journal_appends: AtomicU64,
     duplicate_operations: AtomicU64,
     deadlock_retries: AtomicU64,
+    advisory_lock_retries: AtomicU64,
     serialization_retries: AtomicU64,
 }
 
@@ -59,6 +60,16 @@ impl PostgresMetrics {
             aequora_store::StoreErrorReason::Unspecified
             | aequora_store::StoreErrorReason::LeadershipLost => {}
         }
+    }
+
+    pub(crate) fn record_advisory_lock_retry(&self) {
+        self.0.advisory_lock_retries.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Returns the count of bounded retries after contention on a Tx B advisory lock.
+    #[must_use]
+    pub fn advisory_lock_retries(&self) -> u64 {
+        self.0.advisory_lock_retries.load(Ordering::Relaxed)
     }
 
     /// Returns a point-in-time payload-free metric snapshot.
