@@ -1,3 +1,5 @@
+#[path = "support/feed_admin_status_cases.rs"]
+mod feed_admin_status_cases;
 #[path = "support/feed_archive_cases.rs"]
 mod feed_archive_cases;
 #[path = "support/feed_broker_cases.rs"]
@@ -152,6 +154,7 @@ async fn postgres_feed_commits_canonical_effect_and_offset_together() -> TestRes
     verify_status_transition(&reopened, &registration, saved).await?;
     verify_floor(&backend, &reopened, tenant, scope).await?;
     feed_recovery_cases::verify(&backend, authority).await?;
+    Box::pin(feed_admin_status_cases::verify(&backend, authority)).await?;
     verify_retention_pin(&backend, &reopened, authority).await?;
     feed_archive_cases::verify(&backend, authority).await?;
     Box::pin(feed_archive_cases::verify_archive_quarantine(
