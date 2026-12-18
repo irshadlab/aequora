@@ -369,6 +369,22 @@ async fn verify_bounded_compaction(
         feed.compact_archived_journal(end, surface, objects).await?,
         0
     );
+    let ordered = feed
+        .read_ordered_archived_prefix(end, surface, objects)
+        .await?;
+    let archived = feed.read_archived_prefix(end, surface, objects).await?;
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|entry| entry.event.clone())
+            .collect::<Vec<_>>(),
+        archived
+    );
+    assert!(
+        ordered
+            .iter()
+            .all(|entry| entry.scope == scope && entry.position > Sequence(0))
+    );
     Ok(())
 }
 
