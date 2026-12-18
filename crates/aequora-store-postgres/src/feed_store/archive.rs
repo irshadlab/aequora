@@ -67,6 +67,59 @@ struct ArchiveReceipt {
     event_root: [u8; 32],
 }
 
+/// A verified, bounded archive fragment tied to its committed receipt.
+pub struct VerifiedOrderedArchive {
+    receipt: ArchiveReceipt,
+    pub(super) events: Vec<OrderedScopeEvent>,
+}
+
+impl VerifiedOrderedArchive {
+    pub(super) fn covers(
+        &self,
+        tenant: TenantId,
+        scope: SyncScopeId,
+        cursor: ConsumerCursor,
+        offset: Sequence,
+    ) -> bool {
+        let boundary = self.receipt.boundary;
+        boundary.tenant == tenant
+            && boundary.scope == scope
+            && boundary.authority == cursor.authority_id
+            && boundary.epoch == cursor.authority_epoch
+            && boundary.after <= offset
+            && offset < boundary.through
+    }
+
+    pub(super) async fn confirm_receipt(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), FeedError> {
+        let boundary = self.receipt.boundary;
+        let positions = self
+            .events
+            .iter()
+            .map(|event| number(event.position.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        let found: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM aequora_feed_archive_receipts
+             WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3
+               AND receipt=$4 AND feed_positions=$5)",
+        )
+        .bind(boundary.consumer.as_uuid())
+        .bind(number(boundary.epoch.get())?)
+        .bind(number(boundary.through.0)?)
+        .bind(encode(&self.receipt)?)
+        .bind(positions)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?;
+        if !found {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct ArchiveCompactionProof {
     authority: AuthorityCommitContext,
     receipt: ArchiveReceipt,
@@ -621,15 +674,71 @@ impl PostgresFeedStore {
         surface: &ConsumerStorageSurface,
         objects: &dyn ObjectStore,
     ) -> Result<Vec<OrderedScopeEvent>, FeedError> {
+        Ok(self
+            .verify_ordered_archive(end, surface, objects)
+            .await?
+            .events)
+    }
+
+    /// Loads a verified fragment for use in an ordered projection checkpoint.
+    pub async fn verify_ordered_archive(
+        &self,
+        end: ConsumerCursor,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+    ) -> Result<VerifiedOrderedArchive, FeedError> {
         let receipt = self.archive_receipt(end, surface).await?;
+        self.verify_ordered_receipt(receipt, objects).await
+    }
+
+    pub(super) async fn discover_ordered_archive(
+        &self,
+        tenant: TenantId,
+        scope: SyncScopeId,
+        offset: Sequence,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+        remaining_bytes: &mut u64,
+    ) -> Result<VerifiedOrderedArchive, FeedError> {
+        let after = ConsumerCursor {
+            consumer_id: surface.consumer_id,
+            authority_id: self.authority.authority_id,
+            authority_epoch: self.authority.epoch,
+            sequence: offset,
+        };
+        let residency = verify_surface(surface, after.consumer_id)?;
+        let source = self.archive_reader(after).await?;
+        if source.scope != scope || source.tenant != tenant {
+            return Err(FeedError::ArchiveVerificationFailed);
+        }
+        let end = self
+            .next_archive_end(after)
+            .await?
+            .ok_or(FeedError::MissingRecoveryBoundary)?;
+        let receipt = self.load_archive_receipt(end, &source, residency).await?;
+        if receipt.boundary.after > offset {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        *remaining_bytes = remaining_bytes
+            .checked_sub(receipt.bytes)
+            .ok_or(FeedError::LimitExceeded("ordered archive lookup bytes"))?;
+        self.verify_ordered_receipt(receipt, objects).await
+    }
+
+    async fn verify_ordered_receipt(
+        &self,
+        receipt: ArchiveReceipt,
+        objects: &dyn ObjectStore,
+    ) -> Result<VerifiedOrderedArchive, FeedError> {
+        let boundary = receipt.boundary;
         let positions: Vec<i64> = sqlx::query_scalar(
             "SELECT feed_positions FROM aequora_feed_archive_receipts
              WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3
                AND receipt=$4 AND feed_positions IS NOT NULL",
         )
-        .bind(end.consumer_id.as_uuid())
-        .bind(number(end.authority_epoch.get())?)
-        .bind(number(end.sequence.0)?)
+        .bind(boundary.consumer.as_uuid())
+        .bind(number(boundary.epoch.get())?)
+        .bind(number(boundary.through.0)?)
         .bind(encode(&receipt)?)
         .fetch_optional(&self.pool)
         .await
@@ -642,7 +751,7 @@ impl PostgresFeedStore {
         {
             return Err(FeedError::ArchiveVerificationFailed);
         }
-        positions
+        let events = positions
             .into_iter()
             .zip(events)
             .map(|(position, event)| {
@@ -652,7 +761,8 @@ impl PostgresFeedStore {
                     event,
                 })
             })
-            .collect()
+            .collect::<Result<_, FeedError>>()?;
+        Ok(VerifiedOrderedArchive { receipt, events })
     }
 
     /// Reads the next verified segment from an exact archive boundary without moving any cursor.
