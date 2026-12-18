@@ -66,7 +66,7 @@ reviewed resets, staged rebuilds, and time-bounded retention pins. Ordered cross
 checkpoints can stage minimized broker publications while merging archived and retained
 events. Dispatch waits for durable receipt evidence before advancing to the next position.
 A fenced provider can retry the same position after approved permanent non-delivery evidence.
-An independently reviewed, drained route can retain its native scope offsets across a direct epoch transition.
+An independently reviewed, drained route can retain its native scope offsets across a direct epoch transition. An exact reviewed prior-epoch receipt can resolve an ambiguous send before rollover.
 
 | Sections | Requirement area | Current evidence | Status / remaining proof |
 |---|---|---|---|
