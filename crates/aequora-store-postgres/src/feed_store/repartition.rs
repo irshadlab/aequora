@@ -8,7 +8,7 @@ use aequora_protocol::feed::{
 };
 use aequora_types::{AuthorityEpoch, AuthorityId, Sequence, SyncScopeId, TenantId};
 use async_trait::async_trait;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow, types::Uuid};
 
 use super::{
@@ -40,6 +40,10 @@ ALTER TABLE aequora_feed_consumers
     ADD CHECK (partition_drain_id IS NULL OR partition_group_id IS NOT NULL);
 ";
 
+mod schedule;
+pub(crate) use schedule::MIGRATION_0044;
+pub use schedule::ScheduledPartitionCutoverPoll;
+
 #[derive(Clone, Copy)]
 pub(super) struct PartitionDrain {
     pub(super) boundary: Sequence,
@@ -69,7 +73,7 @@ impl ConsumerRow {
 }
 
 /// Exact review for replacing one per-entity group at its shared checkpoint.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PostgresFeedRepartitionPlan {
     pub tenant: TenantId,
     pub scope: SyncScopeId,
@@ -180,6 +184,14 @@ impl PostgresFeedStore {
         &self,
         plan: &PostgresFeedRepartitionPlan,
     ) -> Result<usize, FeedError> {
+        self.arm_repartition_drain_inner(plan, false).await
+    }
+
+    async fn arm_repartition_drain_inner(
+        &self,
+        plan: &PostgresFeedRepartitionPlan,
+        scheduled: bool,
+    ) -> Result<usize, FeedError> {
         let digest = plan.digest()?;
         let mut tx = self.transaction().await?;
         let admin = plan.admin_operation_id.as_uuid();
@@ -219,6 +231,9 @@ impl PostgresFeedStore {
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
+        }
+        if scheduled {
+            schedule::store_schedule(&mut tx, plan, started).await?;
         }
         let remaining = sources
             .iter()
