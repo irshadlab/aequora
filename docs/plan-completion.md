@@ -67,6 +67,7 @@ checkpoints can stage minimized broker publications while merging archived and r
 events. Dispatch waits for durable receipt evidence before advancing to the next position.
 A fenced provider can retry the same position after approved permanent non-delivery evidence.
 An independently reviewed, drained route can retain its native scope offsets across a direct epoch transition. An exact reviewed prior-epoch receipt can resolve an ambiguous send before rollover.
+A proven snapshot rebuild can resolve a compacted quarantine while preserving its history.
 
 | Sections | Requirement area | Current evidence | Status / remaining proof |
 |---|---|---|---|
