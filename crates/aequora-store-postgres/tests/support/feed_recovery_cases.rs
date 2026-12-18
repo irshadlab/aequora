@@ -686,7 +686,7 @@ impl PostgresFeedReplayProjection for Rewind {
     }
 }
 
-fn principal(id: &str, now: u64) -> AdminPrincipal {
+pub(super) fn principal(id: &str, now: u64) -> AdminPrincipal {
     AdminPrincipal {
         principal_id: id.to_owned(),
         tenant_scope: None,
