@@ -6,8 +6,8 @@ use aequora_types::{Sequence, TenantId};
 use sqlx::{PgPool, Row, postgres::PgRow, types::Uuid};
 
 use super::{
-    repartition::cutover_target, replay_reset_target, retention::pin_renewal_target,
-    skip_reset_target, snapshot_reset_target,
+    broker::broker_review_target, repartition::cutover_target, replay_reset_target,
+    retention::pin_renewal_target, skip_reset_target, snapshot_reset_target,
 };
 
 pub(crate) async fn verifies_feed_completion(
@@ -21,6 +21,40 @@ pub(crate) async fn verifies_feed_completion(
         return Ok(false);
     }
     let operation = record.action.admin_operation_id.as_uuid();
+    let broker_receipt_query = match target.kind.as_str() {
+        "consumer-broker-receipt-recovery" => Some(
+            "SELECT c.tenant_id,b.consumer_id,b.recovery_digest FROM aequora_feed_broker_outbox b
+             JOIN aequora_feed_consumers c USING (consumer_id)
+             WHERE b.recovery_operation_id=$1 AND b.receipt IS NOT NULL",
+        ),
+        "consumer-broker-retry" => Some(
+            "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_feed_broker_retry_reviews r
+             JOIN aequora_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
+        ),
+        "consumer-broker-prior-epoch-skip" => Some(
+            "SELECT c.tenant_id,b.consumer_id,b.disposition_digest FROM aequora_feed_broker_outbox b
+             JOIN aequora_feed_consumers c USING (consumer_id)
+             WHERE b.disposition_operation_id=$1 AND b.disposition_review IS NOT NULL",
+        ),
+        _ => None,
+    };
+    if let Some(query) = broker_receipt_query {
+        let receipt: Option<(Uuid, Uuid, Vec<u8>)> = sqlx::query_as(query)
+            .bind(operation)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| AdminError::StoreUnavailable)?;
+        return Ok(receipt.is_some_and(|(tenant, consumer, digest)| {
+            digest.len() == 32
+                && *target
+                    == broker_review_target(
+                        &target.kind,
+                        TenantId::from_uuid(tenant),
+                        ConsumerId::from_uuid(consumer),
+                        &digest,
+                    )
+        }));
+    }
     if target.kind == "consumer-partition-cutover" {
         let receipt: Option<(Uuid, Uuid, Vec<u8>)> = sqlx::query_as(
             "SELECT tenant_id,source_group_id,review_digest FROM aequora_feed_partition_cutovers
