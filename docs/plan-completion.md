@@ -61,9 +61,10 @@ operation identity. Host integrations remain tracked in [plan.md](../plan.md#ope
 [Part 24](operational-control-plane-admin-api-completion.md) records PostgreSQL admin plan,
 approval, audit, and maintenance persistence and the host's execution and recovery obligations.
 
-[Part 28](multi-consumer-change-feed-completion.md) records the PostgreSQL internal scope feed,
-reviewed reset modes, staged rebuilds and time-bounded retention pins. Projection effects and
-offsets commit atomically.
+[Part 28](multi-consumer-change-feed-completion.md) records PostgreSQL scope feeds,
+reviewed resets, staged rebuilds, and time-bounded retention pins. Ordered cross-scope
+checkpoints can stage minimized broker publications while merging archived and retained
+events. Dispatch waits for durable receipt evidence before advancing to the next position.
 
 | Sections | Requirement area | Current evidence | Status / remaining proof |
 |---|---|---|---|
