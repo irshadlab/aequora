@@ -777,6 +777,21 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "feed_quarantine_archive_repair",
         sql: feed_store::MIGRATION_0043,
     },
+    PostgresMigration {
+        version: 44,
+        name: "feed_partition_cutover_schedule",
+        sql: feed_store::MIGRATION_0044,
+    },
+    PostgresMigration {
+        version: 45,
+        name: "admin_feed_consumer_status",
+        sql: admin_store::MIGRATION_0045,
+    },
+    PostgresMigration {
+        version: 46,
+        name: "admin_maintenance_receipts",
+        sql: admin_store::MIGRATION_0046,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
