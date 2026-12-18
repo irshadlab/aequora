@@ -727,6 +727,16 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "ordered_cross_scope_feed",
         sql: feed_store::MIGRATION_0033,
     },
+    PostgresMigration {
+        version: 34,
+        name: "ordered_feed_compaction_boundary",
+        sql: feed_store::MIGRATION_0034,
+    },
+    PostgresMigration {
+        version: 35,
+        name: "archive_order_evidence",
+        sql: feed_store::MIGRATION_0035,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
@@ -2831,7 +2841,20 @@ async fn delete_compacted_scope_prefix(
             _ => StoreError::permanent(error.to_string()),
         })?;
     sqlx::query(
-        "INSERT INTO aequora_journal_floors (tenant_id, scope_id, minimum_cursor) VALUES ($1, $2, $3) ON CONFLICT (tenant_id, scope_id) DO UPDATE SET minimum_cursor = GREATEST(aequora_journal_floors.minimum_cursor, EXCLUDED.minimum_cursor)",
+        "INSERT INTO aequora_journal_floors
+           (tenant_id,scope_id,minimum_cursor,ordered_authority_id,ordered_epoch,ordered_position)
+         SELECT $1,$2,$3,event.authority_id,event.authority_epoch,event.feed_order
+         FROM (SELECT 1) AS request
+         LEFT JOIN aequora_sync_events AS event
+           ON event.tenant_id=$1 AND event.scope_id=$2 AND event.sequence=$3
+           AND event.feed_order IS NOT NULL AND event.authority_id IS NOT NULL
+           AND event.authority_epoch IS NOT NULL
+         ON CONFLICT (tenant_id,scope_id) DO UPDATE SET
+           minimum_cursor=EXCLUDED.minimum_cursor,
+           ordered_authority_id=EXCLUDED.ordered_authority_id,
+           ordered_epoch=EXCLUDED.ordered_epoch,
+           ordered_position=EXCLUDED.ordered_position
+         WHERE EXCLUDED.minimum_cursor > aequora_journal_floors.minimum_cursor",
     )
     .bind(tenant.as_uuid())
     .bind(scope.as_uuid())
