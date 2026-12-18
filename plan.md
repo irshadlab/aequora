@@ -171,8 +171,8 @@ difference between framework behavior and completed integrations.
   Historical attempts with unresolved delivery and consumers without skip permission remain
   blocked pending valid reconciliation. The cross-scope ordered outbox supports exact positive
   receipt recovery and reviewed fenced retry in the current epoch. A drained route can undergo reviewed epoch rollover
-  at a proven transition boundary. Rollover with pending broker publications or an unproven
-  source prefix remains open.
+  at a proven transition boundary. A reviewed positive receipt can drain a prior-epoch
+  attempt before rollover. Missing receipt evidence and unproven source prefixes remain open.
   Part 24 can recover reviewed single-scope broker receipt, fenced retry, and disposition
   actions, ordered broker retry authorizations, and ordered rollover from immutable evidence. Production fencing
   adapter integration remains open.
