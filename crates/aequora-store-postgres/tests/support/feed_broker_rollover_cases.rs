@@ -1,7 +1,8 @@
 use super::*;
+use crate::feed_archive_cases::RolloverArchive;
 use aequora_store_postgres::feed_store::{
-    OrderedBrokerDisposition, OrderedBrokerReceiptRecovery, OrderedBrokerRollover,
-    OrderedScopeEvent, PendingBrokerPublication,
+    OrderedArchiveLookup, OrderedBrokerDisposition, OrderedBrokerReceiptRecovery,
+    OrderedBrokerRollover, OrderedScopeEvent, PendingBrokerPublication, VerifiedOrderedArchive,
 };
 
 pub(super) struct Case {
@@ -11,6 +12,9 @@ pub(super) struct Case {
     pending: ConsumerCursor,
     behind: ConsumerCursor,
     disposition: ConsumerCursor,
+    source_prefix: [u8; 32],
+    source_archive: Option<VerifiedOrderedArchive>,
+    archive_route: Option<RolloverArchive>,
 }
 
 fn minimize(entry: &OrderedScopeEvent) -> IntegrationEvent {
@@ -104,6 +108,8 @@ pub(super) async fn stage(
         .await,
         Err(FeedError::StoreUnavailable)
     );
+    let (source_prefix, source_archive, archive_route) =
+        capture_compacted_prefix(backend, &feed, authority, tenant, scopes[0], &cursors).await?;
     Ok(Case {
         tenant,
         scopes,
@@ -111,12 +117,48 @@ pub(super) async fn stage(
         pending: cursors[1],
         behind: cursors[2],
         disposition: cursors[3],
+        source_prefix,
+        source_archive: Some(source_archive),
+        archive_route: Some(archive_route),
     })
+}
+
+async fn capture_compacted_prefix(
+    backend: &SqlxPostgresBackend,
+    feed: &PostgresFeedStore,
+    authority: AuthorityCommitContext,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    cursors: &[ConsumerCursor],
+) -> TestResult<([u8; 32], VerifiedOrderedArchive, RolloverArchive)> {
+    let source_prefix = feed
+        .attest_ordered_broker_prefix(tenant, cursors[0], DESTINATION)
+        .await?;
+    assert_eq!(
+        feed.attest_ordered_broker_prefix(tenant, cursors[2], DESTINATION)
+            .await,
+        Err(FeedError::MissingRecoveryBoundary)
+    );
+    let mut archive = RolloverArchive::start(feed, tenant, scope).await?;
+    let source_archive = archive
+        .compact(backend, feed, authority, tenant, scope)
+        .await?;
+    assert_eq!(
+        feed.attest_ordered_broker_prefix_with_archives(
+            tenant,
+            cursors[0],
+            DESTINATION,
+            std::slice::from_ref(&source_archive)
+        )
+        .await?,
+        source_prefix
+    );
+    Ok((source_prefix, source_archive, archive))
 }
 
 impl Case {
     pub(super) async fn verify(
-        self,
+        mut self,
         backend: &SqlxPostgresBackend,
         authority: AuthorityCommitContext,
         now: u64,
@@ -131,6 +173,9 @@ impl Case {
             admin_operation_id: AdminOperationId::new(),
             authorized_by: "requester".to_owned(),
         };
+        let location = (self.tenant, self.scopes[0]);
+        let mut successor = self.archive_route.take().ok_or("missing archive route")?;
+        successor.continue_epoch(&feed).await?;
         backend
             .commit_operation(commit(authority, self.tenant, self.scopes[0], 2)?)
             .await?;
@@ -155,7 +200,7 @@ impl Case {
         .await?;
         let receipt = self.recover_receipt(backend, authority, now).await?;
         let rollover = review(self.pending);
-        approve_rollover(pool.clone(), authority, rollover.clone(), now).await?;
+        approve_rollover(pool.clone(), authority, rollover.clone(), now, None).await?;
         feed.recover_prior_ordered_broker_outbox(&receipt).await?;
         assert_eq!(
             feed.pending_prior_ordered_broker_outbox(
@@ -167,20 +212,96 @@ impl Case {
             .await?,
             None
         );
+        let repair = successor
+            .compact(backend, &feed, authority, location.0, location.1)
+            .await?;
+        let source = self.source_archive.take().ok_or("missing source archive")?;
+        let archives: Arc<[VerifiedOrderedArchive]> = Arc::from(vec![source, repair]);
         let review = review(self.drained);
+        let target = self
+            .verify_witnessed_rollover(pool, authority, &feed, &review, now, archives)
+            .await?;
+        self.verify_after_rollover(&feed, &review, target, &successor)
+            .await
+    }
+
+    async fn verify_witnessed_rollover(
+        &self,
+        pool: sqlx::PgPool,
+        authority: AuthorityCommitContext,
+        feed: &PostgresFeedStore,
+        review: &OrderedBrokerRollover,
+        now: u64,
+        archives: Arc<[VerifiedOrderedArchive]>,
+    ) -> TestResult<ConsumerCursor> {
         assert_eq!(
-            feed.continue_ordered_broker_epoch(&review).await,
+            feed.continue_ordered_broker_epoch_with_prefix(review, self.source_prefix)
+                .await,
+            Err(FeedError::MissingRecoveryBoundary)
+        );
+        assert_eq!(
+            feed.continue_ordered_broker_epoch_with_prefix_and_archives(
+                review,
+                self.source_prefix,
+                &archives[..1]
+            )
+            .await,
+            Err(FeedError::MissingRecoveryBoundary)
+        );
+        let mut wrong_prefix = self.source_prefix;
+        wrong_prefix[0] ^= 1;
+        assert_eq!(
+            feed.continue_ordered_broker_epoch_with_prefix_and_archives(
+                review,
+                wrong_prefix,
+                &archives
+            )
+            .await,
+            Err(FeedError::MissingRecoveryBoundary)
+        );
+        assert_eq!(
+            feed.continue_ordered_broker_epoch_with_prefix_and_archives(
+                review,
+                self.source_prefix,
+                &archives
+            )
+            .await,
             Err(FeedError::ResetNotAuthorized)
         );
-        approve_rollover(pool, authority, review.clone(), now).await?;
-        let target = feed.continue_ordered_broker_epoch(&review).await?;
+        approve_rollover(
+            pool,
+            authority,
+            review.clone(),
+            now,
+            Some((self.source_prefix, archives)),
+        )
+        .await?;
+        // An exact replay can recover the committed receipt without supplying the archive again.
+        Ok(feed
+            .continue_ordered_broker_epoch_with_prefix(review, self.source_prefix)
+            .await?)
+    }
+
+    async fn verify_after_rollover(
+        &self,
+        feed: &PostgresFeedStore,
+        review: &OrderedBrokerRollover,
+        target: ConsumerCursor,
+        successor: &RolloverArchive,
+    ) -> TestResult {
         assert_eq!(target.sequence, Sequence(0));
+        let sources = [(self.scopes[0], successor.surface.clone())];
+        let lookup = OrderedArchiveLookup {
+            sources: &sources,
+            objects: &successor.objects,
+            max_bytes: 9 * 1024 * 1024,
+        };
         let next = feed
             .checkpoint_ordered_broker_outbox(
                 self.tenant,
                 target.consumer_id,
                 target.sequence,
-                None,
+                Some(lookup),
                 &|entry| Ok(minimize(entry)),
             )
             .await?;
@@ -205,7 +326,11 @@ impl Case {
                 ..target
             }
         );
-        assert_eq!(feed.continue_ordered_broker_epoch(&review).await?, target);
+        assert_eq!(
+            feed.continue_ordered_broker_epoch_with_prefix(review, self.source_prefix)
+                .await?,
+            target
+        );
         assert_eq!(
             feed.ordered_scope_position(self.tenant, target.consumer_id)
                 .await?,
@@ -396,7 +521,7 @@ async fn verify_disposition(
         admin_operation_id: AdminOperationId::new(),
         authorized_by: "requester".to_owned(),
     };
-    approve_rollover(pool, authority, rollover, now).await?;
+    approve_rollover(pool, authority, rollover, now, None).await?;
     assert_eq!(
         store
             .ordered_scope_position(tenant, eligible.consumer_id)
@@ -440,6 +565,7 @@ async fn approve_rollover(
     authority: AuthorityCommitContext,
     review: OrderedBrokerRollover,
     now: u64,
+    prefix: Option<([u8; 32], Arc<[VerifiedOrderedArchive]>)>,
 ) -> TestResult {
     let runtime = Handle::current();
     let approved = review.clone();
@@ -453,12 +579,16 @@ async fn approve_rollover(
             store: PostgresFeedStore::new(pool, authority),
             runtime,
             review: approved.clone(),
+            prefix: prefix.clone(),
         });
         approve_consumer_action(
             admin,
             executor,
             approved.admin_operation_id,
-            approved.admin_target()?,
+            match prefix {
+                Some((digest, _)) => approved.witnessed_admin_target(digest)?,
+                None => approved.admin_target()?,
+            },
             now,
         )
     })
@@ -494,6 +624,7 @@ struct RolloverExecutor {
     store: PostgresFeedStore,
     runtime: Handle,
     review: OrderedBrokerRollover,
+    prefix: Option<([u8; 32], Arc<[VerifiedOrderedArchive]>)>,
 }
 
 impl AdminCommandExecutor for RolloverExecutor {
@@ -508,7 +639,20 @@ impl AdminCommandExecutor for RolloverExecutor {
 
     fn execute(&self, _: &AdminAction) -> Result<ExecutionResult, AdminError> {
         self.runtime
-            .block_on(self.store.continue_ordered_broker_epoch(&self.review))
+            .block_on(async {
+                match &self.prefix {
+                    Some((digest, archive)) => {
+                        self.store
+                            .continue_ordered_broker_epoch_with_prefix_and_archives(
+                                &self.review,
+                                *digest,
+                                archive,
+                            )
+                            .await
+                    }
+                    None => self.store.continue_ordered_broker_epoch(&self.review).await,
+                }
+            })
             .map_err(|_| AdminError::PostconditionNotVerified)?;
         Ok(ExecutionResult {
             result_code: AdminResultCode::Applied,
