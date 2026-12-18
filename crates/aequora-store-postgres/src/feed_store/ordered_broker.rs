@@ -86,6 +86,27 @@ CREATE UNIQUE INDEX aequora_ordered_broker_recovery_operation
     ON aequora_ordered_broker_outbox(recovery_operation_id) WHERE recovery_operation_id IS NOT NULL;
 ";
 
+pub(crate) const MIGRATION_0041: &str = r"
+ALTER TABLE aequora_ordered_broker_outbox ADD COLUMN disposition_operation_id uuid
+    REFERENCES aequora_admin_operations(operation_id);
+ALTER TABLE aequora_ordered_broker_outbox ADD COLUMN disposition_digest bytea;
+ALTER TABLE aequora_ordered_broker_outbox ADD COLUMN disposition_review bytea;
+ALTER TABLE aequora_ordered_broker_outbox ADD CHECK (
+    num_nonnulls(disposition_operation_id,disposition_digest,disposition_review)=0 OR
+    (num_nonnulls(disposition_operation_id,disposition_digest,disposition_review)=3
+        AND octet_length(disposition_digest)=32 AND octet_length(disposition_review) BETWEEN 1 AND 4096
+        AND receipt IS NULL AND NOT retry_authorized)
+);
+CREATE UNIQUE INDEX aequora_ordered_broker_disposition_operation
+    ON aequora_ordered_broker_outbox(disposition_operation_id) WHERE disposition_operation_id IS NOT NULL;
+DROP INDEX aequora_ordered_broker_pending;
+CREATE INDEX aequora_ordered_broker_pending
+    ON aequora_ordered_broker_outbox (consumer_id,authority_epoch,position)
+    WHERE receipt IS NULL AND disposition_operation_id IS NULL;
+";
+
+mod disposition;
+pub use disposition::OrderedBrokerDisposition;
 mod prior_receipt;
 pub use prior_receipt::OrderedBrokerReceiptRecovery;
 mod retry;
@@ -365,7 +386,7 @@ impl PostgresFeedStore {
             return Err(FeedError::MissingRecoveryBoundary);
         }
         let row = sqlx::query(
-            "SELECT position,payload,digest,attempting,attempt_id,retry_authorized,receipt
+            "SELECT position,payload,digest,attempting,attempt_id,retry_authorized,receipt,disposition_operation_id
              FROM aequora_ordered_broker_outbox WHERE consumer_id=$1 AND authority_epoch=$2 AND position=$3 FOR UPDATE",
         )
         .bind(boundary.consumer_id.as_uuid())
@@ -376,7 +397,11 @@ impl PostgresFeedStore {
         .map_err(db_error)?
         .ok_or(FeedError::MissingRecoveryBoundary)?;
         let publication = decode_publication(&row, limit)?;
-        if !publication.attempting
+        if row
+            .try_get::<Option<Uuid>, _>("disposition_operation_id")
+            .map_err(db_error)?
+            .is_some()
+            || !publication.attempting
             || publication.retry_authorized
             || publication.attempt_id != attempt.map(|attempt| attempt.id)
             || attempt
@@ -484,7 +509,7 @@ async fn load_head(
 ) -> Result<Option<OrderedPublication>, FeedError> {
     let row = sqlx::query(
         "SELECT authority_epoch,position,payload,digest,attempting,attempt_id,retry_authorized FROM aequora_ordered_broker_outbox
-         WHERE consumer_id=$1 AND receipt IS NULL ORDER BY authority_epoch,position LIMIT 1 FOR UPDATE",
+         WHERE consumer_id=$1 AND receipt IS NULL AND disposition_operation_id IS NULL ORDER BY authority_epoch,position LIMIT 1 FOR UPDATE",
     )
     .bind(cursor.consumer_id.as_uuid())
     .fetch_optional(&mut **tx)
