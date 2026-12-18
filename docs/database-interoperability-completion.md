@@ -94,5 +94,7 @@ for the required Neon endpoint pair.
 
 The November 28, 2026 verification passed
 `stoolap_client_to_postgres_authority_over_http_is_real` with Stoolap 0.5.1 and an isolated
-local PostgreSQL authority. Hosted Neon acceptance remains environment-bound.
+local PostgreSQL authority. The same Stoolap recovery contract passed on hosted Neon with
+pooled runtime and direct migration endpoints. Hosted authority and deployment acceptance
+are tracked in the [Part 37 report](postgresql-neon-authority-completion.md).
 See the [Part 38 verification record](stoolap-local-persistence-completion.md#completed-verification).
