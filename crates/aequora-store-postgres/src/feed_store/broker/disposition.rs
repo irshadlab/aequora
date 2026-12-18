@@ -60,15 +60,12 @@ impl BrokerOutboxDisposition {
     }
 
     fn target(&self, digest: [u8; 32]) -> AdminTarget {
-        AdminTarget {
-            kind: "consumer-broker-prior-epoch-skip".to_owned(),
-            id: format!(
-                "{}:{}",
-                self.boundary.consumer_id.as_uuid(),
-                hex::encode(digest)
-            ),
-            tenant_id: Some(self.tenant),
-        }
+        super::broker_review_target(
+            "consumer-broker-prior-epoch-skip",
+            self.tenant,
+            self.boundary.consumer_id,
+            &digest,
+        )
     }
 
     fn review_bytes(&self) -> Result<(Vec<u8>, [u8; 32]), FeedError> {
