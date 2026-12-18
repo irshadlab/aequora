@@ -115,8 +115,8 @@ difference between framework behavior and completed integrations.
 | 8 | 34 | [Part 34](docs/reference-implementation-workspace-boundaries-completion.md) | `reference-implementation` | Current 35-crate graph governs local boundaries. Target acceptance is tracked by integration. |
 | 8 | 35 | [Part 35](docs/public-rust-sdk-completion.md) | `public-sdk` | Released consumers and supported upgrade windows require artifact-specific evidence. |
 | 8 | 36 | [Part 36](docs/storage-adapter-sdk-completion.md) | `storage-adapter-sdk` | Independent object store and other adapter integrations. Certify the real engine and capability profile. |
-| 8 | 37 | [Part 37](docs/postgresql-neon-authority-completion.md) | `postgres-authority`, `postgres_live`, `postgres_epoch_witness` | Local PostgreSQL, witnessed restore, concurrent fencing, and transaction-local timeout checks passed. Hosted Neon qualification and production PITR remain. |
-| 8 | 38 | [Part 38](docs/stoolap-local-persistence-completion.md) | `stoolap-local-persistence`, `aequora::database_neutrality_live` | Stoolap 0.5.1 passed lost-reply recovery with local PostgreSQL. The same hosted Neon test, device and filesystem faults, and production suitability remain to be qualified. |
+| 8 | 37 | [Part 37](docs/postgresql-neon-authority-completion.md) | `postgres-authority`, `postgres_live`, `postgres_epoch_witness` | Local PostgreSQL, witnessed restore, concurrent fencing, and transaction-local timeout checks passed. Hosted endpoints and Stoolap pairing passed. The hosted authority contract twice hit a PostgreSQL lock timeout. Production PITR remains. |
+| 8 | 38 | [Part 38](docs/stoolap-local-persistence-completion.md) | `stoolap-local-persistence`, `aequora::database_neutrality_live` | Stoolap 0.5.1 passed lost-reply recovery with local PostgreSQL and hosted Neon. Device and filesystem faults and production suitability remain to be qualified. |
 | 8 | 39 | [Part 39](docs/axum-server-integration-completion.md) | `axum-server` | Host live routes, proxy/TLS and CORS/CSRF policy. Mixed-version and slow-client qualification. |
 | 9 | 41 | [Part 41](docs/cli-developer-toolchain-completion.md) | `cli-toolchain, aequora-cli lib` | Clap generates shell completions and the top-level manual page. Advanced tooling, package delivery, and credential integration remain. |
 | 9 | 42 | [Part 42](docs/sqlite-local-adapter-completion.md) | `sqlite-local-adapter, aequora-store-sqlite lib` | Windows, macOS, Android and iOS full-profile filesystem/device evidence. |
@@ -162,7 +162,7 @@ difference between framework behavior and completed integrations.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
   pre-numbering ordered replay, multi-tenant groups, deployment scheduling for the reviewed drain
-  and cutover, recovery for quarantines outside the retained suffix, deployment integration for
+  and cutover, recovery for quarantines without proven rebuild coverage, deployment integration for
   pin reviews and archive object storage, broker adapters
   and receipt lookup, and host scheduling for the bounded archive passes remain. The broker
   outbox supports independently reviewed prior-epoch receipts and retries of current-epoch
@@ -171,7 +171,8 @@ difference between framework behavior and completed integrations.
   Historical attempts with unresolved delivery and consumers without skip permission remain
   blocked pending valid reconciliation. The cross-scope ordered outbox supports exact positive
   receipt recovery and reviewed fenced retry in the current epoch. A drained route can undergo reviewed epoch rollover
-  at a proven transition boundary. A reviewed positive receipt can drain a prior-epoch
+  at a proven transition boundary. Reviewed snapshot rebuild evidence can resolve a compacted quarantine without advancing the cursor.
+  A reviewed positive receipt can drain a prior-epoch
   attempt before rollover. Missing receipt evidence and unproven source prefixes remain open.
   Part 24 can recover reviewed single-scope broker receipt, fenced retry, and disposition
   actions, ordered broker retry authorizations, and ordered rollover from immutable evidence. Production fencing
@@ -182,7 +183,7 @@ difference between framework behavior and completed integrations.
 
 ### Open environment and release gates
 
-- Run hosted Neon qualification with pooled and direct credentials for a disposable test database.
+- The hosted Stoolap lost-reply test passed. Complete the hosted Neon authority contract and deployment qualification.
   Qualify deployment-specific HA, failover, PITR, upgrades, and restore.
 - Qualify deployed brokers for durable attempt fencing under delayed requests and lost responses.
 - Exercise physical desktop/mobile devices and filesystems, air-gapped deployments, mixed load,
