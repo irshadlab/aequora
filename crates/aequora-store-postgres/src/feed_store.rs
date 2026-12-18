@@ -59,9 +59,10 @@ pub use recovery::{
     skip_reset_target, snapshot_reset_target,
 };
 pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012, MIGRATION_0014, MIGRATION_0016};
-pub(crate) use repartition::{MIGRATION_0031, MIGRATION_0032};
+pub(crate) use repartition::{MIGRATION_0031, MIGRATION_0032, MIGRATION_0044};
 pub use repartition::{
     PartitionCutoverProgress, PostgresFeedPartitionCutover, PostgresFeedRepartitionPlan,
+    ScheduledPartitionCutoverPoll,
 };
 pub use retention::{RetentionPinBoundary, RetentionPinRenewal};
 pub(crate) use scope_groups::MIGRATION_0028;
@@ -239,44 +240,7 @@ impl PostgresFeedStore {
         let mut tx = self.transaction().await?;
         let mut current = lock_consumer(&mut tx, consumer).await?;
         self.verify_timeline(&current.cursor)?;
-        if current.registration.status == ConsumerStatus::Rebuilding {
-            return Err(FeedError::InvalidStatusTransition);
-        }
-        if current.bootstrap_snapshot.is_some() && next != ConsumerStatus::Disabled {
-            return Err(FeedError::InvalidStatusTransition);
-        }
-        if current.registration.status != expected {
-            return Err(FeedError::CheckpointConflict);
-        }
-        if !matches!(
-            next,
-            ConsumerStatus::Active
-                | ConsumerStatus::Lagging
-                | ConsumerStatus::Paused
-                | ConsumerStatus::Failed
-                | ConsumerStatus::Disabled
-        ) {
-            return Err(FeedError::InvalidStatusTransition);
-        }
-        current.registration.status = expected.transition(next)?;
-        if expected != next {
-            sqlx::query(
-                "UPDATE aequora_feed_consumers SET registration=$2,worker_id=NULL,expires_ms=NULL
-                 WHERE consumer_id=$1",
-            )
-            .bind(consumer.as_uuid())
-            .bind(encode(&current.registration)?)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_error)?;
-            if next == ConsumerStatus::Disabled {
-                sqlx::query("DELETE FROM aequora_feed_retention_pins WHERE consumer_id=$1")
-                    .bind(consumer.as_uuid())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db_error)?;
-            }
-        }
+        apply_consumer_status(&mut tx, &mut current, expected, next).await?;
         tx.commit().await.map_err(db_error)
     }
 
@@ -568,6 +532,68 @@ impl ConsumerStore for PostgresFeedStore {
         }
         tx.commit().await.map_err(db_error)
     }
+}
+
+async fn apply_consumer_status(
+    tx: &mut Transaction<'_, Postgres>,
+    current: &mut ConsumerRow,
+    expected: ConsumerStatus,
+    next: ConsumerStatus,
+) -> Result<(), FeedError> {
+    if current.registration.status == ConsumerStatus::Rebuilding {
+        return Err(FeedError::InvalidStatusTransition);
+    }
+    if current.bootstrap_snapshot.is_some() && next != ConsumerStatus::Disabled {
+        return Err(FeedError::InvalidStatusTransition);
+    }
+    if current.registration.status != expected {
+        return Err(FeedError::CheckpointConflict);
+    }
+    if !matches!(
+        next,
+        ConsumerStatus::Active
+            | ConsumerStatus::Lagging
+            | ConsumerStatus::Paused
+            | ConsumerStatus::Failed
+            | ConsumerStatus::Disabled
+    ) {
+        return Err(FeedError::InvalidStatusTransition);
+    }
+    current.registration.status = expected.transition(next)?;
+    if expected != next {
+        sqlx::query(
+            "UPDATE aequora_feed_consumers SET registration=$2,worker_id=NULL,expires_ms=NULL
+                 WHERE consumer_id=$1",
+        )
+        .bind(current.cursor.consumer_id.as_uuid())
+        .bind(encode(&current.registration)?)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+        if next == ConsumerStatus::Disabled {
+            sqlx::query("DELETE FROM aequora_feed_retention_pins WHERE consumer_id=$1")
+                .bind(current.cursor.consumer_id.as_uuid())
+                .execute(&mut **tx)
+                .await
+                .map_err(db_error)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn apply_admin_pause_or_resume(
+    tx: &mut Transaction<'_, Postgres>,
+    consumer: ConsumerId,
+    pause: bool,
+) -> Result<(), FeedError> {
+    let mut current = lock_consumer(tx, consumer).await?;
+    let status = current.registration.status;
+    let next = match (pause, status) {
+        (true, ConsumerStatus::Active | ConsumerStatus::Lagging) => ConsumerStatus::Paused,
+        (false, ConsumerStatus::Paused) => ConsumerStatus::Active,
+        _ => return Err(FeedError::InvalidStatusTransition),
+    };
+    apply_consumer_status(tx, &mut current, status, next).await
 }
 
 async fn insert_consumer(
