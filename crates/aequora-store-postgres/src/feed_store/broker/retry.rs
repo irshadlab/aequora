@@ -54,7 +54,7 @@ impl BrokerRetryReview {
         )
     }
 
-    fn digest(&self) -> Result<[u8; 32], FeedError> {
+    pub(in crate::feed_store) fn digest(&self) -> Result<[u8; 32], FeedError> {
         if self.admin_operation_id.as_uuid().is_nil()
             || self.authorized_by.trim().is_empty()
             || self.proof.attempt.id.is_nil()
