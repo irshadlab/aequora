@@ -26,7 +26,8 @@ mod repartition;
 pub(crate) mod retention;
 mod scope_groups;
 pub(crate) use archive::{
-    ArchiveCompactionProof, MIGRATION_0019, MIGRATION_0020, archive_compaction_limit,
+    ArchiveCompactionProof, MIGRATION_0019, MIGRATION_0020, MIGRATION_0035,
+    archive_compaction_limit,
 };
 pub use archive::{PreparedFeedArchive, PublishedFeedArchive};
 pub use broker::{
@@ -35,8 +36,8 @@ pub use broker::{
 };
 pub(crate) use broker::{MIGRATION_0021, MIGRATION_0022, MIGRATION_0023, MIGRATION_0024};
 pub(crate) use epoch_mapping::{MIGRATION_0025, MIGRATION_0026, preserve_compacted_prefix};
-pub(crate) use ordered::MIGRATION_0033;
-pub use ordered::{OrderedScopeEvent, PostgresOrderedScopeProjection};
+pub(crate) use ordered::{MIGRATION_0033, MIGRATION_0034};
+pub use ordered::{OrderedHistoryBoundary, OrderedScopeEvent, PostgresOrderedScopeProjection};
 pub(crate) use partitions::MIGRATION_0027;
 pub use partitions::PostgresFeedPartition;
 pub use recovery::{
@@ -46,7 +47,9 @@ pub use recovery::{
 };
 pub(crate) use recovery::{MIGRATION_0011, MIGRATION_0012, MIGRATION_0014, MIGRATION_0016};
 pub(crate) use repartition::{MIGRATION_0031, MIGRATION_0032};
-pub use repartition::{PostgresFeedPartitionCutover, PostgresFeedRepartitionPlan};
+pub use repartition::{
+    PartitionCutoverProgress, PostgresFeedPartitionCutover, PostgresFeedRepartitionPlan,
+};
 pub use retention::{RetentionPinBoundary, RetentionPinRenewal};
 pub(crate) use scope_groups::MIGRATION_0028;
 pub use scope_groups::{PostgresFeedScopeCursor, PostgresFeedScopeMember};
