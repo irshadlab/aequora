@@ -94,9 +94,10 @@ impl PostgresFeedStore {
             .execute(&mut *tx).await.map_err(db_error)?;
         sqlx::query(
             "UPDATE aequora_ordered_broker_outbox SET retry_authorized=true
-             WHERE consumer_id=$1 AND position=$2",
+             WHERE consumer_id=$1 AND authority_epoch=$2 AND position=$3",
         )
         .bind(boundary.consumer_id.as_uuid())
+        .bind(number(boundary.authority_epoch.get())?)
         .bind(number(boundary.sequence.0)?)
         .execute(&mut *tx)
         .await
