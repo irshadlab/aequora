@@ -84,6 +84,34 @@ outside the filesystem/network sandbox because the sandbox forbids the `aequora-
 socket; the exact loopback test and then the complete workspace suite passed there. The refreshed
 RAG/GraphRAG index processed all 334 repository files.
 
+### PostgreSQL feed pause and resume
+
+`PostgresAdminStore` implements `AdminCommandExecutor` for `PauseConsumer` and
+`ResumeConsumer` on its scope feed. `feed_consumer_status_target` binds the tenant,
+consumer, authority epoch, and registration revision. Execution checks the exact
+executing action and durable execution audit, rejects a stale revision, and applies
+the shared feed status transition. The status, lease revocation, and completion
+receipt commit together. The cursor is preserved.
+
+Migration 45 records the revision and action receipt. `recover_feed_consumer_status`
+verifies the original receipt even when the consumer subsequently changes status.
+The live `postgres_feed` test covers stale targets, lease revocation, interruption
+after pause, resume, and exact admin recovery.
+
+### PostgreSQL maintenance state execution
+
+`PostgresAdminStore` executes `SetMaintenanceMode` against the durable maintenance
+singleton. `maintenance_target` binds the target to the current authority, epoch, and
+generation. The executor checks the exact executing action, its live plan, and the
+execution audit before applying the generation transition. Migration 46 commits the
+updated state and the original action's result receipt together.
+`recover_maintenance_completion` verifies that receipt after interruption, including
+after a later maintenance change. `postgres_admin` covers stale planning, exact replay,
+and recovery after a later generation is installed.
+
+The service host still applies this durable configuration to its runtime maintenance
+gate. Immediate emergency write fencing and deployed propagation are open.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
@@ -94,7 +122,7 @@ the fail-closed contracts before mutating endpoints are enabled.
 Hosts compose the PostgreSQL store as both store and audit sink and invoke the synchronous
 service on a blocking executor via `AdminBlockingRuntime`.
 `PostgresAdminStore::recover_feed_completion` covers reviewed resets, retention pin renewals,
-partition cutovers, broker receipt, retry and disposition actions, drained epoch rollover,
+partition cutovers, broker receipt, retry and disposition actions, drained and witnessed epoch rollover,
 and quarantine disposition and archive repair. It
 reconstructs the exact reviewed target from the committed subsystem receipt. Recovery checks
 the actor, execution audit, and postcondition and commits completion and audit together.
@@ -102,8 +130,8 @@ the actor, execution audit, and postcondition and commits completion and audit t
 evidence, then recovers from the restored receipt. The suite also interrupts prior-epoch
 broker receipt recovery, quarantine disposition, and archive repair after their receipts commit and recovers
 the admin records idempotently. Other subsystems still supply their own
-verifiers. A reviewed partition cutover can arm a durable drain before the final receipt is
-committed. The arm alone does not prove admin completion.
+verifiers. A reviewed partition cutover can atomically schedule polling when it arms the
+drain. A restarted worker can finish it. Admin completion requires the committed cutover receipt.
 Live policy application and audit export and retention integration remain open.
 
 **Environment.** Qualify the private listener, identity and privilege policy, durable audit retention,
