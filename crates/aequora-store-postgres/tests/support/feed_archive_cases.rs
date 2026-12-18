@@ -8,6 +8,10 @@ use aequora_protocol::feed::{
 use aequora_store_postgres::feed_store::{OrderedArchiveLookup, OrderedScopeEvent};
 use std::sync::Mutex;
 
+#[path = "feed_archive_quarantine_cases.rs"]
+mod quarantine_cases;
+pub(super) use quarantine_cases::verify_archive_quarantine;
+
 #[derive(Default)]
 struct Objects(Mutex<Vec<StoredObject>>);
 
