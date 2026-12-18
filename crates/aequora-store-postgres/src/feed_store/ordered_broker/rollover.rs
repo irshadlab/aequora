@@ -167,7 +167,7 @@ impl PostgresFeedStore {
             return Err(FeedError::MissingRecoveryBoundary);
         }
         let pending: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM aequora_ordered_broker_outbox WHERE consumer_id=$1 AND receipt IS NULL)",
+            "SELECT EXISTS (SELECT 1 FROM aequora_ordered_broker_outbox WHERE consumer_id=$1 AND receipt IS NULL AND disposition_operation_id IS NULL)",
         ).bind(source.consumer_id.as_uuid()).fetch_one(&mut **tx).await.map_err(db_error)?;
         if pending {
             return Err(FeedError::BrokerPublicationNotDurable);
