@@ -170,9 +170,11 @@ difference between framework behavior and completed integrations.
   historical best-effort head that never started or has exact provider fencing evidence.
   Historical attempts with unresolved delivery and consumers without skip permission remain
   blocked pending valid reconciliation. The cross-scope ordered outbox supports exact positive
-  receipt recovery. Fenced retry and cross-epoch continuation for that outbox remain open.
+  receipt recovery and reviewed fenced retry in the current epoch. Cross-epoch continuation
+  for that outbox remains open.
   Part 24 can recover reviewed single-scope broker receipt, fenced retry, and disposition
-  actions from immutable evidence. Production fencing adapter integration remains open.
+  actions and ordered broker retry authorizations from immutable evidence. Production fencing
+  adapter integration remains open.
 - Generic CDC adapters, cross-engine local-store cutover, and the runtime multi-store registry
   remain deferred under the database interoperability spec. The per-part reports give the
   remaining host and optional feature boundaries.
@@ -228,7 +230,7 @@ difference between framework behavior and completed integrations.
   fence and preserves the cursor.
 - Part 28 adds same-sequence continuation for an opted-in consumer across a direct, durable
   authority transition. It compares a pre-transition proof of the complete retained prefix
-  before rebinding the cursor, revoking the old lease, and recording the mapping receipt.  An eligible worker claim commits continuation and the fresh lease together.
+  before rebinding the cursor, revoking the old lease, and recording the mapping receipt  An eligible worker claim commits continuation and the fresh lease together.
 - Part 28 adds paged epoch proofs and transactional compaction anchors. Older scopes
   compacted without an anchor still require reviewed recovery.
 - Part 28 extends the epoch proof in each eligible PostgreSQL checkpoint transaction
