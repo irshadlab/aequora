@@ -220,9 +220,7 @@ position. Migration 0034 preserves the timeline and ordinal of a scope's last co
 event in the same transaction as the floor advance and deletion. A new consumer can start at
 or after that proven ordinal if every event in the remaining scope suffix is numbered in the
 requested epoch. An older floor without evidence, or a requested position before the floor,
-requires recovery. Pre-numbering history, archive-backed replay of deleted events, and
-broker-ordered delivery remain open. The per-tenant ordinal still needs deployed throughput
-qualification.
+requires recovery. The per-tenant ordinal still needs deployed throughput qualification.
 
 `postgres_feed` inserts an event in one transaction, commits another scope first, then
 checks the observed commit order, projection rollback, successful retry, duplicate suppression,
@@ -233,15 +231,63 @@ Migration 0035 records the ordered positions of a fully numbered archive segment
 transaction as its archive receipt. `PostgresFeedStore::read_ordered_archived_prefix` verifies
 the object against that receipt and pairs deleted events with their original ordered positions
 and scope sequences. The original archive object format remains readable through the ordinary
-archive API. Receipts without complete order evidence fail the ordered read. The live
-`postgres_feed` suite reads the numbered segment after journal compaction. Merging archive
-fragments across scopes and committing an ordered recovery cursor remain open.
+archive API. Receipts without complete order evidence fail the ordered read.
+`verify_ordered_archive` loads a verified fragment before opening the checkpoint
+transaction. `project_ordered_scopes_with_archives` rechecks the receipt and its ordinals
+against the database in that transaction. For each scope below its retention floor, the caller
+supplies a fragment covering its next unread event. If any fragment ends below its scope's
+floor, the merge stops at the earliest such boundary. It respects the journal batch limits
+and advances the ordered and per-scope
+cursors with the SQL projection in one commit. Missing or mismatched evidence leaves the cursor
+unchanged. The consumer can return to ordinary journal reads after reaching all floors.
+
+`PostgresFeedStore::project_ordered_scopes_from_archives` supplies the lookup and checkpoint
+in one poll. The host provides trusted scope-to-source bindings, residency policy, object
+store, and total object-byte budget. The poll finds the first committed receipt ending after
+each lagging scope's offset. It verifies that receipt covers the next unread sequence,
+including when the previous poll ended inside the same object. Object reads finish before
+the checkpoint transaction, which rechecks the receipt, ordinal evidence, floors, and cursor.
+A missing binding, receipt gap, budget exhaustion, or concurrent cursor change leaves the
+checkpoint unchanged.
+
+`postgres_feed` uses automatic lookup across two compacted scopes and a live scope. It checks
+a missing source binding, a read budget failure, rollback after a projection write, resumed
+lookup within an existing object, and the return to live replay. Fragments with incomplete
+or uncaptured ordinals, creating a historical consumer below an unproven floor, and deployed
+poll scheduling remain open.
+
+### Ordered broker handoff
+
+`PostgresFeedStore::register_ordered_broker_scopes` binds a tenant, authority epoch,
+scope set, external visibility policy, and destination to a dedicated cursor.
+`checkpoint_ordered_broker_outbox` uses the same bounded journal and archive merge as the SQL
+projection. It commits one minimized publication per selected event with the ordered cursor
+and native scope offsets. A mapping error rolls back the entire checkpoint and its outbox rows.
+An ordinary SQL projection cannot move a broker cursor. Migration 36 adds the route, outbox,
+and pending-head index.
+
+`publish_next_ordered_broker_outbox` commits the oldest unresolved position's attempt marker
+before calling `BrokerAdapter`. At most one ordered event is in flight per consumer. The broker
+must durably accept the exact event before a later position can start.
+`pending_ordered_broker_outbox` exposes the head for trusted receipt lookup.
+`confirm_ordered_broker_outbox` checks exact acceptance and supports idempotent receipt replay.
+The destination must preserve accepted order on its delivery surface. An ambiguous attempt
+blocks the stream until positive receipt evidence is available.
+
+`postgres_feed` exercises mixed archive and journal ordering, rollback after a partial
+outbox write, projection and destination isolation, blocked delivery after a lost response,
+and exact receipt reconciliation before later positions. The path exercises cursor binding,
+durable effects, compacted replay, minimized visibility, and ordered dispatch
+(`AEQ-INV-FEED001`, `AEQ-INV-FEED002`, `AEQ-INV-FEED005`, `AEQ-INV-FEED006`,
+and `AEQ-INV-FEED007`).
 
 ## Remaining / Left & Environment Gates
 
 PostgreSQL admin recovery verifies the original reviewed target using the committed snapshot,
-replay, skip, or retention pin receipt. It uses historical execution evidence, so later cursor
-movement does not trigger the subsystem action again.
+replay, skip, retention pin, cutover, or single-scope broker receipt. The broker recovery path
+recognizes reviewed prior-epoch confirmation, fenced retry authorization, and historical
+disposition. This uses historical execution evidence, so later cursor movement does not
+trigger the subsystem action again.
 [Part 24 admin report](operational-control-plane-admin-api-completion.md)
 
 **Repository and adapter integration.** Applications supply trusted authorization, scope bindings,
@@ -250,7 +296,7 @@ and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebui
 Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-archive-backed, pre-numbering, and broker-ordered delivery, multi-tenant groups, deployment scheduling for drain and cutover,
+pre-numbering ordered replay, multi-tenant groups, deployment scheduling for drain and cutover,
 recovery of quarantines outside the retained suffix, and deployment integration for retention
 reviews remain open.
 Scopes whose prefix was deleted before a
@@ -264,7 +310,8 @@ evidence. Prior-epoch publications without an approved terminal disposition rema
 block later publication. Destinations and reviewers must supply exact evidence when a previous
 attempt may have reached the broker. The internal archive API requires a host-authorized immutable
 object store, retention policy, and residency controls. Host scheduling for archive replay
-and compaction remains open. External delivery uses the minimized
+and compaction remains open. The cross-scope ordered outbox still needs reviewed fenced retries
+and epoch rollover. External delivery uses the minimized
 integration-event contract. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority.
 
