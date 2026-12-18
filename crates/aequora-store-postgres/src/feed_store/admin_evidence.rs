@@ -21,32 +21,7 @@ pub(crate) async fn verifies_feed_completion(
         return Ok(false);
     }
     let operation = record.action.admin_operation_id.as_uuid();
-    let broker_receipt_query = match target.kind.as_str() {
-        "consumer-broker-receipt-recovery" => Some(
-            "SELECT c.tenant_id,b.consumer_id,b.recovery_digest FROM aequora_feed_broker_outbox b
-             JOIN aequora_feed_consumers c USING (consumer_id)
-             WHERE b.recovery_operation_id=$1 AND b.receipt IS NOT NULL",
-        ),
-        "consumer-broker-retry" => Some(
-            "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_feed_broker_retry_reviews r
-             JOIN aequora_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
-        ),
-        "consumer-ordered-broker-rollover" => Some(
-            "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_ordered_broker_rollovers r
-             JOIN aequora_ordered_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
-        ),
-        "consumer-ordered-broker-retry" => Some(
-            "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_ordered_broker_retry_reviews r
-             JOIN aequora_ordered_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
-        ),
-        "consumer-broker-prior-epoch-skip" => Some(
-            "SELECT c.tenant_id,b.consumer_id,b.disposition_digest FROM aequora_feed_broker_outbox b
-             JOIN aequora_feed_consumers c USING (consumer_id)
-             WHERE b.disposition_operation_id=$1 AND b.disposition_review IS NOT NULL",
-        ),
-        _ => None,
-    };
-    if let Some(query) = broker_receipt_query {
+    if let Some(query) = broker_receipt_query(&target.kind) {
         let receipt: Option<(Uuid, Uuid, Vec<u8>)> = sqlx::query_as(query)
             .bind(operation)
             .fetch_optional(pool)
@@ -110,6 +85,39 @@ pub(crate) async fn verifies_feed_completion(
         return Ok(false);
     };
     reset_receipt_matches(&row, record, target)
+}
+
+fn broker_receipt_query(kind: &str) -> Option<&'static str> {
+    match kind {
+        "consumer-broker-receipt-recovery" => Some(
+            "SELECT c.tenant_id,b.consumer_id,b.recovery_digest FROM aequora_feed_broker_outbox b
+             JOIN aequora_feed_consumers c USING (consumer_id)
+             WHERE b.recovery_operation_id=$1 AND b.receipt IS NOT NULL",
+        ),
+        "consumer-broker-retry" => Some(
+            "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_feed_broker_retry_reviews r
+             JOIN aequora_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
+        ),
+        "consumer-ordered-broker-prior-receipt" => Some(
+            "SELECT c.tenant_id,b.consumer_id,b.recovery_digest FROM aequora_ordered_broker_outbox b
+             JOIN aequora_ordered_feed_consumers c USING (consumer_id)
+             WHERE b.recovery_operation_id=$1 AND b.receipt IS NOT NULL",
+        ),
+        "consumer-ordered-broker-rollover" => Some(
+            "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_ordered_broker_rollovers r
+             JOIN aequora_ordered_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
+        ),
+        "consumer-ordered-broker-retry" => Some(
+            "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_ordered_broker_retry_reviews r
+             JOIN aequora_ordered_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
+        ),
+        "consumer-broker-prior-epoch-skip" => Some(
+            "SELECT c.tenant_id,b.consumer_id,b.disposition_digest FROM aequora_feed_broker_outbox b
+             JOIN aequora_feed_consumers c USING (consumer_id)
+             WHERE b.disposition_operation_id=$1 AND b.disposition_review IS NOT NULL",
+        ),
+        _ => None,
+    }
 }
 
 fn reset_receipt_matches(
