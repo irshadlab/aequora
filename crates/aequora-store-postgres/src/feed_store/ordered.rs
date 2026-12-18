@@ -4,7 +4,7 @@ use aequora_protocol::feed::{
     ChangeFeedEvent, ConsumerBootstrapMode, ConsumerCursor, ConsumerId, ConsumerOrderingPolicy,
     ConsumerRegistration, ConsumerRetentionPolicy, FeedError,
 };
-use aequora_types::{Sequence, SyncScopeId, TenantId};
+use aequora_types::{AuthorityEpoch, AuthorityId, Sequence, SyncScopeId, TenantId};
 use async_trait::async_trait;
 use sqlx::{Postgres, Row, Transaction, types::Uuid};
 use std::collections::BTreeMap;
@@ -55,12 +55,28 @@ CREATE TABLE aequora_ordered_feed_scopes (
 );
 ";
 
+pub(crate) const MIGRATION_0034: &str = r"
+ALTER TABLE aequora_journal_floors
+    ADD COLUMN ordered_authority_id uuid,
+    ADD COLUMN ordered_epoch bigint CHECK (ordered_epoch > 0),
+    ADD COLUMN ordered_position bigint CHECK (ordered_position > 0),
+    ADD CHECK (num_nonnulls(ordered_authority_id,ordered_epoch,ordered_position) IN (0,3));
+";
+
 /// One event in authority commit order, with its original scope and scope sequence intact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrderedScopeEvent {
     pub position: Sequence,
     pub scope: SyncScopeId,
     pub event: ChangeFeedEvent,
+}
+
+/// Explicit starting position in one authority timeline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OrderedHistoryBoundary {
+    pub authority_id: AuthorityId,
+    pub authority_epoch: AuthorityEpoch,
+    pub after: Sequence,
 }
 
 /// Applies bounded internal projection work using the checkpoint transaction.
@@ -82,6 +98,38 @@ impl PostgresFeedStore {
         tenant: TenantId,
         scopes: &[SyncScopeId],
     ) -> Result<Sequence, FeedError> {
+        self.register_ordered_at(registration, tenant, scopes, None)
+            .await
+    }
+
+    /// Starts ordered replay after a position in the current authority epoch.
+    ///
+    /// Every compacted scope must prove its floor is at or before the requested position.
+    /// The remaining journal must be complete and numbered in that epoch.
+    /// A nonzero position requires explicit permission to omit the preceding history.
+    pub async fn register_ordered_scopes_from(
+        &self,
+        registration: &ConsumerRegistration,
+        tenant: TenantId,
+        scopes: &[SyncScopeId],
+        boundary: OrderedHistoryBoundary,
+    ) -> Result<Sequence, FeedError> {
+        if boundary.authority_id != self.authority.authority_id
+            || boundary.authority_epoch != self.authority.epoch
+        {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        self.register_ordered_at(registration, tenant, scopes, Some(boundary.after))
+            .await
+    }
+
+    async fn register_ordered_at(
+        &self,
+        registration: &ConsumerRegistration,
+        tenant: TenantId,
+        scopes: &[SyncScopeId],
+        after: Option<Sequence>,
+    ) -> Result<Sequence, FeedError> {
         if !(2..=64).contains(&scopes.len())
             || scopes
                 .iter()
@@ -92,11 +140,19 @@ impl PostgresFeedStore {
             return Err(FeedError::InvalidPartitioning);
         }
         if registration.ordering != ConsumerOrderingPolicy::Global
-            || registration.bootstrap != ConsumerBootstrapMode::CurrentOnly
             || registration.retention != ConsumerRetentionPolicy::BestEffort
-            || !registration.authorization.can_skip_history
         {
             return Err(FeedError::OrderingViolation);
+        }
+        match after {
+            None if registration.bootstrap == ConsumerBootstrapMode::CurrentOnly
+                && registration.authorization.can_skip_history => {}
+            Some(after)
+                if registration.bootstrap == ConsumerBootstrapMode::FromBeginning
+                    && registration.authorization.can_historical_replay
+                    && (after == Sequence(0) || registration.authorization.can_skip_history) => {}
+            None => return Err(FeedError::OrderingViolation),
+            Some(_) => return Err(FeedError::ReplayDenied),
         }
         for &scope in scopes {
             verify_registration(registration, tenant, scope)?;
@@ -115,6 +171,10 @@ impl PostgresFeedStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(db_error)?;
+        let position = after.map_or(Ok(head), |position| number(position.0))?;
+        if position > head {
+            return Err(FeedError::CursorAheadOfAuthority);
+        }
         let id = registration.consumer_id.as_uuid();
         let inserted = sqlx::query(
             "INSERT INTO aequora_ordered_feed_consumers VALUES ($1,$2,$3,$4,$5,$6)
@@ -124,7 +184,7 @@ impl PostgresFeedStore {
         .bind(tenant.as_uuid())
         .bind(authority)
         .bind(epoch)
-        .bind(head)
+        .bind(position)
         .bind(encode(registration)?)
         .execute(&mut *tx)
         .await
@@ -132,18 +192,28 @@ impl PostgresFeedStore {
         if inserted.rows_affected() != 1 {
             return Err(FeedError::ConsumerIdentityReused);
         }
+        let cursor = ConsumerCursor {
+            consumer_id: registration.consumer_id,
+            authority_id: self.authority.authority_id,
+            authority_epoch: self.authority.epoch,
+            sequence: Sequence(unsigned(position)?),
+        };
         for &scope in scopes {
-            let (_, scope_head) = journal::bounds(&mut tx, tenant, scope).await?;
+            let scope_offset = if after.is_some() {
+                historical_scope_offset(&mut tx, tenant, scope, cursor).await?
+            } else {
+                number(journal::bounds(&mut tx, tenant, scope).await?.1.0)?
+            };
             sqlx::query("INSERT INTO aequora_ordered_feed_scopes VALUES ($1,$2,$3)")
                 .bind(id)
                 .bind(scope.as_uuid())
-                .bind(number(scope_head.0)?)
+                .bind(scope_offset)
                 .execute(&mut *tx)
                 .await
                 .map_err(db_error)?;
         }
         tx.commit().await.map_err(db_error)?;
-        Ok(Sequence(unsigned(head)?))
+        Ok(Sequence(unsigned(position)?))
     }
 
     /// Reads the durable ordered position for retry after an ambiguous projection response.
@@ -239,6 +309,56 @@ impl PostgresFeedStore {
         tx.commit().await.map_err(db_error)?;
         Ok(next)
     }
+}
+
+async fn historical_scope_offset(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    cursor: ConsumerCursor,
+) -> Result<i64, FeedError> {
+    let (floor, head) = journal::bounds(tx, tenant, scope).await?;
+    let position = number(cursor.sequence.0)?;
+    let authority = cursor.authority_id.as_uuid();
+    let epoch = number(cursor.authority_epoch.get())?;
+    let floor_value = number(floor.0)?;
+    if floor.0 != 0 {
+        let precedes: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM aequora_journal_floors
+             WHERE tenant_id=$1 AND scope_id=$2 AND minimum_cursor=$3
+               AND ordered_authority_id=$4 AND ordered_epoch=$5 AND ordered_position<=$6)",
+        )
+        .bind(tenant.as_uuid())
+        .bind(scope.as_uuid())
+        .bind(floor_value)
+        .bind(authority)
+        .bind(epoch)
+        .bind(position)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?;
+        if !precedes {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+    }
+    let (captured, offset): (i64, Option<i64>) = sqlx::query_as(
+        "SELECT count(*),max(sequence) FILTER (WHERE feed_order<=$5)
+         FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND authority_id=$3
+           AND authority_epoch=$4 AND feed_order IS NOT NULL AND sequence>$6",
+    )
+    .bind(tenant.as_uuid())
+    .bind(scope.as_uuid())
+    .bind(authority)
+    .bind(epoch)
+    .bind(position)
+    .bind(floor_value)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    if Some(unsigned(captured)?) != head.0.checked_sub(floor.0) {
+        return Err(FeedError::MissingRecoveryBoundary);
+    }
+    Ok(offset.unwrap_or(floor_value))
 }
 
 async fn read_prefix(
