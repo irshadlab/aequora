@@ -73,6 +73,21 @@ CREATE TABLE aequora_ordered_broker_rollovers (
 );
 ";
 
+pub(crate) const MIGRATION_0039: &str = r"
+ALTER TABLE aequora_ordered_broker_outbox ADD COLUMN recovery_operation_id uuid
+    REFERENCES aequora_admin_operations(operation_id);
+ALTER TABLE aequora_ordered_broker_outbox ADD COLUMN recovery_digest bytea;
+ALTER TABLE aequora_ordered_broker_outbox ADD CHECK (
+    (recovery_operation_id IS NULL AND recovery_digest IS NULL) OR
+    (recovery_operation_id IS NOT NULL AND recovery_digest IS NOT NULL
+        AND octet_length(recovery_digest)=32 AND receipt IS NOT NULL)
+);
+CREATE UNIQUE INDEX aequora_ordered_broker_recovery_operation
+    ON aequora_ordered_broker_outbox(recovery_operation_id) WHERE recovery_operation_id IS NOT NULL;
+";
+
+mod prior_receipt;
+pub use prior_receipt::OrderedBrokerReceiptRecovery;
 mod retry;
 mod rollover;
 pub use rollover::OrderedBrokerRollover;
@@ -407,13 +422,27 @@ impl PostgresFeedStore {
         consumer: ConsumerId,
         destination: &str,
     ) -> Result<ConsumerCursor, FeedError> {
-        let (bound, position): (String, i64) = sqlx::query_as(
-            "SELECT r.destination,c.offset_order
+        let cursor = self
+            .lock_ordered_broker_route(tx, tenant, consumer, destination)
+            .await?;
+        self.verify_timeline(&cursor)?;
+        Ok(cursor)
+    }
+
+    async fn lock_ordered_broker_route(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        tenant: TenantId,
+        consumer: ConsumerId,
+        destination: &str,
+    ) -> Result<ConsumerCursor, FeedError> {
+        let (bound, epoch, position): (String, i64, i64) = sqlx::query_as(
+            "SELECT r.destination,c.authority_epoch,c.offset_order
              FROM aequora_ordered_feed_consumers c JOIN aequora_ordered_broker_routes r USING (consumer_id)
-             WHERE c.tenant_id=$1 AND c.consumer_id=$2 AND c.authority_id=$3 AND c.authority_epoch=$4
+             WHERE c.tenant_id=$1 AND c.consumer_id=$2 AND c.authority_id=$3
              FOR UPDATE OF c",
         ).bind(tenant.as_uuid()).bind(consumer.as_uuid())
-            .bind(self.authority.authority_id.as_uuid()).bind(number(self.authority.epoch.get())?)
+            .bind(self.authority.authority_id.as_uuid())
             .fetch_optional(&mut **tx).await.map_err(db_error)?
             .ok_or(FeedError::MissingRecoveryBoundary)?;
         if bound != destination {
@@ -422,7 +451,8 @@ impl PostgresFeedStore {
         Ok(ConsumerCursor {
             consumer_id: consumer,
             authority_id: self.authority.authority_id,
-            authority_epoch: self.authority.epoch,
+            authority_epoch: AuthorityEpoch::new(unsigned(epoch)?)
+                .map_err(|_| FeedError::WrongEpochOrOrder)?,
             sequence: Sequence(unsigned(position)?),
         })
     }
