@@ -19,6 +19,7 @@ mod archive;
 mod broker;
 mod epoch_mapping;
 mod journal;
+mod ordered;
 mod partitions;
 mod recovery;
 mod repartition;
@@ -34,6 +35,8 @@ pub use broker::{
 };
 pub(crate) use broker::{MIGRATION_0021, MIGRATION_0022, MIGRATION_0023, MIGRATION_0024};
 pub(crate) use epoch_mapping::{MIGRATION_0025, MIGRATION_0026, preserve_compacted_prefix};
+pub(crate) use ordered::MIGRATION_0033;
+pub use ordered::{OrderedScopeEvent, PostgresOrderedScopeProjection};
 pub(crate) use partitions::MIGRATION_0027;
 pub use partitions::PostgresFeedPartition;
 pub use recovery::{
