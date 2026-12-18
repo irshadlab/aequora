@@ -22,6 +22,8 @@ mod journal;
 mod ordered;
 mod ordered_broker;
 mod partitions;
+mod quarantine_recovery;
+pub(crate) use quarantine_recovery::MIGRATION_0040;
 mod recovery;
 mod repartition;
 pub(crate) mod retention;
@@ -531,24 +533,29 @@ impl ConsumerStore for PostgresFeedStore {
             Some(record.sequence),
         )
         .await?;
-        if !batch.events.iter().any(|event| {
-            event.sequence == record.sequence
-                && event.event_id == record.event_id
-                && event.payload_digest == record.payload_digest
-        }) {
-            return Err(FeedError::EventIdentityMismatch);
-        }
+        let source = batch
+            .events
+            .iter()
+            .find(|event| {
+                event.sequence == record.sequence
+                    && event.event_id == record.event_id
+                    && event.payload_digest == record.payload_digest
+            })
+            .ok_or(FeedError::EventIdentityMismatch)?;
         if !lease.is_active(database_now(&mut tx).await?) {
             return Err(FeedError::StaleWorker);
         }
         let changed = sqlx::query(
-            "INSERT INTO aequora_feed_quarantine (consumer_id,event_id,record) VALUES ($1,$2,$3)
-             ON CONFLICT(consumer_id,event_id) DO UPDATE SET record=EXCLUDED.record
-             WHERE aequora_feed_quarantine.record=EXCLUDED.record",
+            "INSERT INTO aequora_feed_quarantine (consumer_id,event_id,record,source_epoch) VALUES ($1,$2,$3,$4)
+             ON CONFLICT(consumer_id,event_id) DO UPDATE SET source_epoch=EXCLUDED.source_epoch
+             WHERE aequora_feed_quarantine.record=EXCLUDED.record
+               AND (aequora_feed_quarantine.source_epoch IS NULL
+                    OR aequora_feed_quarantine.source_epoch=EXCLUDED.source_epoch)",
         )
         .bind(record.consumer_id.as_uuid())
         .bind(record.event_id.as_uuid())
         .bind(encode(&record)?)
+        .bind(number(source.authority_epoch.get())?)
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
