@@ -76,7 +76,7 @@ retry for current-epoch attempts with verified non-delivery, reviewed historical
 and paged epoch continuation with compaction anchors, automatic checkpoint attestations,
 per-entity partitioning within a scope, unordered same-tenant scope groups, and ordered
 cross-scope broker handoff over archived and retained events with reviewed same-epoch fenced
-retry. Production throughput,
+retry and reviewed rollover of drained routes. Production throughput,
 deployed poll scheduling, and broker qualification remain open.
 The [supply-chain report](supply-chain-governance-completion.md) records the current lockfile
 audit and the open bundled SQLite advisory.
