@@ -118,7 +118,7 @@ fn review_receipt_query(kind: &str) -> Option<&'static str> {
              JOIN aequora_ordered_feed_consumers c USING (consumer_id)
              WHERE b.recovery_operation_id=$1 AND b.receipt IS NOT NULL",
         ),
-        "consumer-ordered-broker-rollover" => Some(
+        "consumer-ordered-broker-rollover" | "consumer-ordered-broker-witnessed-rollover" => Some(
             "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_ordered_broker_rollovers r
              JOIN aequora_ordered_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
         ),
