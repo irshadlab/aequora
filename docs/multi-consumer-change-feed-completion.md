@@ -274,9 +274,19 @@ must durably accept the exact event before a later position can start.
 The destination must preserve accepted order on its delivery surface. An ambiguous attempt
 blocks the stream until positive receipt evidence is available.
 
+For a destination that implements `FencedBrokerAdapter`,
+`publish_next_fenced_ordered_broker_outbox` commits a fresh attempt ID before provider I/O.
+`pending_fenced_ordered_broker_attempt` exposes the attempt for reconciliation.
+`authorize_fenced_ordered_broker_retry` requires independently approved proof of permanent
+non-delivery for that exact attempt, under `BrokerRetryReview::ordered_admin_target`.
+Migration 37 stores the attempt and review evidence. The retry keeps the original position
+and manifest. Exact review replay cannot authorize another send, and stale attempt receipts
+cannot resolve the head. Part 24 can recover admin completion from the committed review.
+
 `postgres_feed` exercises mixed archive and journal ordering, rollback after a partial
 outbox write, projection and destination isolation, blocked delivery after a lost response,
-and exact receipt reconciliation before later positions. The path exercises cursor binding,
+exact receipt reconciliation before later positions, and reviewed fenced retry with
+replacement-attempt confirmation and stale-receipt rejection. The path exercises cursor binding,
 durable effects, compacted replay, minimized visibility, and ordered dispatch
 (`AEQ-INV-FEED001`, `AEQ-INV-FEED002`, `AEQ-INV-FEED005`, `AEQ-INV-FEED006`,
 and `AEQ-INV-FEED007`).
@@ -310,8 +320,7 @@ evidence. Prior-epoch publications without an approved terminal disposition rema
 block later publication. Destinations and reviewers must supply exact evidence when a previous
 attempt may have reached the broker. The internal archive API requires a host-authorized immutable
 object store, retention policy, and residency controls. Host scheduling for archive replay
-and compaction remains open. The cross-scope ordered outbox still needs reviewed fenced retries
-and epoch rollover. External delivery uses the minimized
+and compaction remains open. The cross-scope ordered outbox still needs epoch rollover. External delivery uses the minimized
 integration-event contract. Recovery can replace state from a verified snapshot in the
 current epoch of the same authority.
 
