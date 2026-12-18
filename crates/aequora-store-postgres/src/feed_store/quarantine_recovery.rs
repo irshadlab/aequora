@@ -17,6 +17,13 @@ ALTER TABLE aequora_feed_quarantine ADD COLUMN rebuild_plan_id uuid
 ALTER TABLE aequora_feed_quarantine ADD CHECK (rebuild_plan_id IS NULL OR source_epoch IS NOT NULL);
 ";
 
+mod disposition;
+mod repair;
+pub(crate) use disposition::MIGRATION_0042;
+pub use disposition::QuarantineDisposition;
+pub(crate) use repair::MIGRATION_0043;
+pub use repair::{PostgresQuarantineRepair, QuarantineRepair};
+
 impl PostgresFeedStore {
     /// Marks a quarantine record covered by a reviewed rebuild as resolved, even after compaction.
     /// This records the original rebuild receipt and preserves the consumer cursor.
@@ -35,7 +42,7 @@ impl PostgresFeedStore {
         let id = consumer.as_uuid();
         let event_id = event.as_uuid();
         let row = sqlx::query(
-            "SELECT record,source_epoch,rebuild_plan_id FROM aequora_feed_quarantine
+            "SELECT record,source_epoch,rebuild_plan_id,repair_operation_id FROM aequora_feed_quarantine
              WHERE consumer_id=$1 AND event_id=$2 FOR UPDATE",
         )
         .bind(id)
@@ -50,6 +57,13 @@ impl PostgresFeedStore {
         record.validate()?;
         if record.consumer_id != consumer || record.event_id != event {
             return Err(FeedError::EventIdentityMismatch);
+        }
+        if row
+            .try_get::<Option<Uuid>, _>("repair_operation_id")
+            .map_err(db_error)?
+            .is_some()
+        {
+            return Err(FeedError::CheckpointConflict);
         }
         let saved: Option<Uuid> = row.try_get("rebuild_plan_id").map_err(db_error)?;
         if let Some(saved) = saved {
