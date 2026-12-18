@@ -1,3 +1,5 @@
+#[path = "feed_quarantine_disposition_cases.rs"]
+mod disposition_cases;
 #[path = "feed_staged_cases.rs"]
 mod staged_cases;
 
@@ -62,6 +64,7 @@ pub(super) async fn verify(
     authority: AuthorityCommitContext,
 ) -> TestResult {
     verify_recovery(backend, authority).await?;
+    Box::pin(disposition_cases::verify(backend, authority)).await?;
     staged_cases::verify(backend, authority).await
 }
 
@@ -94,7 +97,7 @@ async fn verify_recovery(
     spec.consumer_id = ConsumerId::new();
     spec.bootstrap = ConsumerBootstrapMode::FromBeginning;
     let before = store.register(&spec, tenant, scope).await?;
-    let quarantined = seed_quarantine(&store, &spec, before).await?;
+    let (quarantined, _) = seed_quarantine(&store, &spec, before).await?;
     store
         .transition_status(
             before.consumer_id,
@@ -194,7 +197,7 @@ async fn seed_quarantine(
     store: &PostgresFeedStore,
     registration: &ConsumerRegistration,
     cursor: ConsumerCursor,
-) -> TestResult<ConsumerQuarantineRecord> {
+) -> TestResult<(ConsumerQuarantineRecord, ConsumerLease)> {
     let lease = store
         .claim(cursor.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
         .await?;
@@ -212,7 +215,7 @@ async fn seed_quarantine(
     store
         .quarantine(record.clone(), lease.fencing_token)
         .await?;
-    Ok(record)
+    Ok((record, lease))
 }
 
 async fn verify_quarantine_rebuild(
