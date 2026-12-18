@@ -153,7 +153,8 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         })
     }
 
-    /// Recovers a reviewed feed reset or pin renewal from its exact committed receipt.
+    /// Recovers a reviewed feed reset, pin renewal, cutover, or broker action
+    /// from its exact committed receipt.
     ///
     /// # Errors
     /// Rejects missing or mismatched evidence, an unauthorized caller, stale authority,
