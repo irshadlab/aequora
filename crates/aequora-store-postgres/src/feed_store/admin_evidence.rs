@@ -31,6 +31,10 @@ pub(crate) async fn verifies_feed_completion(
             "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_feed_broker_retry_reviews r
              JOIN aequora_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
         ),
+        "consumer-ordered-broker-rollover" => Some(
+            "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_ordered_broker_rollovers r
+             JOIN aequora_ordered_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
+        ),
         "consumer-ordered-broker-retry" => Some(
             "SELECT c.tenant_id,r.consumer_id,r.review_digest FROM aequora_ordered_broker_retry_reviews r
              JOIN aequora_ordered_feed_consumers c USING (consumer_id) WHERE r.admin_operation_id=$1",
