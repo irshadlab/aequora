@@ -10,8 +10,8 @@ use aequora_authority::admin::{
 use aequora_protocol::{
     SnapshotEntity,
     feed::{
-        ConsumerCheckpoint, ConsumerCheckpointId, ConsumerResetMode, ConsumerResetPlan,
-        ConsumerResetPlanId,
+        ConsumerCheckpoint, ConsumerCheckpointId, ConsumerQuarantineRecord, ConsumerResetMode,
+        ConsumerResetPlan, ConsumerResetPlanId, QuarantineState,
     },
 };
 use aequora_store_postgres::{
@@ -88,48 +88,13 @@ async fn verify_recovery(
     let mut spec = registration(tenant)?;
     spec.filter.operation_kinds.clear();
     spec.bootstrap = ConsumerBootstrapMode::SnapshotAndTail;
-    assert_eq!(
-        store
-            .bootstrap_snapshot(
-                &spec,
-                tenant,
-                SyncScopeId::new(),
-                snapshot.snapshot_id,
-                &SnapshotProjection { fail: false }
-            )
-            .await,
-        Err(FeedError::MissingRecoveryBoundary),
-    );
-    assert_eq!(
-        store
-            .bootstrap_snapshot(
-                &spec,
-                tenant,
-                scope,
-                snapshot.snapshot_id,
-                &SnapshotProjection { fail: true }
-            )
-            .await,
-        Err(FeedError::EffectNotDurable),
-    );
-    assert_eq!(store.cursor(spec.consumer_id).await?, None);
-    let cursor = store
-        .bootstrap_snapshot(
-            &spec,
-            tenant,
-            scope,
-            snapshot.snapshot_id,
-            &SnapshotProjection { fail: false },
-        )
-        .await?;
-    assert_eq!(cursor.sequence, Sequence(1));
-    let tail = store.scan(&spec, cursor, spec.batch).await?;
-    assert_eq!(tail.events.len(), 1);
-    assert_eq!(tail.through(), Sequence(2));
+    let cursor =
+        verify_snapshot_bootstrap(&store, &spec, tenant, scope, snapshot.snapshot_id).await?;
 
     spec.consumer_id = ConsumerId::new();
     spec.bootstrap = ConsumerBootstrapMode::FromBeginning;
     let before = store.register(&spec, tenant, scope).await?;
+    let quarantined = seed_quarantine(&store, &spec, before).await?;
     store
         .transition_status(
             before.consumer_id,
@@ -164,10 +129,126 @@ async fn verify_recovery(
             .await,
         Err(FeedError::ResetNotAuthorized)
     );
+    let rebuild = task.plan.plan_id;
     tokio::task::spawn_blocking(move || verify_reviewed_reset(&pool, authority, tenant, task))
         .await?
         .map_err(|error| -> Box<dyn std::error::Error> { error })?;
-    verify_cursor_resets(backend, authority, store, tenant, scope, cursor).await?;
+    verify_cursor_resets(backend, authority, store.clone(), tenant, scope, cursor).await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(1)).await?,
+        1
+    );
+    verify_quarantine_rebuild(backend, &store, tenant, quarantined, rebuild).await
+}
+
+async fn verify_snapshot_bootstrap(
+    store: &PostgresFeedStore,
+    spec: &ConsumerRegistration,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    snapshot: aequora_types::SnapshotId,
+) -> TestResult<ConsumerCursor> {
+    assert_eq!(
+        store
+            .bootstrap_snapshot(
+                spec,
+                tenant,
+                SyncScopeId::new(),
+                snapshot,
+                &SnapshotProjection { fail: false }
+            )
+            .await,
+        Err(FeedError::MissingRecoveryBoundary),
+    );
+    assert_eq!(
+        store
+            .bootstrap_snapshot(
+                spec,
+                tenant,
+                scope,
+                snapshot,
+                &SnapshotProjection { fail: true }
+            )
+            .await,
+        Err(FeedError::EffectNotDurable),
+    );
+    assert_eq!(store.cursor(spec.consumer_id).await?, None);
+    let cursor = store
+        .bootstrap_snapshot(
+            spec,
+            tenant,
+            scope,
+            snapshot,
+            &SnapshotProjection { fail: false },
+        )
+        .await?;
+    assert_eq!(cursor.sequence, Sequence(1));
+    let tail = store.scan(spec, cursor, spec.batch).await?;
+    assert_eq!(tail.events.len(), 1);
+    assert_eq!(tail.through(), Sequence(2));
+
+    Ok(cursor)
+}
+
+async fn seed_quarantine(
+    store: &PostgresFeedStore,
+    registration: &ConsumerRegistration,
+    cursor: ConsumerCursor,
+) -> TestResult<ConsumerQuarantineRecord> {
+    let lease = store
+        .claim(cursor.consumer_id, ConsumerWorkerId::new(), 0, 60_000)
+        .await?;
+    let batch = store.scan(registration, cursor, registration.batch).await?;
+    let first = batch.events.first().ok_or("missing quarantined event")?;
+    let record = ConsumerQuarantineRecord {
+        consumer_id: cursor.consumer_id,
+        event_id: first.event_id,
+        sequence: first.sequence,
+        error_code: "snapshot-test".to_owned(),
+        payload_digest: first.payload_digest,
+        state: QuarantineState::Pending,
+        created_at: Timestamp::default(),
+    };
+    store
+        .quarantine(record.clone(), lease.fencing_token)
+        .await?;
+    Ok(record)
+}
+
+async fn verify_quarantine_rebuild(
+    backend: &SqlxPostgresBackend,
+    store: &PostgresFeedStore,
+    tenant: TenantId,
+    quarantined: ConsumerQuarantineRecord,
+    rebuild: ConsumerResetPlanId,
+) -> TestResult {
+    let consumer = quarantined.consumer_id;
+    let event = quarantined.event_id;
+    let cursor = store.cursor(consumer).await?;
+    assert_eq!(
+        store
+            .resolve_quarantine_from_rebuild(tenant, consumer, event, ConsumerResetPlanId::new())
+            .await,
+        Err(FeedError::MissingRecoveryBoundary)
+    );
+    for _ in 0..2 {
+        store
+            .resolve_quarantine_from_rebuild(tenant, consumer, event, rebuild)
+            .await?;
+    }
+    let (bytes, saved): (Vec<u8>, uuid::Uuid) = sqlx::query_as(
+        "SELECT record,rebuild_plan_id FROM aequora_feed_quarantine WHERE consumer_id=$1 AND event_id=$2",
+    ).bind(consumer.as_uuid()).bind(event.as_uuid()).fetch_one(backend.pool()).await?;
+    let resolved: ConsumerQuarantineRecord = postcard::from_bytes(&bytes)?;
+    assert_eq!(
+        resolved,
+        ConsumerQuarantineRecord {
+            state: QuarantineState::ResolvedByRebuild,
+            ..quarantined
+        }
+    );
+    assert_eq!(saved, rebuild.as_uuid());
+    assert_eq!(store.cursor(consumer).await?, cursor);
     Ok(())
 }
 
