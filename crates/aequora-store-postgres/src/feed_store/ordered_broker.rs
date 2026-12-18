@@ -1,0 +1,351 @@
+//! Durable broker handoff for a tenant's ordered cross-scope cursor.
+
+use aequora_protocol::feed::{
+    BrokerAdapter, BrokerReceipt, ConsumerCursor, ConsumerId, ConsumerRegistration,
+    FeedBatchManifest, FeedError, IntegrationEvent,
+};
+use aequora_types::{Sequence, SyncScopeId, TenantId};
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
+
+use super::ordered::OrderedEffect;
+use super::{
+    OrderedArchiveLookup, OrderedHistoryBoundary, OrderedScopeEvent, PendingBrokerPublication,
+    PostgresFeedStore, db_error, number, unsigned,
+};
+
+pub(crate) const MIGRATION_0036: &str = r"
+CREATE TABLE aequora_ordered_broker_routes (
+    consumer_id uuid PRIMARY KEY REFERENCES aequora_ordered_feed_consumers,
+    destination text NOT NULL CHECK (octet_length(destination) BETWEEN 1 AND 256)
+);
+CREATE TABLE aequora_ordered_broker_outbox (
+    consumer_id uuid NOT NULL REFERENCES aequora_ordered_broker_routes,
+    position bigint NOT NULL CHECK (position > 0),
+    payload bytea NOT NULL CHECK (octet_length(payload) <= 1048576),
+    digest bytea NOT NULL CHECK (octet_length(digest)=32),
+    attempting boolean NOT NULL DEFAULT false,
+    receipt bytea CHECK (octet_length(receipt) <= 65536),
+    PRIMARY KEY (consumer_id,position),
+    CHECK (receipt IS NULL OR attempting)
+);
+CREATE INDEX aequora_ordered_broker_pending
+    ON aequora_ordered_broker_outbox (consumer_id,position) WHERE receipt IS NULL;
+";
+
+/// Maps one selected source event to an authorized minimized payload.
+/// The mapper runs inside the ordered checkpoint transaction and must never perform I/O.
+pub type OrderedBrokerMapper<'a> =
+    dyn Fn(&OrderedScopeEvent) -> Result<IntegrationEvent, FeedError> + Send + Sync + 'a;
+
+pub(super) async fn stage_ordered_publications(
+    tx: &mut Transaction<'_, Postgres>,
+    cursor: ConsumerCursor,
+    policy: &ConsumerRegistration,
+    entries: &[OrderedScopeEvent],
+    mapper: &OrderedBrokerMapper<'_>,
+) -> Result<(), FeedError> {
+    let mut total = 0usize;
+    for entry in entries {
+        let event = mapper(entry)?;
+        event.validate(policy)?;
+        if event.event_id != entry.event.event_id
+            || event.tenant_id != entry.event.tenant_id
+            || event.visibility != policy.visibility
+        {
+            return Err(FeedError::VisibilityDenied);
+        }
+        if event.minimized_payload.len() > super::broker::MAX_PUBLICATION_BYTES {
+            return Err(FeedError::LimitExceeded("ordered broker payload"));
+        }
+        let source = postcard::to_allocvec(&(
+            cursor.authority_id,
+            entry.scope,
+            entry.event.sequence,
+            entry.event.payload_digest,
+            &event,
+        ))
+        .map_err(|_| FeedError::EffectNotDurable)?;
+        let manifest = FeedBatchManifest {
+            consumer_id: cursor.consumer_id,
+            authority_epoch: cursor.authority_epoch,
+            start_sequence: entry.position,
+            end_sequence: entry.position,
+            root_digest: blake3::derive_key("aequora/feed-ordered-broker/v1", &source),
+        };
+        let payload =
+            postcard::to_allocvec(&(&manifest, &event)).map_err(|_| FeedError::EffectNotDurable)?;
+        total = total
+            .checked_add(payload.len())
+            .ok_or(FeedError::ArithmeticOverflow)?;
+        if payload.len() > super::broker::MAX_PUBLICATION_BYTES || total > policy.batch.max_bytes {
+            return Err(FeedError::LimitExceeded("ordered broker payload"));
+        }
+        sqlx::query(
+            "INSERT INTO aequora_ordered_broker_outbox
+                     (consumer_id,position,payload,digest) VALUES ($1,$2,$3,$4)",
+        )
+        .bind(cursor.consumer_id.as_uuid())
+        .bind(number(entry.position.0)?)
+        .bind(&payload)
+        .bind(blake3::hash(&payload).as_bytes().as_slice())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+impl PostgresFeedStore {
+    /// Binds a new cross-scope consumer to one broker route and authority epoch.
+    /// Historical registration requires the same explicit permissions as internal replay.
+    pub async fn register_ordered_broker_scopes(
+        &self,
+        registration: &ConsumerRegistration,
+        tenant: TenantId,
+        scopes: &[SyncScopeId],
+        boundary: Option<OrderedHistoryBoundary>,
+        destination: &str,
+    ) -> Result<Sequence, FeedError> {
+        if destination.trim().is_empty() || destination.len() > 256 || destination.contains('\0') {
+            return Err(FeedError::InvalidRegistration("broker destination"));
+        }
+        if boundary.is_some_and(|boundary| {
+            boundary.authority_id != self.authority.authority_id
+                || boundary.authority_epoch != self.authority.epoch
+        }) {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        self.register_ordered_at(
+            registration,
+            tenant,
+            scopes,
+            boundary.map(|boundary| boundary.after),
+            Some(destination),
+        )
+        .await
+    }
+
+    /// Queues minimized events and moves the cross-scope checkpoint atomically.
+    /// An optional bounded archive lookup supplies compacted positions.
+    pub async fn checkpoint_ordered_broker_outbox(
+        &self,
+        tenant: TenantId,
+        consumer: ConsumerId,
+        expected: Sequence,
+        lookup: Option<OrderedArchiveLookup<'_>>,
+        mapper: &OrderedBrokerMapper<'_>,
+    ) -> Result<Sequence, FeedError> {
+        let archives = if let Some(lookup) = lookup {
+            self.load_ordered_archives(tenant, consumer, expected, lookup)
+                .await?
+        } else {
+            Vec::new()
+        };
+        self.checkpoint_ordered_scopes(
+            tenant,
+            consumer,
+            expected,
+            &archives,
+            OrderedEffect::Broker(mapper),
+        )
+        .await
+    }
+
+    /// Reads the oldest unresolved publication for trusted receipt reconciliation.
+    pub async fn pending_ordered_broker_outbox(
+        &self,
+        tenant: TenantId,
+        consumer: ConsumerId,
+        destination: &str,
+    ) -> Result<Option<PendingBrokerPublication>, FeedError> {
+        let mut tx = self.transaction().await?;
+        let cursor = self
+            .lock_ordered_broker(&mut tx, tenant, consumer, destination)
+            .await?;
+        let pending = load_head(&mut tx, cursor)
+            .await?
+            .map(|head| PendingBrokerPublication {
+                cursor: head.cursor,
+                destination: destination.to_owned(),
+                manifest: head.manifest,
+                event_ids: vec![head.event.event_id],
+                attempting: head.attempting,
+            });
+        tx.commit().await.map_err(db_error)?;
+        Ok(pending)
+    }
+
+    /// Starts only the oldest unresolved position. An ambiguous send blocks all later
+    /// publications until a trusted host reconciles its receipt. No implicit retry occurs.
+    pub async fn publish_next_ordered_broker_outbox(
+        &self,
+        tenant: TenantId,
+        consumer: ConsumerId,
+        destination: &str,
+        broker: &dyn BrokerAdapter,
+    ) -> Result<Option<ConsumerCursor>, FeedError> {
+        let mut tx = self.transaction().await?;
+        let cursor = self
+            .lock_ordered_broker(&mut tx, tenant, consumer, destination)
+            .await?;
+        let Some(head) = load_head(&mut tx, cursor).await? else {
+            return Ok(None);
+        };
+        if head.attempting {
+            return Err(FeedError::BrokerPublicationNotDurable);
+        }
+        sqlx::query(
+            "UPDATE aequora_ordered_broker_outbox SET attempting=true
+                     WHERE consumer_id=$1 AND position=$2",
+        )
+        .bind(consumer.as_uuid())
+        .bind(number(head.cursor.sequence.0)?)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        let receipt = broker
+            .publish(&head.manifest, std::slice::from_ref(&head.event))
+            .await?;
+        self.confirm_ordered_broker_outbox(tenant, head.cursor, destination, receipt)
+            .await?;
+        Ok(Some(head.cursor))
+    }
+
+    /// Stores exact durable receipt evidence for a previously attempted position.
+    /// A trusted host may use this after an ambiguous return from the broker.
+    pub async fn confirm_ordered_broker_outbox(
+        &self,
+        tenant: TenantId,
+        boundary: ConsumerCursor,
+        destination: &str,
+        receipt: BrokerReceipt,
+    ) -> Result<(), FeedError> {
+        self.verify_timeline(&boundary)?;
+        let mut tx = self.transaction().await?;
+        let cursor = self
+            .lock_ordered_broker(&mut tx, tenant, boundary.consumer_id, destination)
+            .await?;
+        if boundary.sequence > cursor.sequence {
+            return Err(FeedError::MissingRecoveryBoundary);
+        }
+        let row = sqlx::query(
+            "SELECT position,payload,digest,attempting,receipt
+             FROM aequora_ordered_broker_outbox WHERE consumer_id=$1 AND position=$2 FOR UPDATE",
+        )
+        .bind(boundary.consumer_id.as_uuid())
+        .bind(number(boundary.sequence.0)?)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_error)?
+        .ok_or(FeedError::MissingRecoveryBoundary)?;
+        let publication = decode_publication(&row, cursor)?;
+        if !publication.attempting {
+            return Err(FeedError::BrokerPublicationNotDurable);
+        }
+        if receipt.publication_id.len() > super::broker::MAX_PUBLICATION_ID_BYTES {
+            return Err(FeedError::LimitExceeded("broker publication ID"));
+        }
+        receipt.validate(std::slice::from_ref(&publication.event))?;
+        let bytes = super::encode(&receipt)?;
+        if let Some(saved) = row
+            .try_get::<Option<Vec<u8>>, _>("receipt")
+            .map_err(db_error)?
+        {
+            if saved != bytes {
+                return Err(FeedError::CheckpointConflict);
+            }
+        } else {
+            sqlx::query(
+                "UPDATE aequora_ordered_broker_outbox SET receipt=$3
+                         WHERE consumer_id=$1 AND position=$2",
+            )
+            .bind(boundary.consumer_id.as_uuid())
+            .bind(number(boundary.sequence.0)?)
+            .bind(bytes)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        }
+        tx.commit().await.map_err(db_error)
+    }
+
+    async fn lock_ordered_broker(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        tenant: TenantId,
+        consumer: ConsumerId,
+        destination: &str,
+    ) -> Result<ConsumerCursor, FeedError> {
+        let (bound, position): (String, i64) = sqlx::query_as(
+            "SELECT r.destination,c.offset_order
+             FROM aequora_ordered_feed_consumers c JOIN aequora_ordered_broker_routes r USING (consumer_id)
+             WHERE c.tenant_id=$1 AND c.consumer_id=$2 AND c.authority_id=$3 AND c.authority_epoch=$4
+             FOR UPDATE OF c",
+        ).bind(tenant.as_uuid()).bind(consumer.as_uuid())
+            .bind(self.authority.authority_id.as_uuid()).bind(number(self.authority.epoch.get())?)
+            .fetch_optional(&mut **tx).await.map_err(db_error)?
+            .ok_or(FeedError::MissingRecoveryBoundary)?;
+        if bound != destination {
+            return Err(FeedError::VisibilityDenied);
+        }
+        Ok(ConsumerCursor {
+            consumer_id: consumer,
+            authority_id: self.authority.authority_id,
+            authority_epoch: self.authority.epoch,
+            sequence: Sequence(unsigned(position)?),
+        })
+    }
+}
+
+struct OrderedPublication {
+    cursor: ConsumerCursor,
+    manifest: FeedBatchManifest,
+    event: IntegrationEvent,
+    attempting: bool,
+}
+
+async fn load_head(
+    tx: &mut Transaction<'_, Postgres>,
+    cursor: ConsumerCursor,
+) -> Result<Option<OrderedPublication>, FeedError> {
+    let row = sqlx::query(
+        "SELECT position,payload,digest,attempting FROM aequora_ordered_broker_outbox
+         WHERE consumer_id=$1 AND receipt IS NULL ORDER BY position LIMIT 1 FOR UPDATE",
+    )
+    .bind(cursor.consumer_id.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    row.as_ref()
+        .map(|row| decode_publication(row, cursor))
+        .transpose()
+}
+
+fn decode_publication(
+    row: &PgRow,
+    cursor: ConsumerCursor,
+) -> Result<OrderedPublication, FeedError> {
+    let payload: &[u8] = row.try_get("payload").map_err(db_error)?;
+    let digest: &[u8] = row.try_get("digest").map_err(db_error)?;
+    let sequence = Sequence(unsigned(row.try_get("position").map_err(db_error)?)?);
+    if digest != blake3::hash(payload).as_bytes() || sequence > cursor.sequence {
+        return Err(FeedError::BrokerPublicationNotDurable);
+    }
+    let ((manifest, event), rest): ((FeedBatchManifest, IntegrationEvent), _) =
+        postcard::take_from_bytes(payload).map_err(|_| FeedError::BrokerPublicationNotDurable)?;
+    if !rest.is_empty()
+        || manifest.consumer_id != cursor.consumer_id
+        || manifest.authority_epoch != cursor.authority_epoch
+        || manifest.start_sequence != sequence
+        || manifest.end_sequence != sequence
+    {
+        return Err(FeedError::BrokerPublicationNotDurable);
+    }
+    Ok(OrderedPublication {
+        cursor: ConsumerCursor { sequence, ..cursor },
+        manifest,
+        event,
+        attempting: row.try_get("attempting").map_err(db_error)?,
+    })
+}
