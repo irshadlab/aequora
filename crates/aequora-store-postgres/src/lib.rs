@@ -747,6 +747,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "ordered_feed_broker_retry",
         sql: feed_store::MIGRATION_0037,
     },
+    PostgresMigration {
+        version: 38,
+        name: "ordered_feed_broker_rollover",
+        sql: feed_store::MIGRATION_0038,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
