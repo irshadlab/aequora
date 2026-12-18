@@ -199,6 +199,27 @@ It verifies ordinary scan caps, rejection of prefetched acknowledgements, drain 
 rollback on projection failure, receipt replay, lease revocation, pin deadline preservation,
 and quarantine handoff to exactly one replacement member.
 
+## Ordered PostgreSQL scope projection
+
+Migration 0033 assigns an ordinal to each bound journal insertion in the transaction that
+publishes it. PostgreSQL serializes the ordinal allocation per tenant and authority epoch.
+The deferred trigger keeps uncommitted events invisible and rolls back the ordinal with Tx B.
+Scope sequences and original event identifiers remain intact. Epoch changes require a fresh
+reviewed starting point for ordered consumers.
+
+`PostgresFeedStore::register_ordered_scopes` starts a best-effort internal projection at
+the current committed heads of two to 64 explicitly selected scopes in one tenant.
+`project_ordered_scopes` applies a bounded prefix through `PostgresOrderedScopeProjection`
+and commits the ordered position and inspected scope offsets in the same transaction.
+`ordered_scope_position` supports restart and ambiguous-reply recovery. A stale position
+or any lost scope prefix blocks projection. Historical global ordering, archive recovery
+for ordered consumers, and broker delivery remain open. The per-tenant ordinal also needs
+deployed throughput qualification.
+
+`postgres_feed` inserts an event in one transaction, commits another scope first, then
+checks the observed commit order, projection rollback, successful retry, duplicate suppression,
+and fail-closed behavior after compaction removes an unread event.
+
 ## Remaining / Left & Environment Gates
 
 PostgreSQL admin recovery verifies the original reviewed target using the committed snapshot,
@@ -212,7 +233,7 @@ and 16 MiB. Larger initial bootstraps use the same reviewed staged path as rebui
 Each page is bounded to 256 rows and 4 MiB, with shadow
 storage and atomic pointer publication supplied by the application. Host job scheduling around
 the bounded rebuild pass,
-ordered cross-scope delivery, multi-tenant groups, deployment scheduling for drain and cutover,
+historical and broker-ordered delivery, multi-tenant groups, deployment scheduling for drain and cutover,
 recovery of quarantines outside the retained suffix, and deployment integration for retention
 reviews remain open.
 Scopes whose prefix was deleted before a
