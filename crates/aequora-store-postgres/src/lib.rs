@@ -762,6 +762,21 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "feed_quarantine_rebuild_evidence",
         sql: feed_store::MIGRATION_0040,
     },
+    PostgresMigration {
+        version: 41,
+        name: "ordered_broker_prior_disposition",
+        sql: feed_store::MIGRATION_0041,
+    },
+    PostgresMigration {
+        version: 42,
+        name: "feed_quarantine_audited_disposition",
+        sql: feed_store::MIGRATION_0042,
+    },
+    PostgresMigration {
+        version: 43,
+        name: "feed_quarantine_archive_repair",
+        sql: feed_store::MIGRATION_0043,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
@@ -1407,7 +1422,10 @@ impl SqlxPostgresBackend {
         authoritative_payload: &[u8],
     ) -> Result<CommitOutcome, StoreError> {
         validate_commit(commit)?;
-        if let Some(outcome) = prepare_commit_in_transaction(transaction, commit).await? {
+        if let Some(outcome) = prepare_commit_in_transaction(transaction, commit)
+            .await
+            .map_err(|error| error.storage)?
+        {
             return Ok(outcome);
         }
         persist_commit_in_transaction(transaction, commit, authoritative_payload, &[])
@@ -2317,11 +2335,43 @@ async fn lock_authority_for_write(
     Ok(())
 }
 
+struct CommitAttemptError {
+    storage: StoreError,
+    advisory_contention: bool,
+}
+
+impl From<StoreError> for CommitAttemptError {
+    fn from(storage: StoreError) -> Self {
+        Self {
+            storage,
+            advisory_contention: false,
+        }
+    }
+}
+
+impl CommitAttemptError {
+    fn from_advisory_lock(error: sqlx::Error) -> Self {
+        // These blocking lock statements execute before the handler or any durable writes.
+        let advisory_contention = error
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::code)
+            .is_some_and(|code| code == "55P03");
+        Self {
+            storage: postgres_error(error),
+            advisory_contention,
+        }
+    }
+
+    fn should_retry(&self) -> bool {
+        self.advisory_contention || self.storage.requires_transaction_retry()
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 async fn prepare_commit_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     commit: &CommitOperation,
-) -> Result<Option<CommitOutcome>, StoreError> {
+) -> Result<Option<CommitOutcome>, CommitAttemptError> {
     if let Some(authority) = commit.authority {
         lock_authority_for_write(transaction, authority).await?;
     } else {
@@ -2339,7 +2389,8 @@ async fn prepare_commit_in_transaction(
         if initialized {
             return Err(StoreError::leadership_lost(
                 "authoritative commit omitted the database authority fence",
-            ));
+            )
+            .into());
         }
     }
     let operation_lock_key = format!("operation:{}:{}", commit.tenant_id, commit.operation_id);
@@ -2347,7 +2398,7 @@ async fn prepare_commit_in_transaction(
         .bind(operation_lock_key)
         .execute(&mut **transaction)
         .await
-        .map_err(postgres_error)?;
+        .map_err(CommitAttemptError::from_advisory_lock)?;
     let entity_lock_key = format!(
         "entity:{}:{}:{}",
         commit.tenant_id,
@@ -2358,7 +2409,7 @@ async fn prepare_commit_in_transaction(
         .bind(entity_lock_key)
         .execute(&mut **transaction)
         .await
-        .map_err(postgres_error)?;
+        .map_err(CommitAttemptError::from_advisory_lock)?;
     if let Some(row) = sqlx::query(
         "SELECT entity_version, server_sequence, event_id, correlation_id,
                 caused_by_kind, caused_by_id, payload_digest, operation_kind
@@ -2380,7 +2431,8 @@ async fn prepare_commit_in_transaction(
         if stored_lineage != commit.operation_lineage {
             return Err(StoreError::permanent(
                 "retry changed operation lineage for an existing OperationId",
-            ));
+            )
+            .into());
         }
         let payload_digest = row
             .try_get::<Vec<u8>, _>("payload_digest")
@@ -2393,7 +2445,8 @@ async fn prepare_commit_in_transaction(
         {
             return Err(StoreError::permanent(
                 "OperationId reuse changed the canonical payload digest or operation kind",
-            ));
+            )
+            .into());
         }
         return Ok(Some(CommitOutcome::Duplicate(ack_from_row(
             commit.operation_id,
@@ -2983,15 +3036,21 @@ impl PostgresBackend for SqlxPostgresBackend {
         let transaction_started = Instant::now();
         let mut attempt = 1_u32;
         loop {
-            let result: Result<CommitOutcome, StoreError> = async {
+            let result: Result<CommitOutcome, CommitAttemptError> = async {
                 let acquire_started = Instant::now();
                 let mut transaction = self.begin_authority_transaction("BEGIN").await?;
                 self.metrics.record_pool_wait(acquire_started.elapsed());
-                if let Some(outcome) =
-                    prepare_commit_in_transaction(&mut transaction, &commit).await?
-                {
-                    transaction.commit().await.map_err(postgres_error)?;
-                    return Ok(outcome);
+                match prepare_commit_in_transaction(&mut transaction, &commit).await {
+                    Ok(Some(outcome)) => {
+                        transaction.commit().await.map_err(postgres_error)?;
+                        return Ok(outcome);
+                    }
+                    Ok(None) => {}
+                    Err(error) if error.advisory_contention => {
+                        transaction.rollback().await.map_err(postgres_error)?;
+                        return Err(error);
+                    }
+                    Err(error) => return Err(error),
                 }
                 let outcome = match self.commit_hook.apply(&mut transaction, &commit).await {
                     Ok(outcome) => outcome,
@@ -2999,7 +3058,7 @@ impl PostgresBackend for SqlxPostgresBackend {
                         transaction.rollback().await.map_err(postgres_error)?;
                         return Ok(CommitOutcome::Rejected(rejection));
                     }
-                    Err(PostgresCommitHookError::Store(error)) => return Err(error),
+                    Err(PostgresCommitHookError::Store(error)) => return Err(error.into()),
                 };
                 let acknowledgement = persist_commit_in_transaction(
                     &mut transaction,
@@ -3020,10 +3079,13 @@ impl PostgresBackend for SqlxPostgresBackend {
             .await;
             match result {
                 Err(error)
-                    if attempt < self.transaction_config.retry_limit
-                        && error.requires_transaction_retry() =>
+                    if attempt < self.transaction_config.retry_limit && error.should_retry() =>
                 {
-                    self.metrics.retry(error.reason);
+                    if error.advisory_contention {
+                        self.metrics.record_advisory_lock_retry();
+                    } else {
+                        self.metrics.retry(error.storage.reason);
+                    }
                     attempt = attempt.saturating_add(1);
                 }
                 result => {
@@ -3036,7 +3098,7 @@ impl PostgresBackend for SqlxPostgresBackend {
                             CommitOutcome::VersionChanged { .. } | CommitOutcome::Rejected(_) => {}
                         }
                     }
-                    return result;
+                    return result.map_err(|error| error.storage);
                 }
             }
         }
