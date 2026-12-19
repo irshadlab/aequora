@@ -133,6 +133,7 @@ async fn postgres_admin_persists_approval_audit_and_fences_execution() -> TestRe
         verify_maintenance(&store, &reopened, now)?;
         verify_maintenance_admin(&store, now)?;
         verify_dynamic_policy(&store, &reopened, now)?;
+        verify_policy_admin(&store, now)?;
         verify_missing_audit(&store, &executor, now)?;
         verify_interrupted_completion(&reopened, now)?;
         assert_eq!(executor.0.load(Ordering::SeqCst), 1);
@@ -260,6 +261,75 @@ fn verify_dynamic_policy(
     Ok(())
 }
 
+fn verify_policy_admin(store: &Arc<PostgresAdminStore<Blocking>>, now: u64) -> TestResult {
+    let actor = principal("policy-admin", PermissionId::ConfigUpdate, now);
+    let service = AdminService::new(store.clone(), store.clone(), store.clone());
+    let interrupt = AdminService::new(
+        store.clone(),
+        Arc::new(InterruptedAdminExecutor(store.clone())),
+        store.clone(),
+    );
+    let base = store.current_dynamic_policy()?;
+    let mut update = action(
+        actor.clone(),
+        AdminCommand::UpdateDynamicConfig {
+            target: store.dynamic_policy_target()?,
+            expected_generation: base.generation,
+            policy: DynamicPolicy::Admission {
+                max_in_flight: 32,
+                max_queue_depth: 64,
+            },
+        },
+    );
+    let plan = interrupt.plan(&actor, &update.command, now)?;
+    update.plan = Some(PlanReference {
+        plan_id: plan.plan_id,
+        action_digest: plan.action_digest,
+    });
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        interrupt.submit(update.clone(), now)
+    }));
+    match interrupted {
+        Err(panic) if panic.is::<AdminExecutionInterrupted>() => {}
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(result) => {
+            result?;
+            panic!("expected interruption after policy commit");
+        }
+    }
+    let current = store.current_dynamic_policy()?;
+    assert_eq!(Some(current.generation), base.generation.next());
+    assert_eq!(
+        store.execute(&update)?.result_code,
+        AdminResultCode::IdempotentReplay
+    );
+    assert_eq!(
+        service.plan(&actor, &update.command, now),
+        Err(AdminError::PlanStale)
+    );
+    let mut restore = action(
+        actor.clone(),
+        AdminCommand::RollbackDynamicConfig {
+            target: store.dynamic_policy_target()?,
+            expected_generation: current.generation,
+            restore_generation: base.generation,
+        },
+    );
+    let plan = service.plan(&actor, &restore.command, now)?;
+    restore.plan = Some(PlanReference {
+        plan_id: plan.plan_id,
+        action_digest: plan.action_digest,
+    });
+    assert_eq!(
+        service.submit(restore, now)?.status,
+        AdminOperationStatus::Completed
+    );
+    assert_eq!(store.current_dynamic_policy()?.policy, base.policy);
+    let recovered = store.recover_postgres_completion(update.admin_operation_id, &actor, now)?;
+    assert_eq!(recovered.status, AdminOperationStatus::Completed);
+    Ok(())
+}
+
 fn verify_maintenance(
     store: &PostgresAdminStore<Blocking>,
     reopened: &PostgresAdminStore<Blocking>,
@@ -292,7 +362,7 @@ fn verify_maintenance_admin(store: &Arc<PostgresAdminStore<Blocking>>, now: u64)
     let service = AdminService::new(store.clone(), store.clone(), store.clone());
     let interrupt = AdminService::new(
         store.clone(),
-        Arc::new(MaintenanceInterruptedExecutor(store.clone())),
+        Arc::new(InterruptedAdminExecutor(store.clone())),
         store.clone(),
     );
     let mut change = action(
@@ -311,7 +381,7 @@ fn verify_maintenance_admin(store: &Arc<PostgresAdminStore<Blocking>>, now: u64)
         interrupt.submit(change.clone(), now)
     }));
     match interrupted {
-        Err(panic) if panic.is::<MaintenanceInterrupted>() => {}
+        Err(panic) if panic.is::<AdminExecutionInterrupted>() => {}
         Err(panic) => std::panic::resume_unwind(panic),
         Ok(result) => {
             result?;
@@ -359,17 +429,17 @@ fn verify_maintenance_admin(store: &Arc<PostgresAdminStore<Blocking>>, now: u64)
     Ok(())
 }
 
-struct MaintenanceInterrupted;
-struct MaintenanceInterruptedExecutor(Arc<PostgresAdminStore<Blocking>>);
+struct AdminExecutionInterrupted;
+struct InterruptedAdminExecutor(Arc<PostgresAdminStore<Blocking>>);
 
-impl AdminCommandExecutor for MaintenanceInterruptedExecutor {
+impl AdminCommandExecutor for InterruptedAdminExecutor {
     fn safety_snapshot(&self, command: &AdminCommand) -> Result<SafetySnapshot, AdminError> {
         self.0.safety_snapshot(command)
     }
 
     fn execute(&self, action: &AdminAction) -> Result<ExecutionResult, AdminError> {
         self.0.execute(action)?;
-        std::panic::panic_any(MaintenanceInterrupted)
+        std::panic::panic_any(AdminExecutionInterrupted)
     }
 }
 
