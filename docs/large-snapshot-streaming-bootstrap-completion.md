@@ -54,6 +54,12 @@ and active feed recovery. Scheduled builds require an exact current lease and
 partition digest, and commit the snapshot root and completion evidence together.
 See [Part 24](operational-control-plane-admin-api-completion.md#snapshot-scheduling-and-logical-expiry).
 
+PostgreSQL migration 66 and Stoolap revision 10 add a reviewed device-scope
+recovery fence and exact local snapshot installation receipt. Paged and
+streaming bootstrap invoke the authenticated host receipt hook only after
+the final-page transaction. The [Part 24 report](operational-control-plane-admin-api-completion.md#reviewed-device-scope-rebootstrap)
+records the admission and recovery contracts.
+
 ## Host and deployment responsibilities
 
 A production large-bootstrap integration must still:
