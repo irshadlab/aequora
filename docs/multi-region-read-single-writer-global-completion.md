@@ -38,6 +38,10 @@ Local-first native clients still read synchronized state from their local databa
 routing primarily serves web clients, administrative APIs, server-rendered pages, search,
 analytics, and large datasets that are not locally replicated.
 
+## Durable regional drain
+
+Migration 65 adds the [Part 24 regional drain executor](operational-control-plane-admin-api-completion.md#reviewed-regional-drain-admission), with generation-bound topology, exact receipts and region-pinned and host-bound worker-region job admission fencing. The regional router and replica guard enforce monotonic drain policies across health refresh. The writer cannot be drained through this replica-admission operation.
+
 ## Deployment responsibilities
 
 Deployments map PostgreSQL WAL/LSN or a projection consumer cursor to the durable Aequora sequence,
