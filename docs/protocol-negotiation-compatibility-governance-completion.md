@@ -30,6 +30,16 @@ responsibilities behind these contracts.
 - `aequora compat show|matrix|deprecated|check-client|registry` provides bounded, payload-free,
   read-only release diagnostics.
 
+## PostgreSQL compatibility publication
+
+Migration 61 adds reviewed publication and recovery through
+[Part 24](operational-control-plane-admin-api-completion.md#postgresql-compatibility-policy-publication).
+The authority stores the host-observed fleet, exact typed policy and fleet digests,
+and immutable publication receipts. Changed or incomplete fleet observations
+block publication; the runtime policy reader validates the current observed fleet.
+Deployment-supplied fleet authentication, reload, signing and rollout scheduling
+remain required.
+
 ## Executable evidence
 
 `crates/aequora-testkit/tests/compatibility_contracts.rs` proves:
