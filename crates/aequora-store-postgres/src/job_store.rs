@@ -252,6 +252,26 @@ impl PostgresJobStore {
         let now = database_now(tx).await?;
         let job = &mut stored.job;
         let descriptor = self.descriptor(job)?;
+        let deadline_expired = job.deadline_unix_ms.is_some_and(|deadline| deadline <= now);
+        // Only a reviewed lookup-only intent can admit an external attempt past its
+        // original business deadline. The provider runner still bounds the lookup.
+        let reviewed_lookup = if deadline_expired
+            && stored.retry_override
+            && stored.requires_external_idempotency
+            && descriptor.requires_external_idempotency
+        {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM aequora_runtime_side_effect_intents
+                 WHERE tenant_id=$1 AND job_id=$2 AND lookup_only_by IS NOT NULL)",
+            )
+            .bind(job.tenant_id.as_uuid())
+            .bind(job.job_id.as_uuid())
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_error)?
+        } else {
+            false
+        };
         let recovery = epoch_recovery_action(
             stored.reviewed_epoch.or(job.created_under_epoch),
             self.authority.epoch,
@@ -272,7 +292,7 @@ impl PostgresJobStore {
                             || descriptor.requires_external_idempotency))
                 {
                     Some(JobState::Quarantined)
-                } else if job.deadline_unix_ms.is_some_and(|deadline| deadline <= now)
+                } else if (deadline_expired && !reviewed_lookup)
                     || (!stored.retry_override
                         && descriptor
                             .retry_policy
@@ -373,6 +393,13 @@ impl JobStore for PostgresJobStore {
             .map(|region| i32::from(region.get()))
             .collect::<Vec<_>>();
         let mut tx = self.transaction().await?;
+        if !crate::admin_store::worker_admission_allowed(&mut tx)
+            .await
+            .map_err(store_error)?
+        {
+            tx.commit().await.map_err(db_error)?;
+            return Ok(Vec::new());
+        }
         let now = number(database_now(&mut tx).await?)?;
         let rows = sqlx::query(
             "SELECT job.*
@@ -514,6 +541,7 @@ impl JobStore for PostgresJobStore {
             reason_code,
             now,
             self.authority.epoch,
+            Some(&self.registry),
         )
         .await?;
         tx.commit().await.map_err(db_error)
@@ -555,6 +583,23 @@ pub(crate) struct StoredJob {
     reviewed_epoch: Option<AuthorityEpoch>,
     retry_override: bool,
     result: Option<JobPayloadRef>,
+}
+
+impl StoredJob {
+    pub(crate) fn admin_fingerprint(&self) -> Result<blake3::Hash, JobStoreError> {
+        let bytes = postcard::to_allocvec(&(
+            &self.job,
+            self.fence,
+            self.lease,
+            self.requires_external_idempotency,
+            &self.wait_key,
+            self.reviewed_epoch,
+            self.retry_override,
+            &self.result,
+        ))
+        .map_err(|error| encoding_error(&error))?;
+        Ok(blake3::hash(&bytes))
+    }
 }
 
 async fn insert_row(
@@ -765,13 +810,14 @@ fn cancel(stored: &mut StoredJob) -> Result<(), JobStoreError> {
     Ok(())
 }
 
-async fn admin_transition(
+pub(crate) async fn admin_transition(
     tx: &mut Transaction<'_, Postgres>,
     stored: &mut StoredJob,
     action: AdminAction,
     reason_code: u32,
     now: u64,
     authority_epoch: AuthorityEpoch,
+    registry: Option<&JobRegistry>,
 ) -> Result<(), JobStoreError> {
     let action_name = match action {
         AdminAction::Cancel => {
@@ -779,6 +825,7 @@ async fn admin_transition(
             "cancel"
         }
         AdminAction::Retry if stored.job.state == JobState::Failed => {
+            verify_admin_retry(tx, stored, registry).await?;
             stored.job.state = JobState::Ready;
             stored.job.next_run_at_unix_ms = Some(now);
             stored.retry_override = true;
@@ -810,6 +857,36 @@ async fn admin_transition(
         }
         _ => return Err(JobStoreError::StateConflict),
     };
+    save_admin_transition(tx, stored, action_name, reason_code, now).await
+}
+
+pub(crate) async fn schedule_provider_reconciliation(
+    tx: &mut Transaction<'_, Postgres>,
+    stored: &mut StoredJob,
+    reason_code: u32,
+    now: u64,
+    authority_epoch: AuthorityEpoch,
+) -> Result<(), JobStoreError> {
+    if !matches!(stored.job.state, JobState::Failed | JobState::Quarantined)
+        || stored.lease.is_some()
+        || !stored.requires_external_idempotency
+    {
+        return Err(JobStoreError::StateConflict);
+    }
+    stored.reviewed_epoch = Some(authority_epoch);
+    stored.retry_override = true;
+    stored.job.state = JobState::Ready;
+    stored.job.next_run_at_unix_ms = Some(now);
+    save_admin_transition(tx, stored, "reconcile", reason_code, now).await
+}
+
+async fn save_admin_transition(
+    tx: &mut Transaction<'_, Postgres>,
+    stored: &mut StoredJob,
+    action_name: &str,
+    reason_code: u32,
+    now: u64,
+) -> Result<(), JobStoreError> {
     stored.job.updated_at_unix_ms = now.max(stored.job.updated_at_unix_ms);
     save(tx, stored).await?;
     sqlx::query(
@@ -826,6 +903,35 @@ async fn admin_transition(
     Ok(())
 }
 
+async fn verify_admin_retry(
+    tx: &mut Transaction<'_, Postgres>,
+    stored: &StoredJob,
+    registry: Option<&JobRegistry>,
+) -> Result<(), JobStoreError> {
+    let descriptor = registry
+        .and_then(|registry| registry.descriptor(stored.job.kind))
+        .filter(|entry| {
+            entry
+                .payload_versions
+                .contains(&stored.job.payload_schema_version)
+        })
+        .ok_or(JobStoreError::StateConflict)?;
+    if stored.requires_external_idempotency || descriptor.requires_external_idempotency {
+        return Err(JobStoreError::StateConflict);
+    }
+    let external: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM aequora_runtime_side_effect_intents WHERE job_id=$1)",
+    )
+    .bind(stored.job.job_id.as_uuid())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    if external {
+        return Err(JobStoreError::StateConflict);
+    }
+    Ok(())
+}
+
 pub(crate) async fn locked_lease(
     tx: &mut Transaction<'_, Postgres>,
     mut update: FencedUpdate,
@@ -839,7 +945,7 @@ pub(crate) async fn locked_lease(
     Ok((stored, lease, now))
 }
 
-async fn load_job(
+pub(crate) async fn load_job(
     tx: &mut Transaction<'_, Postgres>,
     job: JobId,
     tenant: Option<TenantId>,
