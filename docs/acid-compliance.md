@@ -68,6 +68,12 @@ authoritative adapter that omits a required boundary flag.
 - PostgreSQL obtains an advisory lock for `(tenant, operation_id)` before the entity advisory lock.
   The fixed operation-then-entity order serializes malformed replays and absent-row creation races
   without a lock-order cycle.
+- PostgreSQL checks the emergency and maintenance write fence after the duplicate lookup and
+  before the Tx B commit hook. The lock stays held through transaction end, so a maintenance
+  transition waits for admitted writes. Registered device bindings are also held through Tx B, so revocation cannot race an
+  admitted write. Blocked writes leave the original operation identity
+  available for retry after release. The live `postgres_feed` suite verifies both direct and
+  caller-owned Tx B paths. [Part 24 completion report](operational-control-plane-admin-api-completion.md#postgresql-maintenance-policy-and-recovery-dispatch)
 - The PostgreSQL primary/unique keys independently enforce tenant-scoped entity identity,
   operation identity, journal sequence, audit operation identity, and snapshot page identity.
 - The shared authoritative contract runs two calls with one fresh operation concurrently and
