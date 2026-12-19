@@ -634,6 +634,13 @@ pub struct BootstrapRequest {
     pub capabilities: Vec<Capability>,
 }
 
+/// Historical local evidence of an atomically installed bootstrap snapshot.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SnapshotInstallationReceipt {
+    pub snapshot_id: SnapshotId,
+    pub cursor: Cursor,
+}
+
 /// One authoritative entity in a consistent bootstrap snapshot.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SnapshotEntity {
