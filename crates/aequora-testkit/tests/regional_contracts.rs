@@ -76,6 +76,49 @@ fn router(authority_available: bool) -> Result<RegionalRouter, RegionError> {
 }
 
 #[test]
+fn durable_drain_excludes_replica_even_after_new_observation() -> Result<(), RegionError> {
+    use aequora_protocol::region::RegionalDrainPolicy;
+    let mut router = router(true)?;
+    let observation = replica(2, AuthorityEpoch::INITIAL, 20);
+    router.observe(observation.clone())?;
+    assert_eq!(
+        router.route(request(ReadConsistency::Eventual))?.target,
+        ReadTarget::RegionalReplica(observation.replica_id)
+    );
+    let policy = RegionalDrainPolicy {
+        authority_id: AuthorityId::LOCAL_DEVELOPMENT,
+        authority_epoch: AuthorityEpoch::INITIAL,
+        generation: 2,
+        regions: [RegionId::new(2)].into(),
+    };
+    let mut guard = ServerRegionalReadGuard::new(observation.clone());
+    guard.apply_drain_policy(policy.clone())?;
+    guard.update(observation.clone());
+    assert_eq!(
+        guard.authorize(request(ReadConsistency::Eventual)),
+        Err(RegionError::ReplicaUnavailable)
+    );
+    router.apply_drain_policy(&policy)?;
+    router.observe(observation)?;
+    assert_eq!(
+        router.route(request(ReadConsistency::Eventual))?.target,
+        ReadTarget::Authority
+    );
+    let rollback = RegionalDrainPolicy {
+        generation: 1,
+        regions: BTreeSet::new(),
+        ..policy.clone()
+    };
+    assert!(router.apply_drain_policy(&rollback).is_err());
+    assert!(
+        router
+            .update_authority(location(2, AuthorityEpoch::INITIAL, 20), true)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn read_your_writes_is_carried_from_client_to_replica_guard_and_router() -> Result<(), RegionError>
 {
     let mut session = ClientReadSession::default();
