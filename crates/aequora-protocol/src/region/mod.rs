@@ -543,6 +543,15 @@ impl RegionalRouterConfig {
     }
 }
 
+/// Durable authority-bound exclusion policy for regional replica routing.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RegionalDrainPolicy {
+    pub authority_id: AuthorityId,
+    pub authority_epoch: AuthorityEpoch,
+    pub generation: u64,
+    pub regions: std::collections::BTreeSet<RegionId>,
+}
+
 /// Deterministic router fed by deployment health and durable watermark observations.
 #[derive(Clone, Debug)]
 pub struct RegionalRouter {
@@ -550,6 +559,8 @@ pub struct RegionalRouter {
     authority_available: bool,
     config: RegionalRouterConfig,
     replicas: BTreeMap<ReplicaId, ReplicaObservation>,
+    drain_generation: u64,
+    drained_regions: std::collections::BTreeSet<RegionId>,
 }
 
 impl RegionalRouter {
@@ -570,7 +581,31 @@ impl RegionalRouter {
             authority_available,
             config,
             replicas: BTreeMap::new(),
+            drain_generation: 0,
+            drained_regions: std::collections::BTreeSet::new(),
         })
+    }
+
+    /// Applies durable drain evidence; old observations cannot restore drained routing.
+    /// # Errors
+    /// Rejects stale, mismatched, regressing or writer-draining policy.
+    pub fn apply_drain_policy(&mut self, policy: &RegionalDrainPolicy) -> Result<(), RegionError> {
+        if policy.authority_id != self.authority.authority_id {
+            return Err(RegionError::AuthorityMismatch);
+        }
+        if policy.authority_epoch != self.authority.authority_epoch
+            || policy.generation == 0
+            || policy.generation < self.drain_generation
+            || (policy.generation == self.drain_generation
+                && policy.regions != self.drained_regions)
+            || !self.drained_regions.is_subset(&policy.regions)
+            || policy.regions.contains(&self.authority.region_id)
+        {
+            return Err(RegionError::ReplicaUnavailable);
+        }
+        self.drain_generation = policy.generation;
+        self.drained_regions.clone_from(&policy.regions);
+        Ok(())
     }
 
     /// Adds or replaces one replica observation after structural validation.
@@ -610,6 +645,9 @@ impl RegionalRouter {
                 received: authority.authority_epoch,
             });
         }
+        if self.drained_regions.contains(&authority.region_id) {
+            return Err(RegionError::AuthorityUnavailable);
+        }
         self.authority = authority;
         self.authority_available = available;
         self.replicas.retain(|_, replica| {
@@ -642,6 +680,7 @@ impl RegionalRouter {
         let mut exact = self
             .replicas
             .values()
+            .filter(|replica| !self.drained_regions.contains(&replica.region_id))
             .filter(|replica| ReplicaReadGuard::validate(replica, request).is_ok())
             .collect::<Vec<_>>();
         sort_replicas(&mut exact, request.region_hint, self.config.local_region);
@@ -677,6 +716,7 @@ impl RegionalRouter {
             let mut downgraded = self
                 .replicas
                 .values()
+                .filter(|replica| !self.drained_regions.contains(&replica.region_id))
                 .filter(|replica| validate_replica_base(replica, request).is_ok())
                 .filter(|replica| {
                     request.policy.fallback == ReadFallbackPolicy::AllowEventual
@@ -704,6 +744,7 @@ impl RegionalRouter {
             let available = self
                 .replicas
                 .values()
+                .filter(|replica| !self.drained_regions.contains(&replica.region_id))
                 .filter(|replica| {
                     replica.watermark.authority_id == request.authority_id
                         && replica.watermark.authority_epoch == request.authority_epoch
@@ -744,6 +785,7 @@ impl RegionalRouter {
         let mut candidates = self
             .replicas
             .values()
+            .filter(|replica| !self.drained_regions.contains(&replica.region_id))
             .filter(|replica| validate_replica_base(replica, request).is_ok())
             .collect::<Vec<_>>();
         sort_replicas(
