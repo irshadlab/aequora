@@ -827,6 +827,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "admin_device_revocation",
         sql: admin_store::MIGRATION_0053,
     },
+    PostgresMigration {
+        version: 54,
+        name: "admin_tenant_access",
+        sql: admin_store::MIGRATION_0054,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
@@ -1576,6 +1581,43 @@ impl SqlxPostgresBackend {
             return Err(corrupt("device binding generation cannot move backward"));
         }
         Ok(())
+    }
+
+    /// Reads coherent persisted maintenance and emergency-latch evidence for host admission.
+    ///
+    /// # Errors
+    /// Rejects inconsistent records or unavailable storage.
+    pub async fn runtime_maintenance_state(
+        &self,
+    ) -> Result<Option<aequora_authority::admin::RuntimeMaintenanceState>, StoreError> {
+        let (stopped, record): (bool, Option<Vec<u8>>) = sqlx::query_as(
+            "SELECT stopped_by IS NOT NULL,maintenance_record FROM aequora_authority_write_fence WHERE singleton=TRUE",
+        ).fetch_one(&self.pool).await.map_err(postgres_error)?;
+        match record {
+            Some(bytes) => {
+                let state = postcard::from_bytes(&bytes)
+                    .map_err(|_| corrupt("invalid runtime maintenance state"))?;
+                Ok(Some(aequora_authority::admin::RuntimeMaintenanceState {
+                    state,
+                    emergency_writes_stopped: stopped,
+                }))
+            }
+            None if stopped => Err(corrupt("emergency latch has no maintenance record")),
+            None => Ok(None),
+        }
+    }
+
+    /// Reads durable tenant admission state for host authorization and read routing.
+    ///
+    /// # Errors
+    /// Rejects invalid persisted state or unavailable storage.
+    pub async fn tenant_access_mode(
+        &self,
+        tenant: TenantId,
+    ) -> Result<admin_store::TenantAccessMode, StoreError> {
+        admin_store::current_tenant_access(&self.pool, tenant)
+            .await
+            .map_err(|_| StoreError::transient("cannot read authoritative tenant access"))
     }
 
     /// Checks the current registered binding for a credential verified by the host.
