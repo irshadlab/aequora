@@ -110,6 +110,7 @@ pub(super) async fn verify(
     for policy in [
         AmbiguousRecoveryPolicy::QueryProvider,
         AmbiguousRecoveryPolicy::RetryWithIdempotencyKey,
+        AmbiguousRecoveryPolicy::ManualReview,
     ] {
         verify_policy(backend, jobs, authority, template, policy).await?;
     }
@@ -123,48 +124,13 @@ async fn verify_policy(
     template: &SideEffectIntent,
     policy: AmbiguousRecoveryPolicy,
 ) -> TestResult {
-    let op = OperationId::new();
-    let id = SideEffectIntentId::derive(op, b"provider-runner");
-    let tenant = TenantId::new();
-    let intent = SideEffectIntent {
-        intent_id: id,
-        operation_id: op,
-        tenant_id: tenant,
-        idempotency_key: ExternalIdempotencyKey::from_intent(id),
-        ambiguity_policy: policy,
-        ..template.clone()
-    };
-    let commit = effect_commit(authority, &intent)?;
-    backend
-        .clone()
-        .with_commit_hook(TypedIntentHook(vec![intent.clone()]))
-        .commit_operation(commit)
-        .await?;
+    let (intent, request) =
+        prepare_provider_job(backend, jobs, authority, template, policy).await?;
+    let tenant = intent.tenant_id;
+    let id = intent.intent_id;
     let store = PostgresSideEffectStore::new(jobs.clone());
-    assert_eq!(
-        store.pending_intents(tenant, None, 1).await?,
-        vec![intent.clone()]
-    );
-    assert_eq!(
-        store.pending_intents(tenant, Some(id), 1).await?,
-        Vec::new()
-    );
-    let mut job = new_job(tenant, authority.epoch)?;
-    job.job.kind = JobKind::new(2)?;
-    job.job.lineage = LineageContext {
-        correlation_id: intent.correlation_id,
-        caused_by: Some(LineageRef::Operation(op)),
-    };
-    let worker = WorkerId::new();
-    let mut request = claim_request(worker, 1)?;
-    request.supported_kinds = [job.job.kind].into();
-    let projected = store
-        .project_pending_jobs(tenant, 1, |_| Ok(job.clone()))
-        .await?;
-    assert_eq!(projected, 1);
-    assert_eq!(store.pending_intents(tenant, None, 1).await?, Vec::new());
-
-    let lookup_policy = policy == AmbiguousRecoveryPolicy::QueryProvider;
+    let explicit_reconcile = policy == AmbiguousRecoveryPolicy::ManualReview;
+    let lookup_policy = policy == AmbiguousRecoveryPolicy::QueryProvider || explicit_reconcile;
     let provider = Provider {
         key: intent.idempotency_key.clone(),
         calls: AtomicUsize::new(0),
@@ -199,14 +165,39 @@ async fn verify_policy(
             .await,
         Err(SideEffectStoreError::StateConflict),
     );
-    let mut claim = reviewed_lease(jobs, claim, request.clone()).await?;
+    let mut claim = if explicit_reconcile {
+        reconciliation_lease(
+            backend,
+            jobs,
+            authority,
+            &claim,
+            request.clone(),
+            attempt(),
+            &provider.key,
+        )
+        .await?
+    } else {
+        reviewed_lease(jobs, claim, request.clone()).await?
+    };
     let leased = PostgresSideEffectStore::new(jobs.clone()).with_worker_lease(update(&claim));
     let mut result = leased
         .run_provider(attempt(), &provider, tokio::time::sleep)
         .await?;
     if lookup_policy {
         assert_eq!(result.state, SideEffectExecutionState::Ambiguous);
-        claim = reviewed_lease(jobs, claim, request).await?;
+        claim = if explicit_reconcile {
+            let job_id = claim.job.job_id;
+            jobs.finish(
+                update(&claim),
+                JobRunOutcome::Quarantined { reason_code: 1 },
+            )
+            .await?;
+            crate::job_admin_cases::request_reconciliation(backend, authority, tenant, job_id)
+                .await?;
+            jobs.claim_ready(request).await?.remove(0)
+        } else {
+            reviewed_lease(jobs, claim, request).await?
+        };
         let leased = PostgresSideEffectStore::new(jobs.clone()).with_worker_lease(update(&claim));
         result = leased
             .run_provider(attempt(), &provider, tokio::time::sleep)
@@ -221,6 +212,117 @@ async fn verify_policy(
     jobs.finish(update(&claim), JobRunOutcome::Completed { result: None })
         .await?;
     Ok(())
+}
+
+async fn prepare_provider_job(
+    backend: &SqlxPostgresBackend,
+    jobs: &Arc<PostgresJobStore>,
+    authority: AuthorityCommitContext,
+    template: &SideEffectIntent,
+    policy: AmbiguousRecoveryPolicy,
+) -> TestResult<(SideEffectIntent, ClaimRequest)> {
+    let op = OperationId::new();
+    let id = SideEffectIntentId::derive(op, b"provider-runner");
+    let tenant = TenantId::new();
+    let intent = SideEffectIntent {
+        intent_id: id,
+        operation_id: op,
+        tenant_id: tenant,
+        idempotency_key: ExternalIdempotencyKey::from_intent(id),
+        ambiguity_policy: policy,
+        ..template.clone()
+    };
+    let commit = effect_commit(authority, &intent)?;
+    backend
+        .clone()
+        .with_commit_hook(TypedIntentHook(vec![intent.clone()]))
+        .commit_operation(commit)
+        .await?;
+    let store = PostgresSideEffectStore::new(jobs.clone());
+    assert_eq!(
+        store.pending_intents(tenant, None, 1).await?,
+        vec![intent.clone()]
+    );
+    assert_eq!(
+        store.pending_intents(tenant, Some(id), 1).await?,
+        Vec::new()
+    );
+    let mut job = new_job(tenant, authority.epoch)?;
+    job.job.kind = JobKind::new(2)?;
+    if policy == AmbiguousRecoveryPolicy::ManualReview {
+        job.job.deadline_unix_ms = Some(database_clock(backend).await? + 3_000);
+    }
+    job.job.lineage = LineageContext {
+        correlation_id: intent.correlation_id,
+        caused_by: Some(LineageRef::Operation(op)),
+    };
+    let worker = WorkerId::new();
+    let mut request = claim_request(worker, 1)?;
+    request.supported_kinds = [job.job.kind].into();
+    let projected = store
+        .project_pending_jobs(tenant, 1, |_| Ok(job.clone()))
+        .await?;
+    assert_eq!(projected, 1);
+    assert_eq!(store.pending_intents(tenant, None, 1).await?, Vec::new());
+
+    Ok((intent, request))
+}
+
+async fn database_clock(backend: &SqlxPostgresBackend) -> TestResult<u64> {
+    let now: i64 =
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+            .fetch_one(backend.pool())
+            .await?;
+    Ok(u64::try_from(now)?)
+}
+
+async fn reconciliation_lease(
+    backend: &SqlxPostgresBackend,
+    jobs: &Arc<PostgresJobStore>,
+    authority: AuthorityCommitContext,
+    claim: &ClaimedJob,
+    request: ClaimRequest,
+    attempt: ProviderAttempt<'_>,
+    key: &ExternalIdempotencyKey,
+) -> TestResult<ClaimedJob> {
+    let job_id = claim.job.job_id;
+    jobs.finish(
+        update(claim),
+        JobRunOutcome::TerminalFailure { error_code: 1 },
+    )
+    .await?;
+    let deadline = claim.job.deadline_unix_ms.ok_or("missing test deadline")?;
+    let delay = deadline.saturating_sub(database_clock(backend).await?) + 20;
+    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    assert!(database_clock(backend).await? >= deadline);
+    crate::job_admin_cases::request_reconciliation(backend, authority, attempt.tenant, job_id)
+        .await?;
+    // Earlier provider writers do not advance the lookup revision, so the database rejects them.
+    let legacy = sqlx::query("UPDATE aequora_runtime_side_effect_intents SET execution=execution WHERE tenant_id=$1 AND intent_id=$2")
+        .bind(attempt.tenant.as_uuid()).bind(attempt.intent.as_uuid()).execute(backend.pool()).await;
+    let Err(sqlx::Error::Database(error)) = legacy else {
+        return Err("legacy provider writer bypassed lookup-only intent".into());
+    };
+    assert_eq!(error.code().as_deref(), Some("23514"));
+    let next = jobs.claim_ready(request).await?.remove(0);
+    assert_eq!(next.job.deadline_unix_ms, Some(deadline));
+    assert!(next.lease.fencing_token > claim.lease.fencing_token);
+    // A provider without lookup must never receive another dispatch.
+    let unsupported = Provider {
+        lookup_policy: false,
+        key: key.clone(),
+        calls: AtomicUsize::new(0),
+        lookups: AtomicUsize::new(0),
+    };
+    let leased = PostgresSideEffectStore::new(jobs.clone()).with_worker_lease(update(&next));
+    assert!(matches!(
+        leased
+            .run_provider(attempt, &unsupported, tokio::time::sleep)
+            .await,
+        Err(SideEffectStoreError::Invalid(_))
+    ));
+    assert_eq!(unsupported.calls.load(Ordering::SeqCst), 0);
+    Ok(next)
 }
 
 async fn verify_result_replay(
