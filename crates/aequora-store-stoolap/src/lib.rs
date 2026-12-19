@@ -337,6 +337,15 @@ CREATE TABLE IF NOT EXISTS aequora_integrity_repair_proofs (
 );
 ";
 
+/// Durable bootstrap installation evidence written with the installed cursor.
+pub const MIGRATION_0010: &str = r"
+CREATE TABLE IF NOT EXISTS aequora_snapshot_installations (
+    row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    snapshot_id TEXT NOT NULL UNIQUE,
+    cursor TEXT NOT NULL
+);
+";
+
 const MIGRATION_LEDGER_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
     row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
@@ -348,7 +357,7 @@ CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
 ";
 
 /// Latest Stoolap schema revision understood by this Aequora release.
-pub const STOOLAP_SCHEMA_VERSION: u32 = 9;
+pub const STOOLAP_SCHEMA_VERSION: u32 = 10;
 
 /// Versioned role and capability declaration for the built-in Stoolap local adapter.
 pub const STOOLAP_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
@@ -469,6 +478,11 @@ const STOOLAP_MIGRATIONS: &[StoolapMigration] = &[
         version: 9,
         name: "remote_integrity_repair_proofs",
         sql: MIGRATION_0009,
+    },
+    StoolapMigration {
+        version: 10,
+        name: "snapshot_installation_receipts",
+        sql: MIGRATION_0010,
     },
 ];
 
@@ -1203,6 +1217,31 @@ impl StoolapDatabase {
             .to_string();
         let mut transaction = self.database.begin().map_err(stoolap_error)?;
         read_integrity_repair_receipt(&mut transaction, plan, &digest)
+    }
+
+    /// Reads historical proof that a complete snapshot and cursor were installed together.
+    /// Hosts authenticate the local-store identity before relaying this evidence.
+    /// # Errors
+    /// Rejects unreadable or invalid durable installation evidence.
+    pub fn snapshot_installation_receipt(
+        &self,
+        snapshot: SnapshotId,
+    ) -> Result<Option<aequora_protocol::SnapshotInstallationReceipt>, StoreError> {
+        let mut transaction = self.database.begin().map_err(stoolap_error)?;
+        let value = transaction
+            .query_opt::<String, _>(
+                "SELECT cursor FROM aequora_snapshot_installations WHERE snapshot_id=$1",
+                (snapshot.to_string(),),
+            )
+            .map_err(stoolap_error)?;
+        value
+            .map(|value| {
+                Ok(aequora_protocol::SnapshotInstallationReceipt {
+                    snapshot_id: snapshot,
+                    cursor: decode(&value)?,
+                })
+            })
+            .transpose()
     }
 
     /// Reads the physical store identity and current logical device binding.
@@ -2590,8 +2629,38 @@ fn stage_stoolap_snapshot(
             )
             .map_err(stoolap_error)?;
         set_cursor(&mut transaction, response.cursor)?;
+        record_snapshot_installation(&mut transaction, response)?;
     }
     transaction.commit().map_err(stoolap_error)
+}
+
+fn record_snapshot_installation(
+    transaction: &mut ApiTransaction,
+    response: &BootstrapResponse,
+) -> Result<(), StoreError> {
+    let id = response.snapshot_id.to_string();
+    let cursor = encode(&response.cursor)?;
+    let existing = transaction
+        .query_opt::<String, _>(
+            "SELECT cursor FROM aequora_snapshot_installations WHERE snapshot_id=$1",
+            (&id,),
+        )
+        .map_err(stoolap_error)?;
+    if let Some(existing) = existing {
+        if existing != cursor {
+            return Err(StoreError::permanent(
+                "snapshot installation identity reused with different cursor",
+            ));
+        }
+        return Ok(());
+    }
+    transaction
+        .execute(
+            "INSERT INTO aequora_snapshot_installations(snapshot_id,cursor) VALUES($1,$2)",
+            (&id, &cursor),
+        )
+        .map_err(stoolap_error)?;
+    Ok(())
 }
 
 fn load_staged_snapshot_entities(
@@ -4938,6 +5007,17 @@ mod tests {
             server_time: timestamp,
         };
         assert!(backend.stage_snapshot(&replacement).await.is_err());
+        assert_eq!(
+            backend.snapshot_installation_receipt(replacement.snapshot_id),
+            Ok(None)
+        );
+        assert_eq!(
+            backend.snapshot_installation_receipt(installed.snapshot_id),
+            Ok(Some(aequora_protocol::SnapshotInstallationReceipt {
+                snapshot_id: installed.snapshot_id,
+                cursor: installed.cursor
+            }))
+        );
         assert_eq!(backend.load_cursor(scope).await, Ok(Some(installed.cursor)));
         let stored_payload = backend
             .database()
@@ -5204,6 +5284,72 @@ mod tests {
                 None,
             )
             .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[tokio::test]
+    async fn snapshot_installation_receipt_requires_final_page_and_survives_reopen() {
+        let (_directory, dsn) = persistent_dsn("snapshot-installation");
+        let store = StoolapStore::new(
+            StoolapDatabase::open(&dsn).unwrap_or_else(|error| panic!("{error}")),
+        );
+        let scope = SyncScopeId::new();
+        let entity = entity();
+        let pending = operation(entity);
+        store
+            .append_operation(pending.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let mut page = BootstrapResponse {
+            protocol: ProtocolVersion::V1,
+            snapshot_id: SnapshotId::new(),
+            cursor: Cursor::legacy(scope, Sequence(7)),
+            offset: 0,
+            entities: vec![SnapshotEntity {
+                entity,
+                version: EntityVersion::INITIAL,
+                payload: b"installed".to_vec(),
+                tombstone: false,
+            }],
+            next_offset: 1,
+            has_more: true,
+            server_time: HybridTimestamp {
+                physical_ms: 7,
+                logical: 0,
+                node: NodeId::new(),
+            },
+        };
+        store
+            .stage_snapshot(&page)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            store
+                .backend()
+                .snapshot_installation_receipt(page.snapshot_id),
+            Ok(None)
+        );
+        page.offset = 1;
+        page.entities.clear();
+        page.has_more = false;
+        store
+            .stage_snapshot(&page)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        drop(store);
+        let store = StoolapStore::new(
+            StoolapDatabase::open(&dsn).unwrap_or_else(|error| panic!("{error}")),
+        );
+        assert_eq!(
+            store
+                .backend()
+                .snapshot_installation_receipt(page.snapshot_id),
+            Ok(Some(aequora_protocol::SnapshotInstallationReceipt {
+                snapshot_id: page.snapshot_id,
+                cursor: page.cursor
+            }))
+        );
+        assert_eq!(store.load_cursor(scope).await, Ok(Some(page.cursor)));
+        assert_eq!(store.pending_operations(10).await, Ok(vec![pending]));
     }
 
     #[tokio::test]
