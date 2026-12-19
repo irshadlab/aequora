@@ -205,6 +205,12 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         if super::audit_export::supports_purge(command) {
             return self.export_purge_safety_snapshot(command);
         }
+        if matches!(command, AdminCommand::ForceRebootstrap { .. }) {
+            return self.rebootstrap_safety_snapshot(command);
+        }
+        if matches!(command, AdminCommand::DrainRegion { .. }) {
+            return self.region_drain_safety_snapshot(command);
+        }
         if matches!(command, AdminCommand::CreateExport { .. }) {
             return self.audit_export_safety_snapshot(command);
         }
@@ -266,6 +272,12 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         }
         if super::audit_export::supports_purge(&action.command) {
             return self.execute_export_purge(action);
+        }
+        if matches!(action.command, AdminCommand::ForceRebootstrap { .. }) {
+            return self.execute_rebootstrap(action);
+        }
+        if matches!(action.command, AdminCommand::DrainRegion { .. }) {
+            return self.execute_region_drain(action);
         }
         if matches!(action.command, AdminCommand::CreateExport { .. }) {
             return self.execute_audit_export(action);
