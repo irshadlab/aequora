@@ -378,12 +378,12 @@ fn verify_reviewed_reset(
         )?;
         if digest.is_none() {
             assert_eq!(
-                admin.recover_feed_completion(operation_id, &reviewer, now),
+                admin.recover_postgres_completion(operation_id, &reviewer, now),
                 Err(AdminError::PostconditionNotVerified)
             );
         }
     }
-    let recovered = admin.recover_feed_completion(operation_id, &reviewer, now)?;
+    let recovered = admin.recover_postgres_completion(operation_id, &reviewer, now)?;
     assert_eq!(recovered.status, AdminOperationStatus::Completed);
     assert_eq!(
         admin.recover_feed_completion(operation_id, &reviewer, now)?,
