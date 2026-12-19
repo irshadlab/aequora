@@ -45,7 +45,8 @@ pub(crate) async fn check_maintenance_write_fence(
 ) -> Result<(), aequora_store::StoreError> {
     use aequora_store::StoreError;
 
-    let (stopped, mode, eligible) = lock_maintenance_policy(tx, Some(commit)).await?;
+    let (stopped, mode, eligible, tenant_revision) =
+        lock_maintenance_policy(tx, Some(commit)).await?;
     if stopped {
         return Err(StoreError::transient(
             "authoritative writes are stopped by emergency maintenance",
@@ -61,33 +62,48 @@ pub(crate) async fn check_maintenance_write_fence(
             "registered device binding cannot commit authoritative writes",
         ));
     }
+    // Read tenant policy after taking the shared global fence. A concurrent policy
+    // writer must publish its row and advance the fence version before admission resumes.
+    let blocked: bool = if tenant_revision > 0 {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM aequora_admin_tenant_access WHERE tenant_id=$1 AND mode<>'active')",
+        ).bind(commit.tenant_id.as_uuid()).fetch_one(&mut **tx).await.map_err(crate::postgres_error)?
+    } else {
+        false
+    };
+    if blocked {
+        return Err(StoreError::transient(
+            "tenant admission policy blocks authoritative writes",
+        ));
+    }
     Ok(())
 }
 
 pub(crate) async fn worker_admission_allowed(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<bool, aequora_store::StoreError> {
-    let (stopped, mode, _) = lock_maintenance_policy(tx, None).await?;
+    let (stopped, mode, _, _) = lock_maintenance_policy(tx, None).await?;
     Ok(!stopped && mode == MaintenanceMode::Normal)
 }
 
 async fn lock_maintenance_policy(
     tx: &mut Transaction<'_, Postgres>,
     commit: Option<&aequora_store::CommitOperation>,
-) -> Result<(bool, MaintenanceMode, Option<bool>), aequora_store::StoreError> {
+) -> Result<(bool, MaintenanceMode, Option<bool>, i64), aequora_store::StoreError> {
     // Hold maintenance and any registered device binding on the admitted side of the fence.
-    let (stopped, record, eligible): (bool, Option<Vec<u8>>, Option<bool>) = sqlx::query_as(
-        "SELECT stopped_by IS NOT NULL,maintenance_record,
+    let (stopped, record, eligible, tenant_revision): (bool, Option<Vec<u8>>, Option<bool>, i64) =
+        sqlx::query_as(
+            "SELECT stopped_by IS NOT NULL,maintenance_record,
             (SELECT status='active' AND actor_id=$3 FROM aequora_devices
-             WHERE tenant_id=$1 AND device_id=$2 FOR SHARE)
+             WHERE tenant_id=$1 AND device_id=$2 FOR SHARE),tenant_policy_revision
          FROM aequora_authority_write_fence WHERE singleton=TRUE FOR SHARE",
-    )
-    .bind(commit.map(|value| value.tenant_id.as_uuid()))
-    .bind(commit.map(|value| value.device_id.as_uuid()))
-    .bind(commit.map(|value| value.actor_id.as_uuid()))
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(crate::postgres_error)?;
+        )
+        .bind(commit.map(|value| value.tenant_id.as_uuid()))
+        .bind(commit.map(|value| value.device_id.as_uuid()))
+        .bind(commit.map(|value| value.actor_id.as_uuid()))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::postgres_error)?;
     let mode = record.map_or(Ok(MaintenanceMode::Normal), |record| {
         postcard::from_bytes::<MaintenanceState>(&record)
             .map(|state| state.mode)
@@ -95,7 +111,7 @@ async fn lock_maintenance_policy(
                 aequora_store::StoreError::transient("invalid authoritative maintenance state")
             })
     })?;
-    Ok((stopped, mode, eligible))
+    Ok((stopped, mode, eligible, tenant_revision))
 }
 
 pub(super) async fn update_maintenance_write_fence(
