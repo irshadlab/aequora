@@ -12,7 +12,7 @@ This report records executable repository evidence and does not replace that des
 | Ledger and duplicate races | Transaction-scoped operation locking and the `(tenant_id, operation_id)` primary key serialize races. The ledger stores canonical digest, operation kind/schema, handler version, outcome bytes, sequence, status, and creation time. Changed digest/kind fails permanently. |
 | Journal and versioning | Tenant/scope timeline rows allocate cursor sequence transactionally, so aborts roll allocation back. Entity locks plus exact version transitions implement compare-and-swap. Reads are tenant/scope bounded. |
 | Side effects | `PostgresCommitHookOutcome::with_side_effect_intents` inserts retry-stable jobs inside Tx B. `PostgresSideEffectWriter` adds a typed intent record whose deferred constraint binds publication to the operation ledger transaction. [Part 23](background-jobs-durable-workflows-side-effects-completion.md) records the store and its live evidence. |
-| Migration and pool safety | Checksummed migrations 0005 through 0046 add durable work tables, provider execution fences, pending-intent and workflow timer indexes, queued provider result commands, durable admin and policy history, scoped change-feed cursors, recovery receipts, staged rebuild progress, reviewed retention renewals, durable workflow event and timer delivery, archive compaction requirements, and reviewed broker receipts, fenced retry proofs, and audited historical dispositions and epoch attestation receipts, compaction anchors, feed partitions, scope groups, reviewed partition cutovers, durable drain barriers, ordered cross-scope projection, ordered compaction boundaries, archive order evidence, ordered broker recovery, and quarantine rebuild evidence under the migration advisory lock. Typed pool, transaction, and journal configuration validates nonzero bounds. Runtime connections apply statement, lock, and idle-in-transaction timeouts. Neon uses verified TLS plus separate pooled runtime/direct migration endpoints. |
+| Migration and pool safety | Checksummed migrations 0005 through 0053 add durable work tables, provider execution fences, pending-intent and workflow timer indexes, queued provider result commands, durable admin and policy history, scoped change-feed cursors, recovery receipts, staged rebuild progress, reviewed retention renewals, durable workflow event and timer delivery, archive compaction requirements, and reviewed broker receipts, fenced retry proofs, and audited historical dispositions and epoch attestation receipts, compaction anchors, feed partitions, scope groups, reviewed partition cutovers, durable drain barriers, ordered cross-scope projection, ordered compaction boundaries, archive order evidence, ordered broker recovery, quarantine rebuild evidence, emergency and general maintenance write fencing, exact job admin receipts, lookup-only reconciliation, dynamic-policy admin receipts, deadline-safe lookup fencing, and device-revocation receipts under the migration advisory lock. Typed pool, transaction, and journal configuration validates nonzero bounds. Runtime connections apply statement, lock, and idle-in-transaction timeouts. Neon uses verified TLS plus separate pooled runtime/direct migration endpoints. |
 | Device, retention, snapshot, and archive metadata | Monotonic device bindings and retention leases are persisted with explicit tenant/scope keys. Compaction is capped by active acknowledgements and requires a published bootstrap path. Snapshot publication and immutable archive-range metadata are represented without placing large attachments in journal rows. |
 | Restore and readiness | `record_restore_epoch_transition` accepts only a strictly increasing `RestoredTimeline` transition. Structured readiness checks reachability, writer state, exact schema, critical timeouts, and initialized authority metadata. |
 | Observability | Lock-free payload-free metrics cover pool wait, transaction/cursor latency, committed journal work, duplicate rates, and serialization/deadlock retries; safe snapshots can be exported by the deployment observability backend. |
@@ -101,6 +101,20 @@ are preserved. `PostgresMetrics::advisory_lock_retries` exposes a payload-free c
 original operation applies once. The hosted authority contract subsequently passed through
 migration 40 on a fresh disposable Neon database, using the direct endpoint for migrations
 and the pooled endpoint for runtime.
+
+The hosted authority suite passed again through migration 48 on a disposable database.
+The direct endpoint applied the schema and the pooled endpoint passed the advisory-lock
+retry, shared authority contract, snapshot, compaction, and rollback checks.
+`stoolap_client_to_neon_authority_over_http_is_real` also passed lost-reply recovery
+against the same migration revision. Local `postgres_feed` covers the maintenance
+transition and emergency fence. Hosted maintenance operations and production
+qualification remain deployment gates. The hosted authority and Stoolap lost-reply contracts
+passed again through migration 49 on a disposable database. The job admin and worker admission
+contracts passed on isolated local PostgreSQL. Migrations 50 and 51 add the lookup-only
+provider marker and dynamic-policy receipts; their local integration suites exercise
+the new contracts. The hosted authority and Stoolap lost-reply contracts passed again through migration 51 on a disposable database.
+Migrations 52 and 53 implement deadline-safe lookup fencing and device revocation.
+The hosted authority and Stoolap lost-reply contracts passed again through migration 53 on a disposable database. The overdue reconciliation and device revocation contracts passed locally.
 
 ## Remaining / Left & Environment Gates
 
