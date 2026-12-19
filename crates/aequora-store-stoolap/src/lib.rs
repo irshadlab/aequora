@@ -314,6 +314,29 @@ CREATE TABLE IF NOT EXISTS aequora_blob_meta (
 CREATE INDEX IF NOT EXISTS aequora_conflict_status_idx ON aequora_conflicts (resolved, operation_id);
 ";
 
+/// Durable receipt for a committed replica repair.
+pub const MIGRATION_0008: &str = r"
+CREATE TABLE IF NOT EXISTS aequora_integrity_repairs (
+    row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    repair_id TEXT NOT NULL UNIQUE,
+    request_digest TEXT NOT NULL,
+    pending_operations TEXT NOT NULL
+);
+";
+
+/// Committed post-repair evidence for remote admin recovery.
+pub const MIGRATION_0009: &str = r"
+CREATE TABLE IF NOT EXISTS aequora_integrity_repair_proofs (
+    row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    repair_id TEXT NOT NULL UNIQUE,
+    action_digest TEXT NOT NULL,
+    plan_digest TEXT NOT NULL,
+    authority_digest TEXT NOT NULL,
+    receipt TEXT NOT NULL,
+    receipt_digest TEXT NOT NULL
+);
+";
+
 const MIGRATION_LEDGER_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
     row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
@@ -325,7 +348,7 @@ CREATE TABLE IF NOT EXISTS aequora_schema_migrations (
 ";
 
 /// Latest Stoolap schema revision understood by this Aequora release.
-pub const STOOLAP_SCHEMA_VERSION: u32 = 7;
+pub const STOOLAP_SCHEMA_VERSION: u32 = 9;
 
 /// Versioned role and capability declaration for the built-in Stoolap local adapter.
 pub const STOOLAP_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
@@ -436,6 +459,16 @@ const STOOLAP_MIGRATIONS: &[StoolapMigration] = &[
         version: 7,
         name: "part_38_local_replica_production_metadata",
         sql: MIGRATION_0007,
+    },
+    StoolapMigration {
+        version: 8,
+        name: "integrity_repair_receipts",
+        sql: MIGRATION_0008,
+    },
+    StoolapMigration {
+        version: 9,
+        name: "remote_integrity_repair_proofs",
+        sql: MIGRATION_0009,
     },
 ];
 
@@ -1092,6 +1125,84 @@ impl StoolapDatabase {
             .map_err(stoolap_error)?;
         drop(transaction);
         Ok(())
+    }
+
+    /// Applies a reviewed entity repair using complete canonical data for every affected
+    /// partition and a manifest authenticated by the host for this replica.
+    /// The caller supplies the approved plan, trusted authority evidence, and resource bound.
+    ///
+    /// # Errors
+    /// Rejects incomplete or mismatched partition evidence, stale boundaries and invalid leases.
+    pub fn repair_verified_replica(
+        &self,
+        plan: &RepairPlan,
+        authority: &IntegritySnapshot,
+        partition_entities: &[CanonicalEntity],
+        max_entities: usize,
+        fence: Option<LeaseGrant>,
+    ) -> Result<ReplicaRepairReport, StoreError> {
+        let (replacements, removals) =
+            verified_repair_payload(plan, authority, partition_entities, max_entities)?;
+        repair_stoolap_replica(self, plan, &replacements, &removals, fence, None)
+    }
+
+    /// Applies an authenticated remote repair and durably captures affected-partition
+    /// postconditions before committing the same transaction as the local repair.
+    ///
+    /// # Errors
+    /// Rejects invalid authority evidence, stale local boundaries, missing historical proof,
+    /// changed action identity, incomplete repair or a lost coordination fence.
+    pub fn repair_remote_integrity(
+        &self,
+        action_digest: [u8; 32],
+        plan: &RepairPlan,
+        authority: &IntegritySnapshot,
+        partition_entities: &[CanonicalEntity],
+        max_entities: usize,
+        fence: Option<LeaseGrant>,
+    ) -> Result<aequora_protocol::integrity::RemoteIntegrityRepairReceipt, StoreError> {
+        let (replacements, removals) =
+            verified_repair_payload(plan, authority, partition_entities, max_entities)?;
+        let proof = RemoteRepairProof {
+            action_digest,
+            authority,
+            max_entities,
+        };
+        repair_stoolap_replica(self, plan, &replacements, &removals, fence, Some(&proof))?;
+        self.remote_integrity_repair_receipt(action_digest, plan, authority)
+    }
+
+    /// Reads the committed remote receipt without needing historical canonical payload data.
+    /// The caller must authenticate the request and bind it to this local store.
+    ///
+    /// # Errors
+    /// Rejects missing or mismatched historical evidence.
+    pub fn remote_integrity_repair_receipt(
+        &self,
+        action_digest: [u8; 32],
+        plan: &RepairPlan,
+        authority: &IntegritySnapshot,
+    ) -> Result<aequora_protocol::integrity::RemoteIntegrityRepairReceipt, StoreError> {
+        let mut transaction = self.database.begin().map_err(stoolap_error)?;
+        read_remote_repair_proof(&mut transaction, plan, action_digest, authority)
+    }
+
+    /// Reads historical completion evidence for an exact authorized repair request.
+    /// The host must authenticate the caller and bind the request to this local store.
+    ///
+    /// # Errors
+    /// Returns an error for mismatched repair identity or unreadable evidence.
+    pub fn integrity_repair_receipt(
+        &self,
+        plan: &RepairPlan,
+        replacements: &[CanonicalEntity],
+        removals: &[EntityRef],
+    ) -> Result<Option<ReplicaRepairReport>, StoreError> {
+        let digest = blake3::hash(encode(&(plan, replacements, removals))?.as_bytes())
+            .to_hex()
+            .to_string();
+        let mut transaction = self.database.begin().map_err(stoolap_error)?;
+        read_integrity_repair_receipt(&mut transaction, plan, &digest)
     }
 
     /// Reads the physical store identity and current logical device binding.
@@ -2241,7 +2352,7 @@ impl StoolapBackend for StoolapDatabase {
         replacements: &[CanonicalEntity],
         removals: &[EntityRef],
     ) -> Result<ReplicaRepairReport, StoreError> {
-        repair_stoolap_replica(self, plan, replacements, removals, None)
+        repair_stoolap_replica(self, plan, replacements, removals, None, None)
     }
 
     async fn repair_local_replica_fenced(
@@ -2251,7 +2362,7 @@ impl StoolapBackend for StoolapDatabase {
         removals: &[EntityRef],
         fence: Option<LeaseGrant>,
     ) -> Result<ReplicaRepairReport, StoreError> {
-        repair_stoolap_replica(self, plan, replacements, removals, fence)
+        repair_stoolap_replica(self, plan, replacements, removals, fence, None)
     }
 
     async fn reconcile(&self, response: &SyncResponse) -> Result<(), StoreError> {
@@ -2534,13 +2645,33 @@ fn capture_stoolap_integrity(
     scheme: PartitionScheme,
     max_entities: usize,
 ) -> Result<IntegritySnapshot, StoreError> {
+    let mut transaction = backend.database.begin().map_err(stoolap_error)?;
+    let snapshot = capture_integrity_in_transaction(
+        &mut transaction,
+        scope,
+        boundary,
+        generation,
+        scheme,
+        max_entities,
+    )?;
+    transaction.commit().map_err(stoolap_error)?;
+    Ok(snapshot)
+}
+
+fn capture_integrity_in_transaction(
+    transaction: &mut ApiTransaction,
+    scope: SyncScopeId,
+    boundary: Cursor,
+    generation: IntegrityGeneration,
+    scheme: PartitionScheme,
+    max_entities: usize,
+) -> Result<IntegritySnapshot, StoreError> {
     if boundary.scope != scope {
         return Err(StoreError::permanent(
             "integrity boundary belongs to another scope",
         ));
     }
-    let mut transaction = backend.database.begin().map_err(stoolap_error)?;
-    if load_cursor_transaction(&mut transaction, scope)? != Some(boundary) {
+    if load_cursor_transaction(transaction, scope)? != Some(boundary) {
         return Err(StoreError::permanent(
             "local integrity capture requires the installed scope cursor boundary",
         ));
@@ -2589,44 +2720,239 @@ fn capture_stoolap_integrity(
             tombstone: row.get::<bool>(4).map_err(stoolap_error)?,
         });
     }
-    let snapshot =
-        IntegritySnapshot::build(scope, boundary, generation, scheme, entities, max_entities)
-            .map_err(|error| StoreError::permanent(error.to_string()))?;
-    transaction.commit().map_err(stoolap_error)?;
-    Ok(snapshot)
+    IntegritySnapshot::build(scope, boundary, generation, scheme, entities, max_entities)
+        .map_err(|error| StoreError::permanent(error.to_string()))
 }
 
-fn repair_stoolap_replica(
-    backend: &StoolapDatabase,
+fn read_integrity_repair_receipt(
+    transaction: &mut ApiTransaction,
+    plan: &RepairPlan,
+    request_digest: &str,
+) -> Result<Option<ReplicaRepairReport>, StoreError> {
+    let Some(row) = transaction
+        .query(
+            "SELECT request_digest, pending_operations FROM aequora_integrity_repairs WHERE repair_id = $1",
+            (plan.repair_id.to_string(),),
+        )
+        .map_err(stoolap_error)?
+        .next()
+        .transpose()
+        .map_err(stoolap_error)?
+    else {
+        return Ok(None);
+    };
+    let digest: String = row.get(0).map_err(stoolap_error)?;
+    if digest != request_digest {
+        return Err(StoreError::permanent(
+            "repair identity reused with different content",
+        ));
+    }
+    let pending: String = row.get(1).map_err(stoolap_error)?;
+    Ok(Some(ReplicaRepairReport {
+        repair_id: plan.repair_id,
+        sync_cursor: plan.boundary,
+        preserved_pending_operations: decode(&pending)?,
+    }))
+}
+
+fn verified_repair_payload(
+    plan: &RepairPlan,
+    authority: &IntegritySnapshot,
+    partition_entities: &[CanonicalEntity],
+    max_entities: usize,
+) -> Result<(Vec<CanonicalEntity>, Vec<EntityRef>), StoreError> {
+    authority
+        .verify_structure()
+        .map_err(|error| StoreError::permanent(error.to_string()))?;
+    if authority.manifest.boundary != plan.boundary
+        || authority.manifest.scope != plan.boundary.scope
+        || authority.manifest.generation
+            != aequora_protocol::integrity::CURRENT_INTEGRITY_GENERATION
+        || partition_entities.len() > max_entities
+    {
+        return Err(StoreError::permanent(
+            "repair authority evidence or resource bound mismatch",
+        ));
+    }
+    let scheme = PartitionScheme::new(authority.manifest.partition_count)
+        .map_err(|error| StoreError::permanent(error.to_string()))?;
+    let affected = plan
+        .affected_entities
+        .iter()
+        .map(|entity| scheme.partition(*entity))
+        .collect::<std::collections::BTreeSet<_>>();
+    if partition_entities.iter().any(|entity| {
+        !affected.contains(&scheme.partition(entity.entity))
+            || entity.hash_schema != CURRENT_HASH_SCHEMA
+    }) {
+        return Err(StoreError::permanent(
+            "unexpected repair partition or hash schema",
+        ));
+    }
+    let computed = IntegritySnapshot::build(
+        plan.boundary.scope,
+        plan.boundary,
+        authority.manifest.generation,
+        scheme,
+        partition_entities.iter().cloned(),
+        max_entities,
+    )
+    .map_err(|error| StoreError::permanent(error.to_string()))?;
+    for partition in affected {
+        let index = usize::try_from(partition.0)
+            .map_err(|_| StoreError::permanent("invalid repair partition"))?;
+        if computed.partitions.get(index) != authority.partitions.get(index) {
+            return Err(StoreError::permanent("repair partition evidence mismatch"));
+        }
+    }
+    let canonical = partition_entities
+        .iter()
+        .map(|entity| (entity.entity, entity))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut replacements = Vec::new();
+    let mut removals = Vec::new();
+    for entity in &plan.affected_entities {
+        if let Some(replacement) = canonical.get(entity) {
+            replacements.push((*replacement).clone());
+        } else {
+            removals.push(*entity);
+        }
+    }
+    Ok((replacements, removals))
+}
+
+fn validate_repair_payload(
     plan: &RepairPlan,
     replacements: &[CanonicalEntity],
     removals: &[EntityRef],
-    fence: Option<LeaseGrant>,
-) -> Result<ReplicaRepairReport, StoreError> {
+) -> Result<(), StoreError> {
     if !matches!(plan.strategy, RepairStrategy::ReplaceEntities) {
         return Err(StoreError::permanent(
             "this repair plan requires snapshot bootstrap or operator quarantine",
         ));
     }
-    if replacements
+    let mut requested = plan.affected_entities.clone();
+    requested.sort_unstable();
+    let mut supplied = replacements
         .iter()
         .map(|value| value.entity)
         .chain(removals.iter().copied())
-        .any(|entity| !plan.affected_entities.contains(&entity))
+        .collect::<Vec<_>>();
+    supplied.sort_unstable();
+    if requested != supplied
+        || requested.windows(2).any(|pair| pair[0] == pair[1])
+        || replacements
+            .iter()
+            .any(|value| value.hash_schema != CURRENT_HASH_SCHEMA)
     {
         return Err(StoreError::permanent(
-            "repair payload contains an entity outside the approved plan",
+            "repair payload must cover the approved entities exactly using the current hash schema",
         ));
     }
-    let mut transaction = backend.database.begin().map_err(stoolap_error)?;
-    if let Some(grant) = fence {
-        validate_coordination_fence(&mut transaction, grant, unix_time_millis())?;
-    }
-    if load_cursor_transaction(&mut transaction, plan.boundary.scope)? != Some(plan.boundary) {
+    Ok(())
+}
+
+struct RemoteRepairProof<'a> {
+    action_digest: [u8; 32],
+    authority: &'a IntegritySnapshot,
+    max_entities: usize,
+}
+
+fn validate_remote_repair_after(
+    plan: &RepairPlan,
+    authority: &IntegritySnapshot,
+    after: &IntegritySnapshot,
+) -> Result<(), StoreError> {
+    let scheme = PartitionScheme::new(authority.manifest.partition_count)
+        .map_err(|error| StoreError::permanent(error.to_string()))?;
+    after
+        .verify_structure()
+        .map_err(|error| StoreError::permanent(error.to_string()))?;
+    if after.manifest.boundary != plan.boundary
+        || after.manifest.scope != plan.boundary.scope
+        || after.manifest.generation != authority.manifest.generation
+        || after.manifest.partition_count != authority.manifest.partition_count
+        || plan.affected_entities.iter().any(|entity| {
+            usize::try_from(scheme.partition(*entity).0).map_or(true, |index| {
+                after.partitions.get(index) != authority.partitions.get(index)
+            })
+        })
+    {
         return Err(StoreError::permanent(
-            "repair boundary no longer matches the local synchronization cursor",
+            "remote repair postcondition does not match authority",
         ));
     }
+    Ok(())
+}
+
+fn read_remote_repair_proof(
+    transaction: &mut ApiTransaction,
+    plan: &RepairPlan,
+    action_digest: [u8; 32],
+    expected_authority: &IntegritySnapshot,
+) -> Result<aequora_protocol::integrity::RemoteIntegrityRepairReceipt, StoreError> {
+    let row = transaction.query("SELECT action_digest, plan_digest, authority_digest, receipt, receipt_digest FROM aequora_integrity_repair_proofs WHERE repair_id=$1",
+        (plan.repair_id.to_string(),)).map_err(stoolap_error)?.next().transpose().map_err(stoolap_error)?
+        .ok_or_else(|| StoreError::permanent("committed remote repair proof unavailable"))?;
+    let action: String = row.get(0).map_err(stoolap_error)?;
+    let plan_digest: String = row.get(1).map_err(stoolap_error)?;
+    let authority: String = row.get(2).map_err(stoolap_error)?;
+    let receipt: String = row.get(3).map_err(stoolap_error)?;
+    let digest: String = row.get(4).map_err(stoolap_error)?;
+    if action != hex::encode(action_digest)
+        || plan_digest != blake3::hash(encode(plan)?.as_bytes()).to_hex().to_string()
+        || authority
+            != blake3::hash(encode(expected_authority)?.as_bytes())
+                .to_hex()
+                .to_string()
+        || digest != blake3::hash(receipt.as_bytes()).to_hex().to_string()
+    {
+        return Err(StoreError::permanent(
+            "remote repair proof identity mismatch",
+        ));
+    }
+    let receipt: aequora_protocol::integrity::RemoteIntegrityRepairReceipt = decode(&receipt)?;
+    if receipt.repair_id != plan.repair_id || receipt.action_digest != action_digest {
+        return Err(StoreError::permanent(
+            "remote repair receipt identity mismatch",
+        ));
+    }
+    validate_remote_repair_after(plan, expected_authority, &receipt.after)?;
+    Ok(receipt)
+}
+
+fn record_remote_repair_proof(
+    transaction: &mut ApiTransaction,
+    plan: &RepairPlan,
+    proof: &RemoteRepairProof<'_>,
+) -> Result<(), StoreError> {
+    let scheme = PartitionScheme::new(proof.authority.manifest.partition_count)
+        .map_err(|error| StoreError::permanent(error.to_string()))?;
+    let after = capture_integrity_in_transaction(
+        transaction,
+        plan.boundary.scope,
+        plan.boundary,
+        proof.authority.manifest.generation,
+        scheme,
+        proof.max_entities,
+    )?;
+    validate_remote_repair_after(plan, proof.authority, &after)?;
+    let receipt = encode(&aequora_protocol::integrity::RemoteIntegrityRepairReceipt {
+        action_digest: proof.action_digest,
+        repair_id: plan.repair_id,
+        after,
+    })?;
+    transaction.execute("INSERT INTO aequora_integrity_repair_proofs (repair_id,action_digest,plan_digest,authority_digest,receipt,receipt_digest) VALUES ($1,$2,$3,$4,$5,$6)",
+        (plan.repair_id.to_string(),hex::encode(proof.action_digest),
+        blake3::hash(encode(plan)?.as_bytes()).to_hex().to_string(),
+        blake3::hash(encode(proof.authority)?.as_bytes()).to_hex().to_string(), &receipt,
+        blake3::hash(receipt.as_bytes()).to_hex().to_string())).map_err(stoolap_error)?;
+    Ok(())
+}
+
+fn repair_pending_operations(
+    transaction: &mut ApiTransaction,
+) -> Result<Vec<OperationId>, StoreError> {
     let rows = transaction
         .query(
             "SELECT operation_id FROM aequora_outbox
@@ -2646,6 +2972,38 @@ fn repair_stoolap_replica(
                 .map_err(|_| StoreError::permanent("invalid local operation ID"))?,
         );
     }
+    Ok(preserved_pending_operations)
+}
+
+fn repair_stoolap_replica(
+    backend: &StoolapDatabase,
+    plan: &RepairPlan,
+    replacements: &[CanonicalEntity],
+    removals: &[EntityRef],
+    fence: Option<LeaseGrant>,
+    proof: Option<&RemoteRepairProof<'_>>,
+) -> Result<ReplicaRepairReport, StoreError> {
+    validate_repair_payload(plan, replacements, removals)?;
+    let request_digest = blake3::hash(encode(&(plan, replacements, removals))?.as_bytes())
+        .to_hex()
+        .to_string();
+    let repair_id = plan.repair_id.to_string();
+    let mut transaction = backend.database.begin().map_err(stoolap_error)?;
+    if let Some(grant) = fence {
+        validate_coordination_fence(&mut transaction, grant, unix_time_millis())?;
+    }
+    if let Some(report) = read_integrity_repair_receipt(&mut transaction, plan, &request_digest)? {
+        if let Some(proof) = proof {
+            read_remote_repair_proof(&mut transaction, plan, proof.action_digest, proof.authority)?;
+        }
+        return Ok(report);
+    }
+    if load_cursor_transaction(&mut transaction, plan.boundary.scope)? != Some(plan.boundary) {
+        return Err(StoreError::permanent(
+            "repair boundary no longer matches the local synchronization cursor",
+        ));
+    }
+    let preserved_pending_operations = repair_pending_operations(&mut transaction)?;
     backend
         .projection_hook
         .begin_repair(&mut transaction, plan)?;
@@ -2689,6 +3047,18 @@ fn repair_stoolap_replica(
     backend
         .projection_hook
         .finish_repair(&mut transaction, plan)?;
+    transaction
+        .execute(
+            "INSERT INTO aequora_integrity_repairs (repair_id, request_digest, pending_operations) VALUES ($1, $2, $3)",
+            (&repair_id, &request_digest, encode(&preserved_pending_operations)?),
+        )
+        .map_err(stoolap_error)?;
+    if let Some(proof) = proof {
+        record_remote_repair_proof(&mut transaction, plan, proof)?;
+    }
+    if let Some(grant) = fence {
+        validate_coordination_fence(&mut transaction, grant, unix_time_millis())?;
+    }
     transaction.commit().map_err(stoolap_error)?;
     Ok(ReplicaRepairReport {
         repair_id: plan.repair_id,
@@ -4778,10 +5148,172 @@ mod tests {
         );
     }
 
+    async fn verify_repair_receipt_replay(
+        store: &StoolapStore<StoolapDatabase>,
+        plan: &RepairPlan,
+        replacement: CanonicalEntity,
+        report: &ReplicaRepairReport,
+    ) {
+        assert_eq!(
+            store
+                .backend()
+                .integrity_repair_receipt(plan, std::slice::from_ref(&replacement), &[]),
+            Ok(Some(report.clone()))
+        );
+        assert_eq!(
+            store
+                .repair_local_replica(plan, std::slice::from_ref(&replacement), &[])
+                .await,
+            Ok(report.clone())
+        );
+        let mut different = replacement;
+        different.payload = b"unreviewed".to_vec();
+        assert!(
+            store
+                .repair_local_replica(plan, &[different], &[])
+                .await
+                .is_err()
+        );
+    }
+
+    async fn apply_verified_test_repair(
+        store: &StoolapStore<StoolapDatabase>,
+        plan: &RepairPlan,
+        replacement: &CanonicalEntity,
+    ) -> ReplicaRepairReport {
+        assert!(store.repair_local_replica(plan, &[], &[]).await.is_err());
+        let authority = expected_integrity_snapshot(
+            plan.boundary.scope,
+            plan.boundary,
+            replacement.entity,
+            b"after-repair",
+        );
+        assert!(
+            store
+                .backend()
+                .repair_verified_replica(plan, &authority, &[], 100, None)
+                .is_err()
+        );
+        store
+            .backend()
+            .repair_verified_replica(
+                plan,
+                &authority,
+                std::slice::from_ref(replacement),
+                100,
+                None,
+            )
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[tokio::test]
+    async fn remote_integrity_proof_survives_cursor_advance_and_reopen() {
+        let (_directory, dsn) = persistent_dsn("remote-integrity-repair");
+        let store = StoolapStore::new(
+            StoolapDatabase::open(&dsn).unwrap_or_else(|error| panic!("{error}")),
+        );
+        let scope = SyncScopeId::new();
+        let entity = entity();
+        let boundary = Cursor::legacy(scope, Sequence(7));
+        let mut page = BootstrapResponse {
+            protocol: ProtocolVersion::V1,
+            snapshot_id: SnapshotId::new(),
+            cursor: boundary,
+            offset: 0,
+            entities: vec![SnapshotEntity {
+                entity,
+                version: EntityVersion::INITIAL,
+                payload: b"before".to_vec(),
+                tombstone: false,
+            }],
+            next_offset: 1,
+            has_more: false,
+            server_time: HybridTimestamp {
+                physical_ms: 7,
+                logical: 0,
+                node: NodeId::new(),
+            },
+        };
+        store
+            .stage_snapshot(&page)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let plan = RepairPlan {
+            repair_id: aequora_types::RepairId::new(),
+            boundary,
+            affected_entities: vec![entity],
+            strategy: RepairStrategy::ReplaceEntities,
+        };
+        let authority = expected_integrity_snapshot(scope, boundary, entity, b"after");
+        let replacement = CanonicalEntity {
+            entity,
+            version: EntityVersion::INITIAL,
+            hash_schema: CURRENT_HASH_SCHEMA,
+            payload: b"after".to_vec(),
+            tombstone: false,
+        };
+        let receipt = store
+            .backend()
+            .repair_remote_integrity(
+                [1; 32],
+                &plan,
+                &authority,
+                std::slice::from_ref(&replacement),
+                100,
+                None,
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(receipt.after, authority);
+        page.snapshot_id = SnapshotId::new();
+        page.cursor = Cursor::legacy(scope, Sequence(8));
+        page.entities[0].payload = b"later".to_vec();
+        store
+            .stage_snapshot(&page)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        drop(store);
+        let store = StoolapStore::new(
+            StoolapDatabase::open(&dsn).unwrap_or_else(|error| panic!("{error}")),
+        );
+        assert_eq!(
+            store
+                .backend()
+                .remote_integrity_repair_receipt([1; 32], &plan, &authority),
+            Ok(receipt.clone())
+        );
+        let mut changed_plan = plan.clone();
+        changed_plan.affected_entities.clear();
+        assert!(
+            store
+                .backend()
+                .remote_integrity_repair_receipt([1; 32], &changed_plan, &authority)
+                .is_err()
+        );
+        assert_eq!(
+            store.backend().repair_remote_integrity(
+                [1; 32],
+                &plan,
+                &authority,
+                std::slice::from_ref(&replacement),
+                100,
+                None
+            ),
+            Ok(receipt)
+        );
+        assert!(
+            store
+                .backend()
+                .repair_remote_integrity([2; 32], &plan, &authority, &[replacement], 100, None)
+                .is_err()
+        );
+        assert_eq!(store.load_cursor(scope).await, Ok(Some(page.cursor)));
+    }
+
     #[tokio::test]
     async fn integrity_repair_is_atomic_and_preserves_pending_operations() {
+        let (_directory, dsn) = persistent_dsn("integrity-repair");
         let store = StoolapStore::new(
-            StoolapDatabase::open_in_memory().unwrap_or_else(|error| panic!("{error}")),
+            StoolapDatabase::open(&dsn).unwrap_or_else(|error| panic!("{error}")),
         );
         let scope = SyncScopeId::new();
         let entity = entity();
@@ -4832,20 +5364,19 @@ mod tests {
             affected_entities: vec![entity],
             strategy: RepairStrategy::ReplaceEntities,
         };
-        let report = store
-            .repair_local_replica(
-                &plan,
-                &[CanonicalEntity {
-                    entity,
-                    version: EntityVersion::INITIAL,
-                    hash_schema: CURRENT_HASH_SCHEMA,
-                    payload: b"after-repair".to_vec(),
-                    tombstone: false,
-                }],
-                &[],
-            )
-            .await
-            .unwrap_or_else(|error| panic!("{error}"));
+        let replacement = CanonicalEntity {
+            entity,
+            version: EntityVersion::INITIAL,
+            hash_schema: CURRENT_HASH_SCHEMA,
+            payload: b"after-repair".to_vec(),
+            tombstone: false,
+        };
+        let report = apply_verified_test_repair(&store, &plan, &replacement).await;
+        drop(store);
+        let store = StoolapStore::new(
+            StoolapDatabase::open(&dsn).unwrap_or_else(|error| panic!("{error}")),
+        );
+        verify_repair_receipt_replay(&store, &plan, replacement, &report).await;
         let after = store
             .capture_local_integrity(
                 scope,
