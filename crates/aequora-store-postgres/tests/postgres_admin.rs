@@ -134,6 +134,7 @@ async fn postgres_admin_persists_approval_audit_and_fences_execution() -> TestRe
         verify_maintenance_admin(&store, now)?;
         verify_dynamic_policy(&store, &reopened, now)?;
         verify_policy_admin(&store, now)?;
+        verify_compatibility_admin(&store, now)?;
         verify_missing_audit(&store, &executor, now)?;
         verify_interrupted_completion(&reopened, now)?;
         assert_eq!(executor.0.load(Ordering::SeqCst), 1);
@@ -328,6 +329,147 @@ fn verify_policy_admin(store: &Arc<PostgresAdminStore<Blocking>>, now: u64) -> T
     let recovered = store.recover_postgres_completion(update.admin_operation_id, &actor, now)?;
     assert_eq!(recovered.status, AdminOperationStatus::Completed);
     Ok(())
+}
+
+fn compatibility_fixture() -> (
+    aequora_protocol::compat::CompatibilityPolicy,
+    aequora_protocol::compat::FleetCapabilities,
+) {
+    use aequora_protocol::compat::{
+        CapabilityRequirementKind, ClientBuildPolicy, CompatibilityPolicy,
+        CompatibilityPolicyGeneration, FleetCapabilities, NodeCapabilities, ProtocolPolicy,
+        SnapshotSchemaVersion, ids,
+    };
+    use aequora_types::{NodeId, ProtocolVersion};
+    let policy = CompatibilityPolicy {
+        generation: CompatibilityPolicyGeneration(1),
+        protocols: ProtocolPolicy {
+            preferred: ProtocolVersion::V1,
+            supported: vec![ProtocolVersion::V1],
+            deprecated: std::collections::BTreeSet::new(),
+            forbidden: std::collections::BTreeSet::new(),
+            minimum_allowed: ProtocolVersion::V1,
+        },
+        builds: ClientBuildPolicy::default(),
+        enabled_capabilities: [ids::POSTCARD_V1].into(),
+        capability_requirements: [(
+            ids::POSTCARD_V1,
+            CapabilityRequirementKind::RequiredForSemantics,
+        )]
+        .into(),
+        supported_snapshots: [SnapshotSchemaVersion::V1].into(),
+        preferred_snapshot: SnapshotSchemaVersion::V1,
+        change_id: 1,
+    };
+    let fleet = FleetCapabilities {
+        nodes: vec![NodeCapabilities {
+            node_id: NodeId::new(),
+            build_number: 1,
+            serving: true,
+            capabilities: [ids::POSTCARD_V1].into(),
+        }],
+    };
+    (policy, fleet)
+}
+
+fn verify_compatibility_admin(store: &Arc<PostgresAdminStore<Blocking>>, now: u64) -> TestResult {
+    use aequora_protocol::compat::{CompatibilityPolicyGeneration, FleetCapabilities};
+    use aequora_types::NodeId;
+    let actor = principal(
+        "compatibility-admin",
+        PermissionId::CompatibilityUpdate,
+        now,
+    );
+    let service = AdminService::new(store.clone(), store.clone(), store.clone());
+    let interrupt = AdminService::new(
+        store.clone(),
+        Arc::new(InterruptedAdminExecutor(store.clone())),
+        store.clone(),
+    );
+    let (mut policy, mut fleet) = compatibility_fixture();
+    assert!(
+        store
+            .stage_compatibility_policy(policy.clone(), fleet.clone())
+            .is_err()
+    );
+    store.observe_compatibility_fleet(&fleet)?;
+    let stale = compatibility_action(store, &actor, policy.clone(), fleet.clone(), now)?;
+    fleet.nodes[0].node_id = NodeId::new();
+    store.observe_compatibility_fleet(&fleet)?;
+    assert_eq!(service.submit(stale, now), Err(AdminError::PlanStale));
+    let action = compatibility_action(store, &actor, policy.clone(), fleet.clone(), now)?;
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        interrupt.submit(action.clone(), now)
+    }));
+    match interrupted {
+        Err(panic) if panic.is::<AdminExecutionInterrupted>() => {}
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(result) => {
+            result?;
+            panic!("expected interruption after compatibility publication");
+        }
+    }
+    assert_eq!(
+        store
+            .current_compatibility_policy()?
+            .ok_or(AdminError::StoreContract)?
+            .policy,
+        policy
+    );
+    assert_eq!(
+        store.execute(&action)?.result_code,
+        AdminResultCode::IdempotentReplay
+    );
+    let incomplete = FleetCapabilities::default();
+    store.observe_compatibility_fleet(&incomplete)?;
+    assert!(store.current_compatibility_policy().is_err());
+    policy.generation = CompatibilityPolicyGeneration(2);
+    policy.change_id = 2;
+    assert!(
+        store
+            .stage_compatibility_policy(policy.clone(), incomplete)
+            .is_err()
+    );
+    store.observe_compatibility_fleet(&fleet)?;
+    let next = compatibility_action(store, &actor, policy.clone(), fleet, now)?;
+    assert_eq!(
+        service.submit(next, now)?.status,
+        AdminOperationStatus::Completed
+    );
+    assert_eq!(
+        store
+            .current_compatibility_policy()?
+            .ok_or(AdminError::StoreContract)?
+            .policy,
+        policy
+    );
+    assert_eq!(
+        store
+            .recover_postgres_completion(action.admin_operation_id, &actor, now)?
+            .status,
+        AdminOperationStatus::Completed
+    );
+    Ok(())
+}
+
+fn compatibility_action(
+    store: &Arc<PostgresAdminStore<Blocking>>,
+    actor: &AdminPrincipal,
+    policy: aequora_protocol::compat::CompatibilityPolicy,
+    fleet: aequora_protocol::compat::FleetCapabilities,
+    now: u64,
+) -> TestResult<AdminAction> {
+    let service = AdminService::new(store.clone(), store.clone(), store.clone());
+    let mut action = action(
+        actor.clone(),
+        store.stage_compatibility_policy(policy, fleet)?,
+    );
+    let plan = service.plan(actor, &action.command, now)?;
+    action.plan = Some(PlanReference {
+        plan_id: plan.plan_id,
+        action_digest: plan.action_digest,
+    });
+    Ok(action)
 }
 
 fn verify_maintenance(
