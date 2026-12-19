@@ -223,8 +223,32 @@ newer binding installation and historical admin recovery. The host can use
 generation after credential authentication. Deployed credential verification and
 session termination remain open.
 
-The host still needs to apply Drain to new request, connection, and admin admission,
-readiness, and shutdown, and apply durable dynamic policy to its runtime.
+### PostgreSQL tenant access and runtime maintenance propagation
+
+Migration 54 adds generation-bound tenant access state and immutable admin receipts.
+`PostgresAdminStore::tenant_access_target` binds the authority, epoch, tenant and
+current access generation. `SetTenantReadOnly` toggles operational read-only
+admission and `SuspendTenant` requires the live reviewed plan. A suspended tenant
+cannot be reactivated by a read-only toggle. Each action advances the shared
+admission fence and commits its tenant state and recovery receipt together.
+Tx B and job claims hold the shared fence through commit. Read-only and suspended
+tenants reject new canonical writes and unclassified job claims; previously
+admitted work retains its existing transaction or lease. Database triggers also
+reject blocked ledger inserts and new leases from earlier writer implementations.
+Other tenants remain eligible. Hosts can read `SqlxPostgresBackend::tenant_access_mode`
+for authorization and read routing. Read-only access leaves reads available.
+
+`SqlxPostgresBackend::runtime_maintenance_state` reads the coherent persisted
+maintenance generation and emergency latch. `MaintenanceController::apply_admin_state`
+maps Drain to SyncPaused and ReadOnly/Recovery to ReadOnly, preserves stricter local
+admission, and rejects stale or conflicting generations. The server maintenance
+tests exercise that propagation contract. The PostgreSQL feed and job suites
+exercise tenant fencing, exact interrupted-action recovery, isolation, job claim
+admission and rejection of earlier writer SQL.
+
+The host still needs to poll the durable maintenance evidence, enforce tenant
+authorization, coordinate connection and admin admission, readiness and shutdown,
+and apply the remaining durable dynamic policies to its runtime.
 Provider-specific routing and lookup qualification require deployment evidence.
 Physical fencing and traffic switchover remain open.
 
