@@ -50,8 +50,14 @@ The deploying application composes the operation registry, a concrete database a
 `aequora_config::AequoraConfig`, secret and identity providers, the Axum listener, and telemetry.
 `aequora_server::admin` and `aequora_authority::admin` provide private control-plane contracts.
 PostgreSQL provides durable action audit, operation and approval records, maintenance-state CAS,
-and policy history and rollback. Hosts supply authentication/authorization, the private listener,
-and subsystem executors.
+and policy history and rollback. Canonical writes and new job claims consult the durable
+maintenance fence. The job admin executor commits cancellation, quarantine and guarded retry
+with exact recovery receipts. Lookup-only provider reconciliation and planned dynamic-policy
+updates and rollback also commit durable admin receipts. Reviewed lookup-only
+reconciliation works beyond the original business deadline. Registered device revocation
+commits an exact receipt and fences new authoritative writes. Hosts supply
+authentication/authorization, the private listener, concrete provider routing and lookup
+qualification, runtime policy application, and additional subsystem executors.
 PostgreSQL provides durable job, workflow, recurring schedule, and typed side-effect stores.
 The local worker can poll under host-provided class permits. PostgreSQL can materialize one
 bounded schedule pass, project committed side-effect intents into jobs, and record workflow
