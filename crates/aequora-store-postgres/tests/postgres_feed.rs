@@ -189,6 +189,14 @@ async fn verify_admin_fences(
         backend, authority,
     ))
     .await?;
+    Box::pin(feed_emergency_fence_cases::verify_snapshot_admin(
+        backend, authority,
+    ))
+    .await?;
+    Box::pin(feed_emergency_fence_cases::verify_snapshot_expiry(
+        backend, authority,
+    ))
+    .await?;
     Ok(())
 }
 
