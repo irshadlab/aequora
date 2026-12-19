@@ -415,6 +415,42 @@ completion and exact replay. These contracts apply only to the registered
 PostgreSQL export copy, with physical database pages, backups, downloaded
 copies and full data-subject export/erasure still requiring host integration.
 
+### Reviewed regional drain admission
+
+Migration 65 implements `DrainRegion` through `PostgresAdminStore::observe_region_topology`, `region_drain_target` and `regional_drain_policy`. The authenticated deployment supplies the current writer region and known regional topology; the executor rejects the writer, unknown regions and stale generations, validates the live plan, and atomically records the drain and exact receipt. The authority write fence serializes the transition with new job claims. Region-pinned jobs cannot acquire new leases in drained regions. Hosts bind worker adapters using `PostgresJobStore::with_worker_region`, which also fences claims for unpinned jobs in a drained worker region. Existing leases remain governed by their original fences.
+`RegionalRouter::apply_drain_policy` and `ServerRegionalReadGuard::apply_drain_policy` exclude drained replicas even after refreshed health observations, rejecting regressing policy. Topology refresh preserves drained regions. `recover_postgres_completion` verifies the exact immutable receipt after interruption. The PostgreSQL admin/jobs suites and `regional_contracts` cover these paths.
+The completed admin action establishes durable admission exclusion. Credentialed topology observation, propagation to serving processes, physical connection drain and authenticated worker-region binding remain deployment responsibilities.
+
+### Reviewed device-scope rebootstrap
+
+PostgreSQL migration 66 implements `ForceRebootstrap` with a reviewed device
+binding, scope and authority timeline through `device_rebootstrap_target`.
+The executor takes the authority admission fence, binds a minimum committed
+scope head and records the immutable requirement and action receipt. A stale
+authority or binding requirement can be superseded by a new reviewed request.
+Exact recovery history survives supersession. The `ChangeJournal::device_rebootstrap_pending`
+capability causes the normal server exchange to return a typed resync directive;
+Tx B rejects new commits from that device/scope while retaining ledger duplicate
+replay. The normal bootstrap path retains scope authorization and cursor rules.
+
+Stoolap migration 10 commits `SnapshotInstallationReceipt` with the final
+snapshot projection and cursor, preserving the pending outbox. The paged and
+streaming client bootstrap paths invoke the optional transport
+`snapshot_installed` hook after durable installation. An authenticated host
+uses `device_rebootstrap_requirement` and `confirm_device_rebootstrap` to submit
+the exact installation evidence. Confirmation revalidates the registered
+binding, authority, snapshot publication, scope, freshness and retained floor,
+then durably clears the fence. Changed receipt replay fails. A previous
+authority/binding cannot clear a superseded request. The live PostgreSQL feed
+test covers interrupted admin completion, scope-specific write fencing,
+duplicate preservation, old-snapshot and wrong-device rejection, and exact
+confirmation replay. Stoolap tests cover partial/failed installation and
+historical receipt recovery across restart.
+
+Concrete credential/scope authorization and the transport endpoint for receipt
+delivery are host integration work. The existing wire message IDs remain
+unchanged. Scope generation changes and dynamic membership projection remain open.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
