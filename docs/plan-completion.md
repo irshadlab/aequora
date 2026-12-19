@@ -59,7 +59,15 @@ side effects in Tx B, plus bounded local and provider attempts, reconciliation, 
 operation identity. Host integrations remain tracked in [plan.md](../plan.md#open-repository-and-host-integration).
 
 [Part 24](operational-control-plane-admin-api-completion.md) records PostgreSQL admin plan,
-approval, audit, and maintenance execution and recovery, plus scope-feed pause and resume with durable recovery receipts.
+approval, audit, maintenance execution, and reviewed emergency write fencing at Tx B.
+ReadOnly and Recovery also block new PostgreSQL canonical writes. Maintenance and
+scope-feed pause and resume use durable recovery receipts. PostgreSQL stops new job claims
+during maintenance, with exact receipts for job cancellation, quarantine and guarded retry.
+Lookup-only provider reconciliation and planned dynamic-policy updates and rollback have
+durable recovery receipts. Expired business deadlines permit only reviewed lookup-only
+recovery; registered device revocation also fences Tx B. Host device credential validation,
+request and connection drain, provider lookup routing,
+runtime policy propagation, additional admin executors, and their recovery evidence remain open.
 
 Reviewed PostgreSQL feed cutovers persist the scheduled poll with the source drain.
 The host can resume it after interruption and recover admin completion from its receipt.
