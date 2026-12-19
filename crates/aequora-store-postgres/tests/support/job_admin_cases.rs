@@ -290,6 +290,62 @@ pub(super) async fn verify_snapshot_build_job(
     Ok(())
 }
 
+async fn verify_scan_partition_export(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    tenant: TenantId,
+    operation: AdminOperationId,
+    result: &aequora_protocol::integrity::IntegritySnapshot,
+) -> TestResult {
+    let partitions = result
+        .partitions
+        .iter()
+        .map(|leaf| leaf.partition)
+        .collect::<Vec<_>>();
+    let data = backend
+        .integrity_scan_partition_data(authority, tenant, operation, &partitions)
+        .await?;
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0].payload.len(), 3);
+    assert!(
+        backend
+            .integrity_scan_partition_data(authority, TenantId::new(), operation, &partitions)
+            .await
+            .is_err()
+    );
+    assert!(
+        backend
+            .integrity_scan_partition_data(
+                authority,
+                tenant,
+                operation,
+                &[partitions[0], partitions[0]]
+            )
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+async fn verify_scan_result(
+    backend: &SqlxPostgresBackend,
+    tenant: TenantId,
+    operation: AdminOperationId,
+    result: aequora_protocol::integrity::IntegritySnapshot,
+) -> TestResult {
+    assert_eq!(
+        backend.integrity_scan_result(tenant, operation).await?,
+        Some(result)
+    );
+    assert_eq!(
+        backend
+            .integrity_scan_result(TenantId::new(), operation)
+            .await?,
+        None
+    );
+    Ok(())
+}
+
 pub(super) async fn verify_integrity_scan_job(
     backend: &SqlxPostgresBackend,
     jobs: &PostgresJobStore,
@@ -362,18 +418,20 @@ pub(super) async fn verify_integrity_scan_job(
             .await?,
         result
     );
+    verify_scan_partition_export(backend, authority, tenant, operation, &result).await?;
     jobs.finish(update(&claim), JobRunOutcome::Completed { result: None })
         .await?;
-    assert_eq!(
-        backend.integrity_scan_result(tenant, operation).await?,
-        Some(result)
-    );
-    assert_eq!(
-        backend
-            .integrity_scan_result(TenantId::new(), operation)
-            .await?,
-        None
-    );
+    verify_remote_repair_job(
+        backend,
+        jobs,
+        admin.clone(),
+        actor.clone(),
+        operation,
+        &result,
+        authority,
+    )
+    .await?;
+    verify_scan_result(backend, tenant, operation, result).await?;
     tokio::task::spawn_blocking(move || {
         assert_eq!(
             admin.recover_postgres_completion(failed, &actor, now),
@@ -388,6 +446,202 @@ pub(super) async fn verify_integrity_scan_job(
         Ok::<_, AdminError>(())
     })
     .await??;
+    Ok(())
+}
+
+async fn schedule_remote_repair(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    request: aequora_store_postgres::admin_store::IntegrityRepairRequest,
+    auth: aequora_authority::executor::AuthContext,
+) -> TestResult<AdminOperationId> {
+    use aequora_authority::admin::PlanReference;
+    let now = actor.authenticated_at_unix_ms;
+    let scope = request.plan.boundary.scope;
+    let admin_copy = admin.clone();
+    let actor_copy = actor.clone();
+    Ok(tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(admin_copy.clone(), admin_copy.clone(), admin_copy.clone());
+        let mut action = action(
+            &actor_copy,
+            AdminCommand::RepairIntegrity {
+                target: admin_copy.integrity_repair_target(&request)?,
+            },
+        );
+        let plan = service.plan(&actor_copy, &action.command, now)?;
+        action.plan = Some(PlanReference {
+            plan_id: plan.plan_id,
+            action_digest: plan.action_digest,
+        });
+        let id = action.admin_operation_id;
+        assert_eq!(
+            service.submit(action, now)?.status,
+            AdminOperationStatus::Executing
+        );
+        assert_eq!(
+            admin_copy.recover_postgres_completion(id, &actor_copy, now),
+            Err(AdminError::PostconditionNotVerified)
+        );
+        assert!(
+            admin_copy
+                .remote_integrity_repair_dispatch(id, &auth, 1, scope)
+                .is_err()
+        );
+        Ok::<_, AdminError>(id)
+    })
+    .await??)
+}
+
+async fn verify_remote_repair_job(
+    backend: &SqlxPostgresBackend,
+    jobs: &PostgresJobStore,
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    mut actor: AdminPrincipal,
+    scan: AdminOperationId,
+    evidence: &aequora_protocol::integrity::IntegritySnapshot,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_authority::executor::AuthContext;
+    use aequora_protocol::integrity::{RepairPlan, RepairStrategy};
+    use aequora_store_postgres::{
+        PostgresDeviceRecord, PostgresDeviceStatus, admin_store::IntegrityRepairRequest,
+    };
+    let tenant = actor.tenant_scope.ok_or(AdminError::InvalidTarget)?;
+    let auth = AuthContext {
+        actor_id: ActorId::new(),
+        tenant_id: tenant,
+        device_id: DeviceId::new(),
+    };
+    backend
+        .upsert_device(&PostgresDeviceRecord {
+            tenant_id: tenant,
+            actor_id: auth.actor_id,
+            device_id: auth.device_id,
+            public_key: vec![1; 32],
+            binding_generation: 1,
+            status: PostgresDeviceStatus::Active,
+            last_seen_unix_ms: 1,
+            last_ack_sequence: evidence.manifest.boundary.sequence,
+        })
+        .await?;
+    let entity = backend
+        .integrity_scan_partition_data(
+            authority,
+            tenant,
+            scan,
+            &evidence
+                .partitions
+                .iter()
+                .map(|leaf| leaf.partition)
+                .collect::<Vec<_>>(),
+        )
+        .await?[0]
+        .entity;
+    actor.permissions.insert(PermissionId::IntegrityRepair);
+    let request = IntegrityRepairRequest {
+        tenant,
+        actor: auth.actor_id,
+        device: auth.device_id,
+        binding_generation: 1,
+        scan,
+        plan: RepairPlan {
+            repair_id: aequora_types::RepairId::new(),
+            boundary: evidence.manifest.boundary,
+            affected_entities: vec![entity],
+            strategy: RepairStrategy::ReplaceEntities,
+        },
+        kind: JobKind::new(3)?,
+        version: JobPayloadSchemaVersion::new(1)?,
+        retention_class: 1,
+    };
+    let repair_id = request.plan.repair_id;
+    let operation = schedule_remote_repair(admin.clone(), actor.clone(), request, auth).await?;
+    let mut claim_request = claim_request(WorkerId::new(), 1)?;
+    claim_request.supported_kinds = [JobKind::new(3)?].into();
+    let claim = jobs.claim_ready(claim_request).await?.remove(0);
+    assert_eq!(claim.job.job_id, JobId::from_uuid(operation.as_uuid()));
+    let evidence = evidence.clone();
+    tokio::task::spawn_blocking(move || {
+        verify_remote_repair_receipt(
+            &admin, &actor, auth, operation, repair_id, &evidence, entity,
+        )
+    })
+    .await??;
+    jobs.finish(update(&claim), JobRunOutcome::Completed { result: None })
+        .await?;
+    Ok(())
+}
+
+fn verify_remote_repair_receipt(
+    admin: &PostgresAdminStore<Runtime>,
+    actor: &AdminPrincipal,
+    auth: aequora_authority::executor::AuthContext,
+    operation: AdminOperationId,
+    repair_id: aequora_types::RepairId,
+    evidence: &aequora_protocol::integrity::IntegritySnapshot,
+    entity: EntityRef,
+) -> Result<(), AdminError> {
+    use aequora_authority::executor::AuthContext;
+    use aequora_store_postgres::admin_store::IntegrityRepairReceipt;
+    let scope = evidence.manifest.scope;
+    let now = actor.authenticated_at_unix_ms;
+    let wrong = AuthContext {
+        device_id: DeviceId::new(),
+        ..auth
+    };
+    assert!(
+        admin
+            .remote_integrity_repair_dispatch(operation, &wrong, 1, scope)
+            .is_err()
+    );
+    assert!(
+        admin
+            .remote_integrity_repair_dispatch(operation, &auth, 2, scope)
+            .is_err()
+    );
+    assert!(
+        admin
+            .remote_integrity_repair_dispatch(operation, &auth, 1, SyncScopeId::new())
+            .is_err()
+    );
+    let (dispatch, data) = admin.remote_integrity_repair_dispatch(operation, &auth, 1, scope)?;
+    assert_eq!(
+        admin.remote_integrity_repair_manifest(operation, &auth, 1, scope)?,
+        dispatch
+    );
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0].entity, entity);
+    let mut receipt = IntegrityRepairReceipt {
+        action_digest: dispatch.action_digest,
+        repair_id,
+        after: evidence.clone(),
+    };
+    receipt.action_digest[0] ^= 1;
+    assert!(
+        admin
+            .record_remote_integrity_repair(operation, &auth, 1, scope, &receipt)
+            .is_err()
+    );
+    receipt.action_digest = dispatch.action_digest;
+    assert!(
+        admin
+            .record_remote_integrity_repair(operation, &wrong, 1, scope, &receipt)
+            .is_err()
+    );
+    let mut corrupt = receipt.clone();
+    corrupt.after.manifest.entity_count += 1;
+    assert_eq!(
+        admin.record_remote_integrity_repair(operation, &auth, 1, scope, &corrupt),
+        Err(AdminError::PostconditionNotVerified)
+    );
+    admin.record_remote_integrity_repair(operation, &auth, 1, scope, &receipt)?;
+    admin.record_remote_integrity_repair(operation, &auth, 1, scope, &receipt)?;
+    assert_eq!(
+        admin
+            .recover_postgres_completion(operation, actor, now)?
+            .status,
+        AdminOperationStatus::Completed
+    );
     Ok(())
 }
 
