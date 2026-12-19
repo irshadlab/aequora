@@ -1235,6 +1235,15 @@ pub struct MaintenanceState {
     pub effective_at_unix_ms: u64,
 }
 
+/// Coherent durable maintenance and emergency-latch evidence for host admission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeMaintenanceState {
+    /// Current persisted generation and requested mode.
+    pub state: MaintenanceState,
+    /// Whether the independently approved emergency write latch remains active.
+    pub emergency_writes_stopped: bool,
+}
+
 pub trait MaintenanceStateStore: Send + Sync {
     fn current(&self) -> Result<MaintenanceState, AdminError>;
     fn compare_and_swap(
