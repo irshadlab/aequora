@@ -83,6 +83,18 @@ pub trait SyncTransport: Send + Sync {
         ))
     }
 
+    /// Optional host transport hook for authenticated post-installation delivery.
+    /// Called only after the local store commits the final snapshot page and cursor.
+    /// Legacy transports need no change; hosts implementing reviewed recovery can
+    /// relay this evidence through their authenticated admin recovery endpoint.
+    async fn snapshot_installed(
+        &self,
+        _session: &crate::SessionMetadata,
+        _receipt: crate::SnapshotInstallationReceipt,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
     /// Waits for an advisory notification that a normal synchronization pull may be useful.
     /// Implementations must not place authoritative state or sensitive payloads in a hint.
     async fn next_push_hint(&self) -> Result<PushHint, TransportError> {
