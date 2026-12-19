@@ -187,6 +187,9 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         if matches!(command, AdminCommand::RevokeDevice { .. }) {
             return self.device_safety_snapshot(command);
         }
+        if super::tenant::supports(command) {
+            return self.tenant_safety_snapshot(command);
+        }
         if super::policy::supports(command) {
             return self.policy_safety_snapshot(command);
         }
@@ -218,6 +221,9 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         }
         if matches!(action.command, AdminCommand::RevokeDevice { .. }) {
             return self.execute_device_revocation(action);
+        }
+        if super::tenant::supports(&action.command) {
+            return self.execute_tenant_admin(action);
         }
         if super::policy::supports(&action.command) {
             return self.execute_policy_admin(action);
