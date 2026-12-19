@@ -352,6 +352,11 @@ impl SideEffectStore for PostgresSideEffectStore {
         if projected_job(&row)? != Some(execution.job_id) {
             return Err(SideEffectStoreError::StateConflict);
         }
+        let lookup_only: Option<sqlx::types::Uuid> =
+            row.try_get("lookup_only_by").map_err(db_error)?;
+        if lookup_only.is_some() {
+            return Err(SideEffectStoreError::StateConflict);
+        }
         let previous = decode_execution(&row, execution.intent_id)?;
         if previous
             .as_ref()
@@ -412,7 +417,7 @@ async fn locked_intent(
     tenant: TenantId,
 ) -> Result<PgRow, SideEffectStoreError> {
     sqlx::query(
-        "SELECT intent,job_id,execution,execution_fence FROM aequora_runtime_side_effect_intents
+        "SELECT intent,job_id,execution,execution_fence,lookup_only_by FROM aequora_runtime_side_effect_intents
          WHERE tenant_id=$1 AND intent_id=$2 FOR NO KEY UPDATE",
     )
     .bind(tenant.as_uuid())
@@ -430,7 +435,8 @@ async fn write_execution(
     fence: i64,
 ) -> Result<(), SideEffectStoreError> {
     sqlx::query(
-        "UPDATE aequora_runtime_side_effect_intents SET execution=$3,execution_fence=$4
+        "UPDATE aequora_runtime_side_effect_intents SET execution=$3,execution_fence=$4,
+            lookup_revision=CASE WHEN lookup_only_by IS NOT NULL THEN lookup_revision+1 ELSE lookup_revision END
          WHERE tenant_id=$1 AND intent_id=$2",
     )
     .bind(tenant.as_uuid())
@@ -443,7 +449,7 @@ async fn write_execution(
     Ok(())
 }
 
-fn decode_intent(
+pub(crate) fn decode_intent(
     row: &PgRow,
     id: SideEffectIntentId,
     tenant: TenantId,
@@ -462,7 +468,7 @@ fn projected_job(row: &PgRow) -> Result<Option<JobId>, SideEffectStoreError> {
     Ok(id.map(JobId::from_uuid))
 }
 
-fn decode_execution(
+pub(crate) fn decode_execution(
     row: &PgRow,
     intent: SideEffectIntentId,
 ) -> Result<Option<SideEffectExecution>, SideEffectStoreError> {
