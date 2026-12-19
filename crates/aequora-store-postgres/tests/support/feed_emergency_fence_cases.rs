@@ -67,6 +67,12 @@ pub(super) async fn verify(
     assert!(!running.is_finished());
     admitted.commit().await?;
     let operation = running.await??;
+    let durable = backend
+        .runtime_maintenance_state()
+        .await?
+        .ok_or("missing maintenance state")?;
+    assert!(durable.emergency_writes_stopped);
+    assert_eq!(durable.state.mode, MaintenanceMode::ReadOnly);
 
     assert!(matches!(
         backend.commit_operation(in_flight.clone()).await?,
@@ -96,6 +102,13 @@ pub(super) async fn verify(
         Ok::<_, AdminError>(())
     });
     restore.await??;
+    let restored = backend
+        .runtime_maintenance_state()
+        .await?
+        .ok_or("missing maintenance state")?;
+    assert!(!restored.emergency_writes_stopped);
+    assert_eq!(restored.state.mode, MaintenanceMode::Normal);
+    assert!(restored.state.generation.get() > durable.state.generation.get());
     assert!(matches!(
         backend.commit_operation(blocked).await?,
         CommitOutcome::Applied(_)
@@ -165,7 +178,7 @@ pub(super) async fn verify_device_revocation(
     ));
     let executor = store.clone();
     let running =
-        tokio::task::spawn_blocking(move || revoke_with_interruption(executor, action, now));
+        tokio::task::spawn_blocking(move || submit_with_interruption(executor, action, now));
     wait_for_device_lock(backend).await?;
     assert!(!running.is_finished());
     tx.commit().await?;
@@ -192,6 +205,195 @@ pub(super) async fn verify_device_revocation(
     tokio::task::spawn_blocking(move || {
         let recovered = store.recover_postgres_completion(operation, &actor, now)?;
         assert_eq!(recovered.status, AdminOperationStatus::Completed);
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+pub(super) async fn verify_tenant_access(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_store_postgres::admin_store::TenantAccessMode;
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let admitted = commit(authority, tenant, scope, 2)?;
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = principal("tenant-operator", now);
+    actor.permissions.insert(PermissionId::TenantManage);
+    actor.tenant_scope = Some(tenant);
+    let store = Arc::new(PostgresAdminStore::new(
+        backend.pool().clone(),
+        authority,
+        Runtime(Handle::current()),
+    ));
+    let planner = store.clone();
+    let requester = actor.clone();
+    let action = tokio::task::spawn_blocking(move || {
+        Ok::<_, AdminError>(new_action(
+            requester,
+            AdminCommand::SetTenantReadOnly {
+                target: planner.tenant_access_target(tenant)?,
+                read_only: true,
+            },
+        ))
+    })
+    .await??;
+    let mut tx = backend.pool().begin().await?;
+    assert!(matches!(
+        SqlxPostgresBackend::publish_in_transaction(&mut tx, &admitted, &admitted.payload).await?,
+        CommitOutcome::Applied(_)
+    ));
+    let executor = store.clone();
+    let running =
+        tokio::task::spawn_blocking(move || submit_with_interruption(executor, action, now));
+    wait_for_tenant_lock(backend).await?;
+    assert!(!running.is_finished());
+    tx.commit().await?;
+    let operation = running.await??;
+    assert_eq!(
+        backend.tenant_access_mode(tenant).await?,
+        TenantAccessMode::ReadOnly
+    );
+    assert!(matches!(
+        backend.commit_operation(admitted.clone()).await?,
+        CommitOutcome::Duplicate(_)
+    ));
+    let pending = commit(authority, tenant, scope, 2)?;
+    assert!(backend.commit_operation(pending.clone()).await.is_err());
+    assert_eq!(
+        backend
+            .operation_result(tenant, pending.operation_id)
+            .await?,
+        None
+    );
+    assert!(matches!(
+        backend
+            .commit_operation(commit(authority, TenantId::new(), scope, 2)?)
+            .await?,
+        CommitOutcome::Applied(_)
+    ));
+    verify_legacy_tenant_write(backend, tenant, scope, pending.operation_id).await?;
+    release_tenant(store.clone(), actor.clone(), tenant, operation, now).await?;
+    assert!(matches!(
+        backend.commit_operation(pending).await?,
+        CommitOutcome::Applied(_)
+    ));
+    verify_suspension(store, actor, tenant, now).await?;
+    assert_eq!(
+        backend.tenant_access_mode(tenant).await?,
+        TenantAccessMode::Suspended
+    );
+    assert!(
+        backend
+            .commit_operation(commit(authority, tenant, scope, 2)?)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+async fn verify_legacy_tenant_write(
+    backend: &SqlxPostgresBackend,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    operation: OperationId,
+) -> TestResult {
+    let legacy = sqlx::query("INSERT INTO aequora_applied_operations(tenant_id,operation_id,entity_version,scope_id,server_sequence) VALUES ($1,$2,1,$3,1)")
+        .bind(tenant.as_uuid()).bind(operation.as_uuid()).bind(scope.as_uuid())
+        .execute(backend.pool()).await;
+    let Err(sqlx::Error::Database(error)) = legacy else {
+        return Err("legacy ledger writer bypassed tenant admission".into());
+    };
+    assert_eq!(error.message(), "tenant admission policy blocks new work");
+    Ok(())
+}
+
+async fn release_tenant(
+    store: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    tenant: TenantId,
+    operation: AdminOperationId,
+    now: u64,
+) -> TestResult {
+    let release = store.clone();
+    let operator = actor.clone();
+    tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(release.clone(), release.clone(), release.clone());
+        let command = new_action(
+            operator.clone(),
+            AdminCommand::SetTenantReadOnly {
+                target: release.tenant_access_target(tenant)?,
+                read_only: false,
+            },
+        );
+        assert_eq!(
+            service.submit(command, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        assert_eq!(
+            release
+                .recover_postgres_completion(operation, &operator, now)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+async fn wait_for_tenant_lock(backend: &SqlxPostgresBackend) -> TestResult {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                WHERE wait_event_type='Lock' AND query LIKE 'UPDATE aequora_authority_write_fence%tenant_policy_revision%')")
+                .fetch_one(backend.pool()).await?;
+            if waiting { return Ok::<_, sqlx::Error>(()); }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await??;
+    Ok(())
+}
+
+async fn verify_suspension(
+    store: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    tenant: TenantId,
+    now: u64,
+) -> TestResult {
+    tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(store.clone(), store.clone(), store.clone());
+        let suspend = prepare(
+            &service,
+            new_action(
+                actor.clone(),
+                AdminCommand::SuspendTenant {
+                    target: store.tenant_access_target(tenant)?,
+                },
+            ),
+            now,
+        )?;
+        assert_eq!(
+            service.submit(suspend, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        let release = new_action(
+            actor,
+            AdminCommand::SetTenantReadOnly {
+                target: store.tenant_access_target(tenant)?,
+                read_only: false,
+            },
+        );
+        assert_eq!(
+            service.submit(release, now),
+            Err(AdminError::PostconditionNotVerified)
+        );
         Ok::<_, AdminError>(())
     })
     .await??;
@@ -225,7 +427,7 @@ async fn verify_device_rebind(
     Ok(())
 }
 
-fn revoke_with_interruption(
+fn submit_with_interruption(
     executor: Arc<PostgresAdminStore<Runtime>>,
     action: AdminAction,
     now: u64,
@@ -243,7 +445,7 @@ fn revoke_with_interruption(
         Err(error) => std::panic::resume_unwind(error),
         Ok(result) => {
             result?;
-            panic!("expected interruption after revocation commit");
+            panic!("expected interruption after admin commit");
         }
     }
 }
