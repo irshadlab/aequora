@@ -14,6 +14,12 @@ use aequora_store::{StoreError, StoreErrorReason};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{future::Future, sync::Arc};
 
+mod audit_export;
+pub use audit_export::{AuditExportArtifact, AuditExportRequest};
+pub(crate) use audit_export::{MIGRATION_0063, MIGRATION_0064};
+mod compatibility;
+pub(crate) use compatibility::MIGRATION_0061;
+pub use compatibility::PublishedCompatibilityPolicy;
 mod consumer_status;
 mod device;
 pub(crate) use device::MIGRATION_0053;
@@ -24,6 +30,15 @@ pub(crate) use jobs::{MIGRATION_0049, MIGRATION_0050, MIGRATION_0052};
 pub(crate) use maintenance::{
     MIGRATION_0046, MIGRATION_0047, MIGRATION_0048, check_maintenance_write_fence,
     worker_admission_allowed,
+};
+mod legal_hold;
+pub(crate) use legal_hold::{
+    MIGRATION_0060, MIGRATION_0062, journal_hold_limit, snapshot_hold_blocks,
+};
+mod integrity_repair;
+pub(crate) use integrity_repair::MIGRATION_0059;
+pub use integrity_repair::{
+    IntegrityRepairDispatch, IntegrityRepairReceipt, IntegrityRepairRequest,
 };
 pub(crate) mod integrity_scan;
 mod policy;
@@ -220,7 +235,18 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
                 AdminCommand::ExpireSnapshot { .. } => self.verifies_expiry_completion(record),
                 AdminCommand::BuildSnapshot { .. } => self.verifies_build_completion(record),
                 AdminCommand::ScanIntegrity { .. } => self.verifies_scan_completion(record),
+                AdminCommand::RepairIntegrity { .. } => self.verifies_repair_completion(record),
+                AdminCommand::UpdateCompatibility { .. } => {
+                    self.verifies_compatibility_completion(record)
+                }
+                AdminCommand::CreateExport { .. } => self.verifies_audit_export_completion(record),
+                command if audit_export::supports_purge(command) => {
+                    self.verifies_export_purge_completion(record)
+                }
                 AdminCommand::RevokeDevice { .. } => self.verifies_device_completion(record),
+                command if legal_hold::supports(command) => {
+                    self.verifies_legal_hold_completion(record)
+                }
                 command if tenant::supports(command) => self.verifies_tenant_completion(record),
                 command if jobs::supports(command) => self.verifies_job_completion(record),
                 command if policy::supports(command) => self.verifies_policy_completion(record),
