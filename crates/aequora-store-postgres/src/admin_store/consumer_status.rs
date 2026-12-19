@@ -184,6 +184,18 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         ) {
             return self.maintenance_safety_snapshot(command);
         }
+        if matches!(command, AdminCommand::ScanIntegrity { .. }) {
+            return self.scan_safety_snapshot(command);
+        }
+        if matches!(command, AdminCommand::BuildSnapshot { .. }) {
+            return self.build_safety_snapshot(command);
+        }
+        if matches!(command, AdminCommand::ExpireSnapshot { .. }) {
+            return self.expiry_safety_snapshot(command);
+        }
+        if matches!(command, AdminCommand::VerifySnapshot { .. }) {
+            return self.snapshot_safety_snapshot(command);
+        }
         if matches!(command, AdminCommand::RevokeDevice { .. }) {
             return self.device_safety_snapshot(command);
         }
@@ -218,6 +230,18 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
             AdminCommand::SetMaintenanceMode { .. } | AdminCommand::EmergencyStopWrites { .. }
         ) {
             return self.execute_maintenance(action);
+        }
+        if matches!(action.command, AdminCommand::ScanIntegrity { .. }) {
+            return self.execute_integrity_scan(action);
+        }
+        if matches!(action.command, AdminCommand::BuildSnapshot { .. }) {
+            return self.execute_snapshot_build(action);
+        }
+        if matches!(action.command, AdminCommand::ExpireSnapshot { .. }) {
+            return self.execute_snapshot_expiry(action);
+        }
+        if matches!(action.command, AdminCommand::VerifySnapshot { .. }) {
+            return self.execute_snapshot_verification(action);
         }
         if matches!(action.command, AdminCommand::RevokeDevice { .. }) {
             return self.execute_device_revocation(action);
