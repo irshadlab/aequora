@@ -65,7 +65,8 @@ scope-feed pause and resume use durable recovery receipts. PostgreSQL stops new 
 during maintenance, with exact receipts for job cancellation, quarantine and guarded retry.
 Lookup-only provider reconciliation and planned dynamic-policy updates and rollback have
 durable recovery receipts. Expired business deadlines permit only reviewed lookup-only
-recovery; registered device revocation also fences Tx B. Host device credential validation,
+recovery; registered device revocation also fences Tx B. Tenant read-only and suspension fence Tx B and new job claims. The maintenance
+controller accepts generation-bound durable evidence. Host device credential validation,
 request and connection drain, provider lookup routing,
 runtime policy propagation, additional admin executors, and their recovery evidence remain open.
 
