@@ -108,7 +108,7 @@ use rayon::prelude::*;
 use std::{
     collections::HashSet,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU8, Ordering},
     },
     time::Instant,
@@ -263,10 +263,38 @@ impl MaintenanceMode {
     }
 }
 
-/// Cloneable, lock-free maintenance policy handle suitable for an authenticated control plane.
+/// Cloneable maintenance policy handle with lock-free admission reads.
 #[derive(Clone, Default)]
 pub struct MaintenanceController {
     mode: Arc<AtomicU8>,
+    policy: Arc<Mutex<MaintenanceControllerPolicy>>,
+}
+
+#[derive(Default)]
+struct MaintenanceControllerPolicy {
+    local: MaintenanceMode,
+    durable: Option<aequora_authority::admin::RuntimeMaintenanceState>,
+}
+
+impl MaintenanceControllerPolicy {
+    fn effective(&self) -> MaintenanceMode {
+        use aequora_authority::admin::MaintenanceMode as AdminMode;
+        let durable =
+            self.durable
+                .map_or(MaintenanceMode::Normal, |record| match record.state.mode {
+                    AdminMode::Drain => MaintenanceMode::SyncPaused,
+                    AdminMode::ReadOnly | AdminMode::Recovery => MaintenanceMode::ReadOnly,
+                    AdminMode::Normal if record.emergency_writes_stopped => {
+                        MaintenanceMode::ReadOnly
+                    }
+                    AdminMode::Normal => MaintenanceMode::Normal,
+                });
+        if self.local as u8 >= durable as u8 {
+            self.local
+        } else {
+            durable
+        }
+    }
 }
 
 impl MaintenanceController {
@@ -280,15 +308,43 @@ impl MaintenanceController {
         }
     }
 
-    /// Atomically changes the active mode and returns the previous value.
+    /// Atomically changes the local mode and returns the previous local value.
+    /// A stricter durable policy remains effective.
     #[must_use]
     pub fn set_mode(&self, mode: MaintenanceMode) -> MaintenanceMode {
-        let previous = self.mode.swap(mode as u8, Ordering::AcqRel);
-        match previous {
-            1 => MaintenanceMode::ReadOnly,
-            2 => MaintenanceMode::SyncPaused,
-            _ => MaintenanceMode::Normal,
+        let mut policy = self
+            .policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = policy.local;
+        policy.local = mode;
+        self.mode.store(policy.effective() as u8, Ordering::Release);
+        previous
+    }
+
+    /// Applies coherent, authority-sourced maintenance evidence.
+    ///
+    /// # Errors
+    /// Rejects a stale generation, conflicting evidence at the same generation,
+    /// or an unavailable controller without changing admission.
+    pub fn apply_admin_state(
+        &self,
+        incoming: aequora_authority::admin::RuntimeMaintenanceState,
+    ) -> Result<(), aequora_authority::admin::AdminError> {
+        use aequora_authority::admin::AdminError;
+        let mut policy = self
+            .policy
+            .lock()
+            .map_err(|_| AdminError::StoreUnavailable)?;
+        if policy.durable.is_some_and(|prior| {
+            incoming.state.generation.get() < prior.state.generation.get()
+                || (incoming.state.generation == prior.state.generation && incoming != prior)
+        }) {
+            return Err(AdminError::ConfigGenerationConflict);
         }
+        policy.durable = Some(incoming);
+        self.mode.store(policy.effective() as u8, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -1644,6 +1700,63 @@ mod tests {
             MaintenanceMode::ReadOnly
         );
         assert_eq!(controller.mode(), MaintenanceMode::SyncPaused);
+    }
+
+    #[test]
+    fn durable_maintenance_application_preserves_generation_and_local_gate()
+    -> Result<(), aequora_authority::admin::AdminError> {
+        use aequora_authority::admin::{
+            AdminError, AdminReasonCode, ConfigGeneration, MaintenanceId,
+            MaintenanceMode as AdminMode, MaintenanceState, RuntimeMaintenanceState,
+        };
+        let controller = MaintenanceController::default();
+        let mut record = RuntimeMaintenanceState {
+            state: MaintenanceState {
+                maintenance_id: MaintenanceId::new(),
+                mode: AdminMode::Drain,
+                generation: ConfigGeneration::INITIAL,
+                reason: AdminReasonCode::PlannedMaintenance,
+                effective_at_unix_ms: 1,
+            },
+            emergency_writes_stopped: false,
+        };
+        controller.apply_admin_state(record)?;
+        assert_eq!(controller.mode(), MaintenanceMode::SyncPaused);
+        let stale = record;
+        assert_eq!(
+            controller.set_mode(MaintenanceMode::Normal),
+            MaintenanceMode::Normal
+        );
+        assert_eq!(controller.mode(), MaintenanceMode::SyncPaused);
+        record.state.generation = ConfigGeneration::new(2)?;
+        record.state.mode = AdminMode::Normal;
+        record.emergency_writes_stopped = true;
+        controller.apply_admin_state(record)?;
+        assert_eq!(controller.mode(), MaintenanceMode::ReadOnly);
+        assert_eq!(
+            controller.apply_admin_state(stale),
+            Err(AdminError::ConfigGenerationConflict)
+        );
+        let mut conflicting = record;
+        conflicting.emergency_writes_stopped = false;
+        assert_eq!(
+            controller.apply_admin_state(conflicting),
+            Err(AdminError::ConfigGenerationConflict)
+        );
+        assert_eq!(
+            controller.set_mode(MaintenanceMode::SyncPaused),
+            MaintenanceMode::Normal
+        );
+        record.state.generation = ConfigGeneration::new(3)?;
+        record.emergency_writes_stopped = false;
+        controller.apply_admin_state(record)?;
+        assert_eq!(controller.mode(), MaintenanceMode::SyncPaused);
+        assert_eq!(
+            controller.set_mode(MaintenanceMode::Normal),
+            MaintenanceMode::SyncPaused
+        );
+        assert_eq!(controller.mode(), MaintenanceMode::Normal);
+        Ok(())
     }
 
     #[test]
