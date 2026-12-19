@@ -25,9 +25,19 @@ pub(crate) use maintenance::{
     MIGRATION_0046, MIGRATION_0047, MIGRATION_0048, check_maintenance_write_fence,
     worker_admission_allowed,
 };
+pub(crate) mod integrity_scan;
 mod policy;
+mod snapshot;
+pub use integrity_scan::IntegrityScanRequest;
+pub(crate) use integrity_scan::MIGRATION_0058;
+pub(crate) mod snapshot_build;
+mod snapshot_expiry;
+pub(crate) use snapshot_build::MIGRATION_0057;
+pub use snapshot_build::SnapshotBuildRequest;
+pub(crate) use snapshot_expiry::MIGRATION_0056;
 mod tenant;
 pub(crate) use policy::{MIGRATION_0009, MIGRATION_0051};
+pub(crate) use snapshot::{MIGRATION_0055, record_snapshot_root};
 pub use tenant::TenantAccessMode;
 pub(crate) use tenant::{MIGRATION_0054, current_tenant_access};
 
@@ -206,6 +216,10 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
                             &self.pool, record,
                         ))
                 }
+                AdminCommand::VerifySnapshot { .. } => self.verifies_snapshot_completion(record),
+                AdminCommand::ExpireSnapshot { .. } => self.verifies_expiry_completion(record),
+                AdminCommand::BuildSnapshot { .. } => self.verifies_build_completion(record),
+                AdminCommand::ScanIntegrity { .. } => self.verifies_scan_completion(record),
                 AdminCommand::RevokeDevice { .. } => self.verifies_device_completion(record),
                 command if tenant::supports(command) => self.verifies_tenant_completion(record),
                 command if jobs::supports(command) => self.verifies_job_completion(record),
