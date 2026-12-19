@@ -197,6 +197,18 @@ async fn verify_admin_fences(
         backend, authority,
     ))
     .await?;
+    Box::pin(feed_emergency_fence_cases::verify_tenant_legal_hold(
+        backend, authority,
+    ))
+    .await?;
+    Box::pin(feed_emergency_fence_cases::verify_selector_holds(
+        backend, authority,
+    ))
+    .await?;
+    Box::pin(feed_emergency_fence_cases::verify_audit_metadata_export(
+        backend, authority,
+    ))
+    .await?;
     Ok(())
 }
 
