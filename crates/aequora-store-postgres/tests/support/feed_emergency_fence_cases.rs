@@ -298,6 +298,203 @@ pub(super) async fn verify_tenant_access(
     Ok(())
 }
 
+pub(super) async fn verify_snapshot_admin(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    backend
+        .commit_operation(commit(authority, tenant, scope, 2)?)
+        .await?;
+    let descriptor = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    let snapshot = descriptor.snapshot_id;
+    let store = Arc::new(PostgresAdminStore::new(
+        backend.pool().clone(),
+        authority,
+        Runtime(Handle::current()),
+    ));
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = principal("snapshot-verifier", now);
+    actor.permissions.insert(PermissionId::SnapshotVerify);
+    actor.tenant_scope = Some(tenant);
+    let executor = store.clone();
+    let requester = actor.clone();
+    let operation = tokio::task::spawn_blocking(move || {
+        let target = executor.snapshot_verification_target(tenant, snapshot)?;
+        submit_with_interruption(
+            executor,
+            new_action(requester, AdminCommand::VerifySnapshot { target }),
+            now,
+        )
+    })
+    .await??;
+    sqlx::query(
+        "UPDATE aequora_snapshot_entities SET payload=$3 WHERE tenant_id=$1 AND snapshot_id=$2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(snapshot.as_uuid())
+    .bind(vec![9_u8])
+    .execute(backend.pool())
+    .await?;
+    let recover = store.clone();
+    tokio::task::spawn_blocking(move || {
+        let completed = recover.recover_postgres_completion(operation, &actor, now)?;
+        assert_eq!(completed.status, AdminOperationStatus::Completed);
+        let service = AdminService::new(recover.clone(), recover.clone(), recover.clone());
+        let target = recover.snapshot_verification_target(tenant, snapshot)?;
+        let action = new_action(actor, AdminCommand::VerifySnapshot { target });
+        assert_eq!(
+            service.submit(action, now),
+            Err(AdminError::PostconditionNotVerified)
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+pub(super) async fn verify_snapshot_expiry(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    backend
+        .commit_operation(commit(authority, tenant, scope, 2)?)
+        .await?;
+    let first = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(1)).await?,
+        1
+    );
+    let store = Arc::new(PostgresAdminStore::new(
+        backend.pool().clone(),
+        authority,
+        Runtime(Handle::current()),
+    ));
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = principal("snapshot-expiry", now);
+    actor.permissions.insert(PermissionId::SnapshotExpire);
+    actor.assurance = AssuranceLevel::HardwareBacked;
+    let mut reviewer = actor.clone();
+    reviewer.principal_id = "expiry-reviewer".into();
+    reject_last_snapshot(
+        store.clone(),
+        actor.clone(),
+        reviewer.clone(),
+        tenant,
+        first.snapshot_id,
+        now,
+    )
+    .await?;
+    let replacement = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    let admin = store.clone();
+    tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(
+            admin.clone(),
+            Arc::new(InterruptAfterFence(admin.clone())),
+            admin.clone(),
+        );
+        let action = prepare(
+            &service,
+            new_action(
+                actor,
+                AdminCommand::ExpireSnapshot {
+                    target: admin.snapshot_expiry_target(tenant, first.snapshot_id)?,
+                },
+            ),
+            now,
+        )?;
+        let id = action.admin_operation_id;
+        assert_eq!(
+            service.submit(action, now)?.status,
+            AdminOperationStatus::AwaitingApproval
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            service.approve(id, &reviewer, now)
+        }));
+        match result {
+            Err(error) if error.is::<FenceCommitted>() => {}
+            Err(error) => std::panic::resume_unwind(error),
+            Ok(result) => {
+                result?;
+                panic!("expected interruption after expiry");
+            }
+        }
+        assert_eq!(
+            admin
+                .recover_postgres_completion(id, &reviewer, now)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(id)
+    })
+    .await??;
+    assert!(
+        backend
+            .read_snapshot(tenant, first.snapshot_id, 0, 10, 1024)
+            .await
+            .is_err()
+    );
+    assert!(
+        backend
+            .read_snapshot(tenant, replacement.snapshot_id, 0, 10, 1024)
+            .await
+            .is_ok()
+    );
+    Ok(())
+}
+
+async fn reject_last_snapshot(
+    store: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    reviewer: AdminPrincipal,
+    tenant: TenantId,
+    snapshot: aequora_types::SnapshotId,
+    now: u64,
+) -> TestResult {
+    let admin = store.clone();
+    let requester = actor.clone();
+    let approver = reviewer.clone();
+    tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(admin.clone(), admin.clone(), admin.clone());
+        let action = prepare(
+            &service,
+            new_action(
+                requester,
+                AdminCommand::ExpireSnapshot {
+                    target: admin.snapshot_expiry_target(tenant, snapshot)?,
+                },
+            ),
+            now,
+        )?;
+        let pending = service.submit(action, now)?;
+        assert_eq!(pending.status, AdminOperationStatus::AwaitingApproval);
+        assert_eq!(
+            service.approve(pending.action.admin_operation_id, &approver, now),
+            Err(AdminError::PostconditionNotVerified)
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
 async fn verify_legacy_tenant_write(
     backend: &SqlxPostgresBackend,
     tenant: TenantId,
@@ -422,6 +619,16 @@ async fn verify_device_rebind(
     assert!(
         !backend
             .device_binding_is_active(tenant, device.device_id, device.actor_id, 1)
+            .await?
+    );
+    assert!(
+        backend
+            .registered_sync_identity_is_allowed(tenant, device.device_id, device.actor_id, 3)
+            .await?
+    );
+    assert!(
+        !backend
+            .registered_sync_identity_is_allowed(tenant, device.device_id, device.actor_id, 1)
             .await?
     );
     Ok(())
