@@ -105,6 +105,15 @@ Migration 54 also fences new job claims for read-only and suspended tenants whil
 preserving existing leases. The PostgreSQL job suite exercises tenant isolation,
 release of read-only admission, and rejection of earlier job-writer SQL.
 
+Migration 57 schedules snapshot builds as durable Part 23 jobs with a host-registered
+kind and deterministic job identity. The PostgreSQL jobs suite verifies exact
+partition binding, replay and receipt-backed admin completion.
+
+Migration 58 also schedules reviewed integrity scans. The worker binds the exact
+request and lease to the canonical digest tree and commits a durable result receipt.
+The live PostgreSQL jobs suite verifies bounds, replay and admin recovery.
+Host registration and polling remain required.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
