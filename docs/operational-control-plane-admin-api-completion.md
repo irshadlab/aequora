@@ -109,8 +109,124 @@ updated state and the original action's result receipt together.
 after a later maintenance change. `postgres_admin` covers stale planning, exact replay,
 and recovery after a later generation is installed.
 
-The service host still applies this durable configuration to its runtime maintenance
-gate. Immediate emergency write fencing and deployed propagation are open.
+### PostgreSQL emergency write fencing
+
+Migration 47 adds the authority write fence and records its state in the maintenance
+receipt. `PostgresAdminStore` executes `EmergencyStopWrites` through the same
+generation-bound target as `SetMaintenanceMode`. It requires the exact executing
+action, a live plan, and committed approval and execution audit evidence. The
+emergency latch, `ReadOnly` maintenance state, and action receipt commit together.
+
+`prepare_commit_in_transaction` holds a shared lock on the latch until Tx B ends.
+The stop waits for admitted writers and blocks new canonical writes, including
+caller-owned publication transactions. Previously committed `OperationId` replays
+still return their ledger result. A later planned `SetMaintenanceMode(Normal)`
+releases the latch. `recover_maintenance_completion` verifies the original
+emergency receipt even after that release.
+
+The live `postgres_feed` suite exercises the concurrent stop, blocked writes,
+duplicate replay, interrupted completion recovery, and explicit release via
+`postgres_feed_commits_canonical_effect_and_offset_together`. `postgres_admin` and
+`cargo xtask check admin` cover the approval, audit, and execution contracts
+identified by `AEQ-INV-ADMIN001` through `AEQ-INV-ADMIN009`.
+
+### PostgreSQL maintenance policy and recovery dispatch
+
+Migration 48 backfills the existing maintenance record onto the Tx B fence row.
+`initialize_maintenance`, `compare_and_swap`, and the reviewed maintenance executor
+update the record and fence together. `check_maintenance_write_fence` blocks new
+canonical writes in ReadOnly and Recovery. Committed operation replays remain
+available. The explicit emergency latch still requires a planned return to Normal
+through the admin executor. The live `postgres_feed` suite checks ReadOnly admission
+and release alongside emergency fencing.
+
+`PostgresAdminStore::recover_postgres_completion` selects the receipt verifier for
+maintenance, emergency stop, scope-feed pause or resume, and reviewed feed actions
+with subsystem receipts. It uses the existing authorization, execution audit, and
+exact evidence checks. The live `postgres_feed` suite covers receipt dispatch and
+rejection when feed projection evidence does not match.
+
+### PostgreSQL job admin execution and worker admission
+
+Migration 49 adds `aequora_admin_job_receipts`. `PostgresAdminStore::job_admin_target`
+binds job identity, tenant, authority epoch and the exact stored job state digest.
+The executor validates the target under the job lock, checks the executing action
+and audit, runs the existing `job_store::admin_transition`, and commits the
+receipt with the transition. `CancelJob` requests cooperative cancellation for
+running jobs. Its receipt proves the cancellation request transition.
+`QuarantineJob` uses the existing lease and attempt fencing. `RetryJob` accepts failed jobs with a matching current host descriptor,
+no stored or current external idempotency requirement, and no linked side-effect
+intent. The host supplies the active job registry through `with_job_registry`;
+missing registry evidence blocks retry. The lower-level PostgreSQL job transition
+uses the same guard. External or ambiguous work is routed through lookup-only reconciliation
+when the job and provider evidence qualify.
+`recover_postgres_completion` verifies the exact job receipt even after the job
+changes again.
+
+`PostgresJobStore::claim_ready` holds the shared maintenance fence through claim
+commit. Non-Normal modes and the emergency latch stop new claims; existing leased
+jobs retain their normal fenced completion path. `postgres_jobs::native_job_store_preserves_atomicity_dependencies_and_leases`
+checks Drain, completion of an admitted claim, resumed admission, interrupted admin
+receipt recovery, stale targets, cancellation, quarantine and rejection of unsafe
+external retry and retry without a current registry. The Part 23 and Part 24 gates check `AEQ-INV-JOB001` through
+`AEQ-INV-JOB009` and `AEQ-INV-ADMIN001` through `AEQ-INV-ADMIN009`.
+
+### PostgreSQL provider reconciliation and dynamic-policy execution
+
+Migration 50 binds `ReconcileJob` to the exact failed or quarantined job and uncertain
+provider intent, execution, and fence evidence through `job_reconciliation_target`.
+The executor locks intent before job, schedules a new fenced lease, and commits the
+admin receipt and `lookup_only_by` marker in the same transaction. The receipt proves
+the scheduling action. `PostgresSideEffectStore::run_provider` checks that marker,
+requires provider lookup capability and uses the existing idempotency key and reference.
+A negative, unavailable, or inconclusive lookup stays ambiguous. No dispatch or generic
+execution-state CAS can bypass the lookup-only marker. Confirmed results use the existing
+deterministic result-operation route. Migration 52 allows reviewed lookup-only work
+after its original business deadline while retaining that deadline and the normal
+lease, attempt timeout, and authority fences. The claim requires a reviewed retry
+override and a current external-effect descriptor. The database requires an advanced
+lookup revision on writes to marked execution rows, rejecting older writer SQL.
+The `postgres_jobs` suite exercises interruption, receipt recovery,
+failed and quarantined jobs, overdue lookup-only claims with the original deadline,
+rejected legacy writer SQL, unsupported providers, negative lookup, and confirmed result
+replay.
+
+Migration 51 adds `aequora_admin_policy_receipts`. `dynamic_policy_target` binds
+the authority, epoch, and expected policy generation. `UpdateDynamicConfig` and
+`RollbackDynamicConfig` verify the exact executing action, live plan, and execution
+audit. The existing append-only generation CAS and receipt commit together.
+`recover_postgres_completion` verifies the historical generation, actor, and policy
+against the committed command. The live `postgres_admin` suite covers an interrupted
+update, stale target, replay, planned rollback, and recovery after a later generation
+is installed. The admin and jobs architecture gates verify the existing
+`AEQ-INV-ADMIN001` through `AEQ-INV-ADMIN009` and `AEQ-INV-JOB001` through
+`AEQ-INV-JOB009` identifiers.
+
+### PostgreSQL device revocation
+
+Migration 53 adds `aequora_admin_device_receipts` and guards device reactivation.
+`PostgresAdminStore::device_revocation_target` binds the authority, epoch, tenant,
+device, generation and exact binding digest. `RevokeDevice` verifies the live plan
+and execution audit, then commits revoked status, an incremented binding generation
+and the action receipt together. The receipt supports historical recovery through
+`recover_postgres_completion`, including after a newer binding is installed.
+
+The Tx B maintenance fence query also holds a shared lock on a registered device
+binding. Revocation waits for admitted writes. New writes require an active matching
+actor binding when a device is registered; duplicate operation results remain
+idempotent. Existing adapters can still use their host-supplied authentication for
+devices without a registered record. A revoked binding cannot be reactivated at the
+same or an older generation. The `postgres_feed` suite exercises concurrent
+revocation, committed replay, blocked fresh writes, rejected stale reactivation,
+newer binding installation and historical admin recovery. The host can use
+`SqlxPostgresBackend::device_binding_is_active` to validate the current binding
+generation after credential authentication. Deployed credential verification and
+session termination remain open.
+
+The host still needs to apply Drain to new request, connection, and admin admission,
+readiness, and shutdown, and apply durable dynamic policy to its runtime.
+Provider-specific routing and lookup qualification require deployment evidence.
+Physical fencing and traffic switchover remain open.
 
 ## Remaining / Left & Environment Gates
 
