@@ -136,6 +136,7 @@ pub struct PostgresJobStore {
     pool: PgPool,
     authority: AuthorityCommitContext,
     registry: Arc<JobRegistry>,
+    worker_region: Option<aequora_types::RegionId>,
 }
 
 impl PostgresJobStore {
@@ -150,7 +151,17 @@ impl PostgresJobStore {
             pool,
             authority,
             registry,
+            worker_region: None,
         }
+    }
+
+    /// Binds a worker adapter to its host-authenticated deployment region.
+    /// All new claims, including jobs without an explicit region, then obey the
+    /// durable regional drain fence. Existing leases retain their normal semantics.
+    #[must_use]
+    pub const fn with_worker_region(mut self, region: aequora_types::RegionId) -> Self {
+        self.worker_region = Some(region);
+        self
     }
 
     /// Inserts a job into a caller-owned authority transaction.
@@ -400,6 +411,19 @@ impl JobStore for PostgresJobStore {
             tx.commit().await.map_err(db_error)?;
             return Ok(Vec::new());
         }
+        if let Some(region) = self.worker_region {
+            let drained: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM aequora_admin_drained_regions WHERE region_id=$1)",
+            )
+            .bind(i32::from(region.get()))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            if drained {
+                tx.commit().await.map_err(db_error)?;
+                return Ok(Vec::new());
+            }
+        }
         let now = number(database_now(&mut tx).await?)?;
         let rows = sqlx::query(
             "SELECT job.*
@@ -408,6 +432,7 @@ impl JobStore for PostgresJobStore {
                AND NOT EXISTS (SELECT 1 FROM aequora_admin_tenant_access access WHERE access.tenant_id=job.tenant_id AND access.mode<>'active')
                AND capabilities <@ $2::bigint[]
                AND (region IS NULL OR region = ANY($3))
+               AND NOT EXISTS (SELECT 1 FROM aequora_admin_drained_regions drain WHERE drain.region_id=job.region)
                AND ((job.state IN ('running','cancel_requested') AND job.lease_expires_ms <= $4)
                  OR (job.state IN ('pending','ready','waiting','retry_scheduled')
                    AND job.due_ms <= $4 AND NOT EXISTS (
