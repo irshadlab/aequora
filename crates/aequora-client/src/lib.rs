@@ -2307,6 +2307,15 @@ where
             cursor = Some(response.cursor);
             offset = response.next_offset;
             if !response.has_more {
+                self.transport
+                    .snapshot_installed(
+                        &self.config.session,
+                        aequora_protocol::SnapshotInstallationReceipt {
+                            snapshot_id: response.snapshot_id,
+                            cursor: response.cursor,
+                        },
+                    )
+                    .await?;
                 return Ok(BootstrapOutcome {
                     snapshot_id: response.snapshot_id,
                     pages,
@@ -2522,6 +2531,16 @@ where
                 offset = response.next_offset;
                 attempt = 0;
                 if !response.has_more {
+                    drop(stream);
+                    self.transport
+                        .snapshot_installed(
+                            &self.config.session,
+                            aequora_protocol::SnapshotInstallationReceipt {
+                                snapshot_id: response.snapshot_id,
+                                cursor: response.cursor,
+                            },
+                        )
+                        .await?;
                     return Ok(BootstrapOutcome {
                         snapshot_id: response.snapshot_id,
                         pages,
