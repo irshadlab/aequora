@@ -83,6 +83,11 @@ authoritative adapter that omits a required boundary flag.
 - Stoolap conflict resolution uses a compare-and-set update (`resolved = 0`) and rejects a missing
   or already resolved record.
 
+Tenant access transitions hold the authority write fence exclusively and advance its
+row version. Canonical Tx B and job claim transactions hold the shared fence through
+commit. Database triggers fence blocked tenant ledger inserts and new leases, while
+committed operation replays retain their original results.
+
 ## Failure and recovery evidence
 
 The Stoolap-to-PostgreSQL HTTP suite exercises an interrupted exchange after
