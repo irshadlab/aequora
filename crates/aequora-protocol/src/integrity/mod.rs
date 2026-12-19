@@ -519,6 +519,15 @@ pub struct RepairPlan {
     pub strategy: RepairStrategy,
 }
 
+/// Authenticated transport report of a committed remote replica repair.
+/// The action digest binds it to the reviewed administrative request.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RemoteIntegrityRepairReceipt {
+    pub action_digest: [u8; 32],
+    pub repair_id: RepairId,
+    pub after: IntegritySnapshot,
+}
+
 /// Policy bounds for automatic repair escalation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RepairPolicy {
