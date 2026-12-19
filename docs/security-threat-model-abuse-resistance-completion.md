@@ -13,6 +13,11 @@ This file records implementation locations and verification without duplicating 
   assets, attacker classes, trust boundaries, and the ten Part 27 invariants.
 - `AuthContext::from_validated_security` is the explicit bridge into authoritative sync execution;
   it cannot construct sync identity without the policy-validated active device binding.
+  The PostgreSQL admin adapter commits reviewed revocation and advances the binding
+  generation. `SqlxPostgresBackend::device_binding_is_active` supplies the host with
+  exact active-binding evidence, and Tx B rejects new writes from a revoked registered
+  binding. Deployed credential validation and live-session termination remain host
+  integration. See [Part 24](operational-control-plane-admin-api-completion.md#postgresql-device-revocation).
 - The shared invariant registry contains `AEQ-INV-SEC001` through `AEQ-INV-SEC010`, each with a
   model assertion, property/regression test, adapter contract, and payload-free diagnostic metric.
 - `config/security.ron` is a fail-closed Standard example. Enterprise and HighAssurance constructors
@@ -43,3 +48,8 @@ Verified on 2026-08-29 from the final working tree:
   a socket under this sandbox (`Operation not permitted`), an environmental limitation rather than
   a security assertion failure; and
 - formatting and diff hygiene passed before handoff.
+
+The later PostgreSQL device-revocation batch passed the focused security gate with
+the current typed CLI dispatcher and executable example-policy validation. The
+local PostgreSQL feed suite verified the registered-device fence, binding generation
+checks, and revocation recovery.
