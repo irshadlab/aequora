@@ -66,6 +66,38 @@ head, durable receipt replay, tenant isolation and completion recovery.
 Host registration, result authorization and application of reviewed repair plans
 remain open.
 
+### Verified replica repairs and historical completion
+
+`SqlxPostgresBackend::integrity_scan_partition_data` exports complete requested canonical partitions from a committed scan only when the current authority fence, scope head, reviewed entity/payload bounds and recomputed tree all match. It rejects stale or changed evidence, cross-tenant requests and duplicate partition IDs. Host authorization is required before export.
+
+Stoolap migration 0008 persists a unique repair ID, an exact request digest and
+the preserved pending-operation identities in the same local transaction as
+the authoritative-base and projection updates. `StoolapDatabase::repair_verified_replica`
+checks the host-authenticated authority manifest, cursor and generation, verifies
+complete data for every affected partition against its committed root, and derives
+the exact replacement/removal set. The ordinary repair path rejects missing,
+extra or duplicate entities and incompatible hash schemas. A repeated exact request
+returns its original historical report without reapplying the projection, and a
+changed request with the same ID fails. `StoolapDatabase::integrity_repair_receipt`
+reads that exact historical result. The host must bind both the manifest and request
+to the authenticated local-store identity. The persistent test
+`integrity_repair_is_atomic_and_preserves_pending_operations` verifies incomplete
+evidence rejection, reopening, receipt lookup, exact replay, mismatch rejection,
+and unchanged pending intent and cursor (AEQ-INV-AE001–AE005).
+
+Migration 59 adds the [device-bound repair admin dispatch and receipt](operational-control-plane-admin-api-completion.md#postgresql-device-bound-integrity-repair-dispatch-and-completion).
+The server binds the exact approved request to an active device, exports the affected
+partitions under the job and authority fences, and validates the authenticated device's
+reported post-repair roots before recording immutable completion. The host still
+provides credential/scope authorization and client transport. Stoolap migration
+0009 and `StoolapDatabase::repair_remote_integrity` verify post-repair partition roots
+and commit the shared `RemoteIntegrityRepairReceipt` with the repair. Exact replay
+returns the historical receipt across cursor advancement and restart, as exercised
+by `remote_integrity_proof_survives_cursor_advance_and_reopen`. The server
+manifest-only recovery path and local receipt lookup bind the original action,
+plan and authority evidence without requiring historical payloads. A changed action
+digest or missing historical proof fails closed.
+
 ## Remaining / Left & Environment Gates
 
 Offline unit, model, adapter, Clippy, documentation, dependency-boundary, and database-neutrality
