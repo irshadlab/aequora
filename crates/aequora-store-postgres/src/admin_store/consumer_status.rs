@@ -184,6 +184,9 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         ) {
             return self.maintenance_safety_snapshot(command);
         }
+        if matches!(command, AdminCommand::RepairIntegrity { .. }) {
+            return self.repair_safety_snapshot(command);
+        }
         if matches!(command, AdminCommand::ScanIntegrity { .. }) {
             return self.scan_safety_snapshot(command);
         }
@@ -198,6 +201,18 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         }
         if matches!(command, AdminCommand::RevokeDevice { .. }) {
             return self.device_safety_snapshot(command);
+        }
+        if super::audit_export::supports_purge(command) {
+            return self.export_purge_safety_snapshot(command);
+        }
+        if matches!(command, AdminCommand::CreateExport { .. }) {
+            return self.audit_export_safety_snapshot(command);
+        }
+        if matches!(command, AdminCommand::UpdateCompatibility { .. }) {
+            return self.compatibility_safety_snapshot(command);
+        }
+        if super::legal_hold::supports(command) {
+            return self.legal_hold_safety_snapshot(command);
         }
         if super::tenant::supports(command) {
             return self.tenant_safety_snapshot(command);
@@ -231,6 +246,9 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         ) {
             return self.execute_maintenance(action);
         }
+        if matches!(action.command, AdminCommand::RepairIntegrity { .. }) {
+            return self.execute_integrity_repair(action);
+        }
         if matches!(action.command, AdminCommand::ScanIntegrity { .. }) {
             return self.execute_integrity_scan(action);
         }
@@ -245,6 +263,18 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         }
         if matches!(action.command, AdminCommand::RevokeDevice { .. }) {
             return self.execute_device_revocation(action);
+        }
+        if super::audit_export::supports_purge(&action.command) {
+            return self.execute_export_purge(action);
+        }
+        if matches!(action.command, AdminCommand::CreateExport { .. }) {
+            return self.execute_audit_export(action);
+        }
+        if matches!(action.command, AdminCommand::UpdateCompatibility { .. }) {
+            return self.execute_compatibility(action);
+        }
+        if super::legal_hold::supports(&action.command) {
+            return self.execute_legal_hold(action);
         }
         if super::tenant::supports(&action.command) {
             return self.execute_tenant_admin(action);
