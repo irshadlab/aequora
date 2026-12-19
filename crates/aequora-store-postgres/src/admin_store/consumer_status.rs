@@ -134,19 +134,26 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         now_unix_ms: u64,
     ) -> Result<AdminOperationRecord, AdminError> {
         self.recover_verified_completion(id, actor, now_unix_ms, |record| {
-            let (target, _) = command_target(&record.action.command)?;
-            let digest = record.action.digest()?;
-            if digest != record.payload_digest || target.authority != self.authority.authority_id {
-                return Ok(false);
-            }
-            self.runtime.wait(async {
-                sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM aequora_admin_feed_status_receipts
-                     WHERE operation_id=$1 AND consumer_id=$2 AND action_digest=$3 AND source_revision=$4)",
-                )
-                .bind(id.as_uuid()).bind(target.consumer.as_uuid()).bind(digest.as_slice())
-                .bind(target.revision).fetch_one(&self.pool).await.map_err(db_error)
-            })
+            self.verifies_feed_consumer_status(record)
+        })
+    }
+
+    pub(super) fn verifies_feed_consumer_status(
+        &self,
+        record: &AdminOperationRecord,
+    ) -> Result<bool, AdminError> {
+        let (target, _) = command_target(&record.action.command)?;
+        let digest = record.action.digest()?;
+        if digest != record.payload_digest || target.authority != self.authority.authority_id {
+            return Ok(false);
+        }
+        self.runtime.wait(async {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM aequora_admin_feed_status_receipts
+                 WHERE operation_id=$1 AND consumer_id=$2 AND action_digest=$3 AND source_revision=$4)",
+            )
+            .bind(record.action.admin_operation_id.as_uuid()).bind(target.consumer.as_uuid()).bind(digest.as_slice())
+            .bind(target.revision).fetch_one(&self.pool).await.map_err(db_error)
         })
     }
 
@@ -171,8 +178,20 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
 
 impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
     fn safety_snapshot(&self, command: &AdminCommand) -> Result<SafetySnapshot, AdminError> {
-        if matches!(command, AdminCommand::SetMaintenanceMode { .. }) {
+        if matches!(
+            command,
+            AdminCommand::SetMaintenanceMode { .. } | AdminCommand::EmergencyStopWrites { .. }
+        ) {
             return self.maintenance_safety_snapshot(command);
+        }
+        if matches!(command, AdminCommand::RevokeDevice { .. }) {
+            return self.device_safety_snapshot(command);
+        }
+        if super::policy::supports(command) {
+            return self.policy_safety_snapshot(command);
+        }
+        if super::jobs::supports(command) {
+            return self.job_safety_snapshot(command);
         }
         let (target, _) = command_target(command)?;
         self.runtime.wait(async {
@@ -191,8 +210,20 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
     }
 
     fn execute(&self, action: &AdminAction) -> Result<ExecutionResult, AdminError> {
-        if matches!(action.command, AdminCommand::SetMaintenanceMode { .. }) {
+        if matches!(
+            action.command,
+            AdminCommand::SetMaintenanceMode { .. } | AdminCommand::EmergencyStopWrites { .. }
+        ) {
             return self.execute_maintenance(action);
+        }
+        if matches!(action.command, AdminCommand::RevokeDevice { .. }) {
+            return self.execute_device_revocation(action);
+        }
+        if super::policy::supports(&action.command) {
+            return self.execute_policy_admin(action);
+        }
+        if super::jobs::supports(&action.command) {
+            return self.execute_job_admin(action);
         }
         let (target, pause) = command_target(&action.command)?;
         let id = action.admin_operation_id;
