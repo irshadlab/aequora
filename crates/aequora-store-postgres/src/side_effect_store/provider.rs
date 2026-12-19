@@ -192,17 +192,22 @@ impl PostgresSideEffectStore {
             return Err(SideEffectStoreError::StateConflict);
         }
         let descriptor = self.jobs.descriptor(&job.job).map_err(job_error)?;
+        let lookup_only: Option<sqlx::types::Uuid> =
+            row.try_get("lookup_only_by").map_err(db_error)?;
         let previous_state = execution.state;
         let retry_after = execution
             .last_outcome
             .as_ref()
             .and_then(|outcome| outcome.retry_after_ms);
-        let action = if previous_state == SideEffectExecutionState::Retryable
+        let action = if lookup_only.is_some() {
+            plan_lookup_only(&mut execution, capabilities, previous_fence, fence)?
+        } else if previous_state == SideEffectExecutionState::Retryable
             && retry_after.is_some_and(|delay| {
                 now < execution
                     .updated_at_unix_ms
                     .saturating_add(delay.min(descriptor.retry_policy.max_delay_ms))
-            }) {
+            })
+        {
             ProviderAction::Stop
         } else {
             plan_action(
@@ -214,11 +219,14 @@ impl PostgresSideEffectStore {
                 fence,
             )?
         };
-        let deadline = job
-            .job
-            .deadline_unix_ms
-            .unwrap_or(u64::MAX)
-            .min(lease.expires_at_unix_ms);
+        let deadline = if lookup_only.is_some() && matches!(action, ProviderAction::Lookup) {
+            lease.expires_at_unix_ms
+        } else {
+            job.job
+                .deadline_unix_ms
+                .unwrap_or(u64::MAX)
+                .min(lease.expires_at_unix_ms)
+        };
         let budget = Duration::from_millis(
             deadline
                 .saturating_sub(now)
@@ -268,6 +276,33 @@ impl PostgresSideEffectStore {
         tx.commit().await.map_err(db_error)?;
         Ok(execution)
     }
+}
+
+fn plan_lookup_only(
+    execution: &mut SideEffectExecution,
+    capabilities: ProviderCapabilities,
+    previous_fence: Option<i64>,
+    fence: i64,
+) -> Result<ProviderAction, SideEffectStoreError> {
+    use SideEffectExecutionState::{Ambiguous, Confirmed, Executing, Failed, ManualReview};
+    if matches!(execution.state, Confirmed | Failed) {
+        return Ok(ProviderAction::Stop);
+    }
+    if previous_fence == Some(fence)
+        || !matches!(execution.state, Ambiguous | Executing | ManualReview)
+    {
+        return Err(SideEffectStoreError::StateConflict);
+    }
+    if !capabilities.supports_lookup {
+        return Err(SideEffectStoreError::Invalid(
+            SideEffectError::UnsupportedRecoveryPolicy,
+        ));
+    }
+    execution.state = Ambiguous;
+    if execution.last_outcome.is_none() {
+        execution.last_outcome = Some(ambiguous());
+    }
+    Ok(ProviderAction::Lookup)
 }
 
 fn plan_action(
