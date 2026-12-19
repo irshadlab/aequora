@@ -102,7 +102,7 @@ difference between framework behavior and completed integrations.
 | 6 | 21 | [Part 21](docs/protocol-negotiation-compatibility-governance-completion.md) | `compatibility` | Release-policy signing and mixed-version fleet rollout. |
 | 6 | 22 | [Part 22](docs/sync-metadata-schema-internal-persistence-completion.md) | `metadata` | Physical mappings and conformance for each declared adapter profile. |
 | 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Bounded timer delivery, durable provider result replay, and maintenance-fenced PostgreSQL job claims. Host polling cadence, provider adapters and command mappings remain. |
-| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin`, `postgres_feed`, `postgres_jobs` | PostgreSQL enforces Tx B and job-claim maintenance gates and executes cancellation, quarantine, guarded retry, lookup-only reconciliation beyond the business deadline, device revocation, and planned dynamic-policy updates and rollback with exact recovery receipts. Other subsystem executors and verifiers, host request and connection drain, private listener and authorization remain. |
+| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin`, `postgres_feed`, `postgres_jobs` | PostgreSQL enforces Tx B and job-claim maintenance gates and executes cancellation, quarantine, guarded retry, lookup-only reconciliation beyond the business deadline, device revocation, tenant read-only and suspension, and planned dynamic-policy updates and rollback with exact recovery receipts. Other subsystem executors and verifiers, host request and connection drain, private listener and authorization remain. |
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
@@ -166,7 +166,8 @@ difference between framework behavior and completed integrations.
   Reviewed uncertain provider work can schedule lookup-only reconciliation, and planned
   dynamic-policy changes and rollback have exact generation receipts. Concrete provider
   lookup/routing, other subsystem executors and verifiers, host device credential/session
-  enforcement, host request and connection drain, runtime policy propagation, private listener
+  and tenant authorization enforcement, deployed maintenance polling and connection drain,
+  remaining runtime policy propagation, private listener
   composition, and real identity policy remain.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
@@ -199,7 +200,7 @@ difference between framework behavior and completed integrations.
 
 ### Open environment and release gates
 
-- The hosted Neon authority and Stoolap lost-reply contracts passed on a disposable database through migration 53. Deployed maintenance, job admin, device credentials, provider reconciliation, policy propagation, and production qualification remain open.
+- The hosted Neon authority and Stoolap lost-reply contracts passed on a disposable database through migration 54. Deployed maintenance polling, tenant and device authorization, job admin, provider reconciliation, remaining policy propagation, and production qualification remain open.
   Qualify deployment-specific HA, failover, PITR, upgrades, and restore.
 - Qualify deployed brokers for durable attempt fencing under delayed requests and lost responses.
 - Exercise physical desktop/mobile devices and filesystems, air-gapped deployments, mixed load,
