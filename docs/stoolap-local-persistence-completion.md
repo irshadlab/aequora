@@ -20,6 +20,12 @@ This report records executable repository evidence and does not replace that des
 | Profiles and invariants | `StoolapLocalCore`, `StoolapDesktopLocalFull`, and `StoolapMobileLocalFull`, conformance tests 69–78, and `AEQ-INV-STOOLAP001`–`010` are registered in canonical RON and generated Rust/Markdown snapshots. |
 | Structural gate | `cargo xtask check stoolap-local-persistence` verifies module ownership, DDL/contracts, neutral dependency boundaries, invariants/registry parity, focused tests, public adapter contracts, and registry integrity. CI runs the gate. |
 
+Migration 0008 adds atomic integrity repair receipts and exact request replay.
+The [Part 03 report](anti-entropy-self-repair-completion.md#verified-replica-repairs-and-historical-completion)
+records the proof-bound repair entry point and persistent recovery test. Migration
+0009 adds atomic remote post-repair evidence, bound to the exact action and authority
+manifest, and durable replay across cursor advancement.
+
 ## Verification contract
 
 The embedded adapter pins [Stoolap 0.5.1](https://github.com/stoolap/stoolap/releases/tag/v0.5.1)
