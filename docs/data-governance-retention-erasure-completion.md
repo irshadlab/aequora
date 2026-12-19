@@ -23,6 +23,22 @@ lifecycle transitions; applications choose legal policy and adapters execute des
 | Observability | Payload-free governance counters and tracing cover candidates, purges, holds, blocked erasure/restore, partial completion, and verification without subject or storage identifiers. |
 | Invariants/tests | `AEQ-INV-GOV001`–`GOV009`, properties, legal-hold/restore tests, partial-surface failure, offboarding fencing, and watermark tests run in CI. |
 
+## PostgreSQL tenant-wide legal holds
+
+Migration 60 and the [Part 24 admin executor](operational-control-plane-admin-api-completion.md#postgresql-tenant-wide-legal-holds)
+persist tenant-wide hold creation, independently approved release and exact
+historical receipts. A shared tenant fence prevents journal compaction and logical
+snapshot expiry while any hold is active. `postgres_feed` exercises overlapping
+holds, tenant isolation, interrupted create/release and retention enforcement.
+Migration 62 extends retention enforcement to exact entity and ingestion
+time-range selectors. Legacy events without ingestion time remain protected,
+and time-range holds preserve snapshots conservatively. Migration 63 provides
+a bounded, expiring audit metadata export with restricted audited access.
+Migration 64 adds independently approved removal of an expired export copy,
+subject to the same tenant and selector hold fence. Its digest and completion
+receipt survive logical removal. Subject/data-class/legal-matter classification,
+domain erasure, registered external surfaces and physical deletion remain open.
+
 ## Host and adapter responsibilities
 
 Applications own legal durations, classification/subject relations, hold authorization,
