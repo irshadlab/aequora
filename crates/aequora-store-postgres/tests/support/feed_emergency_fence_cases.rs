@@ -6,6 +6,7 @@ use aequora_authority::admin::{
     ConfigGeneration, ExecutionResult, MaintenanceId, MaintenanceMode, MaintenanceState,
     MaintenanceStateStore, PermissionId, PlanReference, SafetySnapshot,
 };
+use aequora_authority::governance::{HoldSelector, LegalHoldId};
 use aequora_store::CommitOutcome;
 use aequora_store_postgres::admin_store::PostgresAdminStore;
 use std::{
@@ -457,6 +458,694 @@ pub(super) async fn verify_snapshot_expiry(
             .await
             .is_ok()
     );
+    Ok(())
+}
+
+fn hold_admin_fixture(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult<(
+    Arc<PostgresAdminStore<Runtime>>,
+    AdminPrincipal,
+    AdminPrincipal,
+    u64,
+)> {
+    let store = Arc::new(PostgresAdminStore::new(
+        backend.pool().clone(),
+        authority,
+        Runtime(Handle::current()),
+    ));
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = principal("legal-hold", now);
+    actor
+        .permissions
+        .extend([PermissionId::LegalHoldManage, PermissionId::SnapshotExpire]);
+    actor.assurance = AssuranceLevel::HardwareBacked;
+    let mut reviewer = actor.clone();
+    reviewer.principal_id = "legal-hold-reviewer".into();
+    Ok((store, actor, reviewer, now))
+}
+
+pub(super) async fn verify_tenant_legal_hold(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    backend
+        .commit_operation(commit(authority, tenant, scope, 2)?)
+        .await?;
+    let first = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    let (store, actor, reviewer, now) = hold_admin_fixture(backend, authority)?;
+    let one = LegalHoldId::new();
+    let two = LegalHoldId::new();
+    let first_op = create_hold(
+        store.clone(),
+        actor.clone(),
+        tenant,
+        one,
+        HoldSelector::Tenant,
+        now,
+    )
+    .await?;
+    create_hold(
+        store.clone(),
+        actor.clone(),
+        tenant,
+        two,
+        HoldSelector::Tenant,
+        now,
+    )
+    .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(1)).await?,
+        0
+    );
+    reject_held_snapshot(
+        store.clone(),
+        actor.clone(),
+        reviewer.clone(),
+        tenant,
+        first.snapshot_id,
+        now,
+    )
+    .await?;
+    verify_unheld_tenant(backend, authority).await?;
+    release_hold(
+        store.clone(),
+        actor.clone(),
+        reviewer.clone(),
+        tenant,
+        one,
+        HoldSelector::Tenant,
+        now,
+    )
+    .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(1)).await?,
+        0
+    );
+    release_hold(
+        store.clone(),
+        actor.clone(),
+        reviewer,
+        tenant,
+        two,
+        HoldSelector::Tenant,
+        now,
+    )
+    .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(1)).await?,
+        1
+    );
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(
+            store
+                .recover_postgres_completion(first_op, &actor, now)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+async fn verify_unheld_tenant(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    // A different tenant is unaffected by the holds.
+    let other_tenant = TenantId::new();
+    let other_scope = SyncScopeId::new();
+    backend
+        .commit_operation(commit(authority, other_tenant, other_scope, 2)?)
+        .await?;
+    backend
+        .create_snapshot_in_timeline(
+            other_tenant,
+            other_scope,
+            &[],
+            authority.authority_id,
+            authority.epoch,
+        )
+        .await?;
+    assert_eq!(
+        backend
+            .compact_journal(other_tenant, other_scope, Sequence(1))
+            .await?,
+        1
+    );
+    Ok(())
+}
+
+pub(super) async fn verify_selector_holds(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let other_scope = SyncScopeId::new();
+    let first = commit(authority, tenant, scope, 2)?;
+    let selected_commit = commit(authority, tenant, scope, 2)?;
+    let entity = selected_commit.entity;
+    backend.commit_operation(first).await?;
+    backend.commit_operation(selected_commit).await?;
+    backend
+        .commit_operation(commit(authority, tenant, scope, 2)?)
+        .await?;
+    let snapshot = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    backend
+        .commit_operation(commit(authority, tenant, other_scope, 2)?)
+        .await?;
+    backend
+        .create_snapshot_in_timeline(
+            tenant,
+            other_scope,
+            &[],
+            authority.authority_id,
+            authority.epoch,
+        )
+        .await?;
+    let (admin, actor, reviewer, now) = hold_admin_fixture(backend, authority)?;
+    let hold = LegalHoldId::new();
+    let selector = HoldSelector::Entity(entity);
+    create_hold(
+        admin.clone(),
+        actor.clone(),
+        tenant,
+        hold,
+        selector.clone(),
+        now,
+    )
+    .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(3)).await?,
+        1
+    );
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(3)).await?,
+        0
+    );
+    assert_eq!(
+        backend
+            .compact_journal(tenant, other_scope, Sequence(1))
+            .await?,
+        1
+    );
+    reject_held_snapshot(
+        admin.clone(),
+        actor.clone(),
+        reviewer.clone(),
+        tenant,
+        snapshot.snapshot_id,
+        now,
+    )
+    .await?;
+    let copy = admin.clone();
+    tokio::task::spawn_blocking(move || {
+        assert!(copy.legal_hold_target(tenant, hold, true).is_err());
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    release_hold(
+        admin.clone(),
+        actor.clone(),
+        reviewer.clone(),
+        tenant,
+        hold,
+        selector,
+        now,
+    )
+    .await?;
+    verify_time_range_hold(backend, admin, actor, reviewer, tenant, scope, now).await?;
+    Ok(())
+}
+
+async fn verify_time_range_hold(
+    backend: &SqlxPostgresBackend,
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    reviewer: AdminPrincipal,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    now: u64,
+) -> TestResult {
+    let ingestion: i64 = sqlx::query_scalar("SELECT received_at_unix_ms FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND sequence=2")
+        .bind(tenant.as_uuid()).bind(scope.as_uuid()).fetch_one(backend.pool()).await?;
+    let ingestion = u64::try_from(ingestion)?;
+    let exact = HoldSelector::TimeRange {
+        from_unix_ms: ingestion,
+        through_unix_ms: ingestion,
+    };
+    let matching = LegalHoldId::new();
+    create_hold(
+        admin.clone(),
+        actor.clone(),
+        tenant,
+        matching,
+        exact.clone(),
+        now,
+    )
+    .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(3)).await?,
+        0
+    );
+    release_hold(
+        admin.clone(),
+        actor.clone(),
+        reviewer.clone(),
+        tenant,
+        matching,
+        exact,
+        now,
+    )
+    .await?;
+    // Simulate an event created before ingestion timestamps were introduced.
+    sqlx::query("UPDATE aequora_sync_events SET received_at_unix_ms=NULL WHERE tenant_id=$1 AND scope_id=$2 AND sequence=3")
+        .bind(tenant.as_uuid()).bind(scope.as_uuid()).execute(backend.pool()).await?;
+    let hold = LegalHoldId::new();
+    let selector = HoldSelector::TimeRange {
+        from_unix_ms: 0,
+        through_unix_ms: 0,
+    };
+    create_hold(
+        admin.clone(),
+        actor.clone(),
+        tenant,
+        hold,
+        selector.clone(),
+        now,
+    )
+    .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(3)).await?,
+        1
+    );
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(3)).await?,
+        0
+    );
+    release_hold(admin, actor, reviewer, tenant, hold, selector, now).await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(3)).await?,
+        1
+    );
+    Ok(())
+}
+
+pub(super) async fn verify_audit_metadata_export(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_store::AuditOffset;
+    use aequora_store_postgres::admin_store::AuditExportRequest;
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    backend
+        .commit_operation(commit(authority, tenant, scope, 2)?)
+        .await?;
+    backend
+        .commit_operation(commit(authority, TenantId::new(), SyncScopeId::new(), 2)?)
+        .await?;
+    backend
+        .commit_operation(commit(authority, tenant, scope, 2)?)
+        .await?;
+    let page = backend.read_audit_after(tenant, AuditOffset(0), 10).await?;
+    let (admin, mut actor, mut reviewer, now) = hold_admin_fixture(backend, authority)?;
+    actor.permissions.insert(PermissionId::GovernanceExecute);
+    reviewer.permissions.insert(PermissionId::GovernanceExecute);
+    actor.permissions.insert(PermissionId::GovernancePlan);
+    let request = AuditExportRequest {
+        tenant,
+        after: AuditOffset(0),
+        through: page.next_offset,
+        max_records: 2,
+        ttl_ms: 60_000,
+    };
+    let entity = page.records[0].entity;
+    let operation =
+        verify_export_capture(admin.clone(), actor.clone(), request, page.records, now).await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM aequora_admin_audit_export_access WHERE operation_id=$1",
+    )
+    .bind(operation.as_uuid())
+    .fetch_one(backend.pool())
+    .await?;
+    assert_eq!(count, 1);
+    verify_expired_export_purge(backend, admin, actor, reviewer, request, entity, now).await?;
+    Ok(())
+}
+
+async fn verify_export_capture(
+    admin_copy: Arc<PostgresAdminStore<Runtime>>,
+    actor_copy: AdminPrincipal,
+    request: aequora_store_postgres::admin_store::AuditExportRequest,
+    records: Vec<aequora_store::AuditRecord>,
+    now: u64,
+) -> TestResult<AdminOperationId> {
+    use aequora_store_postgres::admin_store::AuditExportRequest;
+    Ok(tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(admin_copy.clone(), admin_copy.clone(), admin_copy.clone());
+        let interrupt = AdminService::new(
+            admin_copy.clone(),
+            Arc::new(InterruptAfterFence(admin_copy.clone())),
+            admin_copy.clone(),
+        );
+        let too_small = AuditExportRequest {
+            max_records: 1,
+            ..request
+        };
+        let action = new_action(
+            actor_copy.clone(),
+            AdminCommand::CreateExport {
+                target: admin_copy.audit_export_target(too_small)?,
+            },
+        );
+        assert_eq!(
+            service.submit(action, now),
+            Err(AdminError::PostconditionNotVerified)
+        );
+        let action = new_action(
+            actor_copy.clone(),
+            AdminCommand::CreateExport {
+                target: admin_copy.audit_export_target(request)?,
+            },
+        );
+        let id = action.admin_operation_id;
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            interrupt.submit(action, now)
+        }));
+        match interrupted {
+            Err(error) if error.is::<FenceCommitted>() => {}
+            Err(error) => std::panic::resume_unwind(error),
+            Ok(result) => {
+                result?;
+                panic!("expected interruption after audit export");
+            }
+        }
+        assert_eq!(
+            admin_copy
+                .recover_postgres_completion(id, &actor_copy, now)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        let artifact = admin_copy.read_audit_export(id, &actor_copy)?;
+        assert_eq!(artifact.records, records);
+        let mut other = actor_copy.clone();
+        other.principal_id = "different-exporter".into();
+        assert!(admin_copy.read_audit_export(id, &other).is_err());
+        other = actor_copy.clone();
+        other.tenant_scope = Some(TenantId::new());
+        assert!(admin_copy.read_audit_export(id, &other).is_err());
+        Ok::<_, AdminError>(id)
+    })
+    .await??)
+}
+
+async fn verify_expired_export_purge(
+    backend: &SqlxPostgresBackend,
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    reviewer: AdminPrincipal,
+    request: aequora_store_postgres::admin_store::AuditExportRequest,
+    entity: EntityRef,
+    now: u64,
+) -> TestResult {
+    use aequora_store_postgres::admin_store::AuditExportRequest;
+    let tenant = request.tenant;
+    let (copy, requester) = (admin.clone(), actor.clone());
+    let export = tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(copy.clone(), copy.clone(), copy.clone());
+        let action = new_action(
+            requester.clone(),
+            AdminCommand::CreateExport {
+                target: copy.audit_export_target(AuditExportRequest {
+                    ttl_ms: 1,
+                    ..request
+                })?,
+            },
+        );
+        let id = action.admin_operation_id;
+        assert_eq!(
+            service.submit(action, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(id)
+    })
+    .await??;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let hold = LegalHoldId::new();
+    let selector = HoldSelector::Entity(entity);
+    create_hold(
+        admin.clone(),
+        actor.clone(),
+        tenant,
+        hold,
+        selector.clone(),
+        now,
+    )
+    .await?;
+    let (copy, requester) = (admin.clone(), actor.clone());
+    tokio::task::spawn_blocking(move || {
+        assert!(copy.read_audit_export(export, &requester).is_err());
+        assert_eq!(
+            copy.audit_export_purge_target(tenant, export),
+            Err(AdminError::LegalHoldBlocks)
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    release_hold(
+        admin.clone(),
+        actor.clone(),
+        reviewer.clone(),
+        tenant,
+        hold,
+        selector,
+        now,
+    )
+    .await?;
+    approve_export_purge(admin, actor, reviewer, tenant, export, now).await?;
+    let erased:bool=sqlx::query_scalar("SELECT artifact IS NULL AND purge_operation IS NOT NULL FROM aequora_admin_audit_exports WHERE operation_id=$1")
+        .bind(export.as_uuid()).fetch_one(backend.pool()).await?;
+    assert!(erased);
+    assert_eq!(
+        backend
+            .read_audit_after(tenant, request.after, 10)
+            .await?
+            .records
+            .len(),
+        2
+    );
+    Ok(())
+}
+
+async fn approve_export_purge(
+    copy: Arc<PostgresAdminStore<Runtime>>,
+    requester: AdminPrincipal,
+    reviewer: AdminPrincipal,
+    tenant: TenantId,
+    export: AdminOperationId,
+    now: u64,
+) -> TestResult {
+    tokio::task::spawn_blocking(move || {
+        let interrupt = AdminService::new(
+            copy.clone(),
+            Arc::new(InterruptAfterFence(copy.clone())),
+            copy.clone(),
+        );
+        let purge = prepare(
+            &interrupt,
+            new_action(
+                requester.clone(),
+                AdminCommand::ExecuteGovernancePlan {
+                    target: copy.audit_export_purge_target(tenant, export)?,
+                },
+            ),
+            now,
+        )?;
+        let id = purge.admin_operation_id;
+        assert_eq!(
+            interrupt.submit(purge.clone(), now)?.status,
+            AdminOperationStatus::AwaitingApproval
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            interrupt.approve(id, &reviewer, now)
+        }));
+        match result {
+            Err(error) if error.is::<FenceCommitted>() => {}
+            Err(error) => std::panic::resume_unwind(error),
+            Ok(result) => {
+                result?;
+                panic!("expected interruption after export copy purge");
+            }
+        }
+        assert_eq!(
+            copy.recover_postgres_completion(id, &reviewer, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        assert_eq!(
+            copy.execute(&purge)?.result_code,
+            aequora_authority::admin::AdminResultCode::IdempotentReplay
+        );
+        assert_eq!(
+            copy.recover_postgres_completion(export, &requester, now)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        let original = aequora_authority::admin::AdminStore::operation(&*copy, export)?
+            .ok_or(AdminError::StoreContract)?;
+        assert_eq!(
+            copy.execute(&original.action)?.result_code,
+            aequora_authority::admin::AdminResultCode::IdempotentReplay
+        );
+        assert!(copy.read_audit_export(export, &requester).is_err());
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+async fn reject_held_snapshot(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    requester: AdminPrincipal,
+    approver: AdminPrincipal,
+    tenant: TenantId,
+    snapshot: aequora_types::SnapshotId,
+    now: u64,
+) -> TestResult {
+    tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(admin.clone(), admin.clone(), admin.clone());
+        let action = prepare(
+            &service,
+            new_action(
+                requester,
+                AdminCommand::ExpireSnapshot {
+                    target: admin.snapshot_expiry_target(tenant, snapshot)?,
+                },
+            ),
+            now,
+        )?;
+        let pending = service.submit(action, now)?;
+        assert_eq!(
+            service.approve(pending.action.admin_operation_id, &approver, now),
+            Err(AdminError::LegalHoldBlocks)
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+async fn create_hold(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    tenant: TenantId,
+    hold: LegalHoldId,
+    selector: HoldSelector,
+    now: u64,
+) -> TestResult<AdminOperationId> {
+    Ok(tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(
+            admin.clone(),
+            Arc::new(InterruptAfterFence(admin.clone())),
+            admin.clone(),
+        );
+        let action = new_action(
+            actor.clone(),
+            AdminCommand::CreateLegalHold {
+                target: admin.legal_hold_selector_target(tenant, hold, &selector, false)?,
+            },
+        );
+        let id = action.admin_operation_id;
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service.submit(action, now)));
+        match result {
+            Err(error) if error.is::<FenceCommitted>() => {}
+            Err(error) => std::panic::resume_unwind(error),
+            Ok(result) => {
+                result?;
+                panic!("expected interruption after legal hold creation");
+            }
+        }
+        assert_eq!(
+            admin.recover_postgres_completion(id, &actor, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(id)
+    })
+    .await??)
+}
+
+async fn release_hold(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    reviewer: AdminPrincipal,
+    tenant: TenantId,
+    hold: LegalHoldId,
+    selector: HoldSelector,
+    now: u64,
+) -> TestResult {
+    tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(
+            admin.clone(),
+            Arc::new(InterruptAfterFence(admin.clone())),
+            admin.clone(),
+        );
+        let action = prepare(
+            &service,
+            new_action(
+                actor,
+                AdminCommand::ReleaseLegalHold {
+                    target: admin.legal_hold_selector_target(tenant, hold, &selector, true)?,
+                },
+            ),
+            now,
+        )?;
+        let id = action.admin_operation_id;
+        assert_eq!(
+            service.submit(action, now)?.status,
+            AdminOperationStatus::AwaitingApproval
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            service.approve(id, &reviewer, now)
+        }));
+        match result {
+            Err(error) if error.is::<FenceCommitted>() => {}
+            Err(error) => std::panic::resume_unwind(error),
+            Ok(result) => {
+                result?;
+                panic!("expected interruption after legal hold release");
+            }
+        }
+        assert_eq!(
+            admin
+                .recover_postgres_completion(id, &reviewer, now)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        assert!(
+            admin
+                .legal_hold_selector_target(tenant, hold, &selector, true)
+                .is_err()
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
     Ok(())
 }
 
