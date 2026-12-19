@@ -26,7 +26,10 @@ pub(crate) use maintenance::{
     worker_admission_allowed,
 };
 mod policy;
+mod tenant;
 pub(crate) use policy::{MIGRATION_0009, MIGRATION_0051};
+pub use tenant::TenantAccessMode;
+pub(crate) use tenant::{MIGRATION_0054, current_tenant_access};
 
 pub(crate) const MIGRATION_0008: &str = r"
 CREATE TABLE aequora_admin_operations (
@@ -204,6 +207,7 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
                         ))
                 }
                 AdminCommand::RevokeDevice { .. } => self.verifies_device_completion(record),
+                command if tenant::supports(command) => self.verifies_tenant_completion(record),
                 command if jobs::supports(command) => self.verifies_job_completion(record),
                 command if policy::supports(command) => self.verifies_policy_completion(record),
                 _ => Ok(false),
