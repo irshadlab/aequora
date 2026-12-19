@@ -96,5 +96,5 @@ The November 28, 2026 verification passed
 `stoolap_client_to_postgres_authority_over_http_is_real` with Stoolap 0.5.1 and an isolated
 local PostgreSQL authority. The same Stoolap recovery contract passed on hosted Neon with
 pooled runtime and direct migration endpoints. Both hosted contracts passed again
-through schema revision 58. Deployment acceptance is tracked in the [Part 37 report](postgresql-neon-authority-completion.md).
+through schema revision 64. Stoolap schema revision 8 adds proof-bound repair and durable receipt replay, with bounded PostgreSQL partition export from the exact verified scan boundary. Migration 59 adds reviewed remote repair dispatch and receipt verification for authenticated devices; Stoolap revision 9 commits action-bound remote repair evidence atomically. Migrations 60–61 add tenant-wide legal hold and reviewed compatibility publication contracts. Migrations 62–64 add selector-specific holds and reviewed audit export/copy purge. Deployment acceptance is tracked in the [Part 37 report](postgresql-neon-authority-completion.md).
 See the [Part 38 verification record](stoolap-local-persistence-completion.md#completed-verification).
