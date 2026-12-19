@@ -18,6 +18,7 @@ This file records implementation locations and verification without duplicating 
   exact active-binding evidence, and Tx B rejects new writes from a revoked registered
   binding. Deployed credential validation and live-session termination remain host
   integration. See [Part 24](operational-control-plane-admin-api-completion.md#postgresql-device-revocation).
+- PostgreSQL migration 66 binds reviewed forced rebootstrap to the exact device, scope and active authority timeline; new Tx B commits stay fenced until authenticated installation evidence clears the requirement. Stoolap revision 10 commits historical installation evidence atomically. See [Part 24](operational-control-plane-admin-api-completion.md#reviewed-device-scope-rebootstrap).
 - The shared invariant registry contains `AEQ-INV-SEC001` through `AEQ-INV-SEC010`, each with a
   model assertion, property/regression test, adapter contract, and payload-free diagnostic metric.
 - `config/security.ron` is a fail-closed Standard example. Enterprise and HighAssurance constructors
