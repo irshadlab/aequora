@@ -346,6 +346,89 @@ async fn verify_scan_result(
     Ok(())
 }
 
+pub(super) async fn verify_region_job_drain(
+    backend: &SqlxPostgresBackend,
+    jobs: &PostgresJobStore,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_authority::admin::PlanReference;
+    use aequora_types::RegionId;
+    let tenant = TenantId::new();
+    let primary = RegionId::new(1);
+    let blocked = RegionId::new(2);
+    let allowed = RegionId::new(3);
+    let admin = Arc::new(PostgresAdminStore::new(
+        backend.pool().clone(),
+        authority,
+        Runtime(Handle::current()),
+    ));
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    tokio::task::spawn_blocking(move || {
+        admin.observe_region_topology(primary, &[primary, blocked, allowed].into())?;
+        let mut actor = job_admin(tenant, now);
+        actor.tenant_scope = None;
+        actor.permissions.insert(PermissionId::RegionDrain);
+        let service = AdminService::new(admin.clone(), admin.clone(), admin.clone());
+        let mut action = action(
+            &actor,
+            AdminCommand::DrainRegion {
+                target: admin.region_drain_target(blocked)?,
+            },
+        );
+        let plan = service.plan(&actor, &action.command, now)?;
+        action.plan = Some(PlanReference {
+            plan_id: plan.plan_id,
+            action_digest: plan.action_digest,
+        });
+        assert_eq!(
+            service.submit(action, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    let mut first = new_job(tenant, authority.epoch)?;
+    first.job.kind = JobKind::new(3)?;
+    first.job.region_policy = JobExecutionRegionPolicy::SpecificRegion(blocked);
+    jobs.insert(first).await?;
+    let mut second = new_job(tenant, authority.epoch)?;
+    second.job.kind = JobKind::new(3)?;
+    second.job.region_policy = JobExecutionRegionPolicy::SpecificRegion(allowed);
+    jobs.insert(second.clone()).await?;
+    let mut request = claim_request(WorkerId::new(), 1)?;
+    request.supported_kinds = [JobKind::new(3)?].into();
+    request.allowed_regions = [blocked, allowed].into();
+    let claims = jobs.claim_ready(request.clone()).await?;
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].job.job_id, second.job.job_id);
+    jobs.finish(
+        update(&claims[0]),
+        JobRunOutcome::Completed { result: None },
+    )
+    .await?;
+    assert_eq!(jobs.claim_ready(request).await?, []);
+    let mut unpinned = new_job(tenant, authority.epoch)?;
+    unpinned.job.kind = JobKind::new(3)?;
+    jobs.insert(unpinned.clone()).await?;
+    let drained_worker = PostgresJobStore::new(backend.pool().clone(), authority, job_registry(1)?)
+        .with_worker_region(blocked);
+    let mut request = claim_request(WorkerId::new(), 1)?;
+    request.supported_kinds = [JobKind::new(3)?].into();
+    assert_eq!(drained_worker.claim_ready(request.clone()).await?, []);
+    let claims = jobs.claim_ready(request).await?;
+    assert_eq!(claims[0].job.job_id, unpinned.job.job_id);
+    jobs.finish(
+        update(&claims[0]),
+        JobRunOutcome::Completed { result: None },
+    )
+    .await?;
+    Ok(())
+}
+
 pub(super) async fn verify_integrity_scan_job(
     backend: &SqlxPostgresBackend,
     jobs: &PostgresJobStore,
