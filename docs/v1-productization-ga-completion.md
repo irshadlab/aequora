@@ -69,7 +69,15 @@ and [enterprise](enterprise-completion.md) record their respective target accept
 PostgreSQL store and recurring schedule evidence, bounded local attempts, fenced provider
 dispatch and reconciliation, and the outstanding host integrations and provider qualification.
 [Part 24](operational-control-plane-admin-api-completion.md) records durable PostgreSQL admin
-storage and the remaining host and deployment acceptance.
+storage, reviewed emergency write fencing at Tx B, and recovery from committed
+maintenance receipts. ReadOnly and Recovery also block new PostgreSQL canonical
+writes. PostgreSQL stops new job claims during maintenance and records receipts
+for cancellation, quarantine and guarded retry. Host request and connection drain,
+concrete provider lookup integration, runtime policy application, additional admin executors,
+and deployment acceptance remain open. Lookup-only reconciliation and planned policy
+updates and rollback commit exact recovery receipts. Migration 52 preserves the original
+business deadline for dispatch while allowing reviewed lookup-only recovery. Migration 53
+adds registered-device revocation fencing and recovery receipts.
 [Part 28](multi-consumer-change-feed-completion.md) records atomic PostgreSQL feed checkpoints,
 reviewed resets, resumable rebuilds, retention pins, archive replay and compaction, and
 durable broker receipts including independently reviewed prior-epoch confirmation and fenced
