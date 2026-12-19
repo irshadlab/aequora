@@ -114,6 +114,8 @@ request and lease to the canonical digest tree and commits a durable result rece
 The live PostgreSQL jobs suite verifies bounds, replay and admin recovery.
 Host registration and polling remain required.
 
+Migration 65 adds durable region-pinned and host-bound worker claim exclusion through the reviewed regional drain operation. Existing leases keep their original fencing. See [Part 24](operational-control-plane-admin-api-completion.md#reviewed-regional-drain-admission).
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
