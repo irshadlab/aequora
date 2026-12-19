@@ -19,6 +19,12 @@ This report records executable repository evidence and does not replace that des
 | Tests, invariants, and conformance | Unit and testkit suites cover parsing, strict unknown fields, validation, precedence, production safety, redaction, provider failure, migration, capability rejection, policy merge, failed reload preservation, concurrent coherent reads, deterministic rollout, and entitlement separation. `AEQ-INV-CONFIG001`–`010`, conformance tests 114–123, and the `ConfigurationRuntimeFull` profile are registered and generated. |
 | Structural gate | `cargo xtask check configuration` verifies crate/symbol presence, invariant parity, neutral dependencies, absence of correctness-disabling switches, focused tests, registry parity, CLI validation, and effective-output redaction. CI executes it. |
 
+The PostgreSQL Part 24 admin adapter appends reviewed dynamic configuration updates
+and rollbacks with generation CAS and same-transaction recovery receipts. The host
+validates and applies durable policy through the runtime policy layer. Signed policy
+delivery and deployed propagation remain open. See
+[Part 24](operational-control-plane-admin-api-completion.md#postgresql-provider-reconciliation-and-dynamic-policy-execution).
+
 ## Verification contract
 
 The focused gate is:
