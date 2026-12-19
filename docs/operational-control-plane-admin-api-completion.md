@@ -252,6 +252,70 @@ and apply the remaining durable dynamic policies to its runtime.
 Provider-specific routing and lookup qualification require deployment evidence.
 Physical fencing and traffic switchover remain open.
 
+### Snapshot publication verification
+
+Migration 55 records a canonical publication root in the snapshot creation transaction.
+The root binds tenant, snapshot identity, scope, cursor, authority timeline, ordered
+entity identity/version, payload digest and tombstone state. The adapter scans
+bounded 256-row batches with PostgreSQL payload hashes. `VerifySnapshot` uses
+`PostgresAdminStore::snapshot_verification_target` to bind the original root and
+authority epoch, recomputes it in one repeatable-read transaction, and commits an
+exact receipt only after verification. `recover_postgres_completion` recovers the
+historical receipt. Snapshots lacking an original publication root require trusted
+replacement evidence or a new snapshot. Production-scale verification remains open.
+
+### Snapshot scheduling and logical expiry
+
+Migration 56 adds exact `ExpireSnapshot` receipts. The independently approved
+plan binds the authority epoch, tenant and snapshot publication state. The executor
+holds the same scope-floor lock used by compaction and feed recovery, checks the
+legal-hold policy, pending bootstrap references and active staged rebuild plans,
+and preserves another published bootstrap path on the same timeline whenever
+the journal floor is nonzero. The action retires the snapshot without deleting
+its content or publication root. New page reads reject retired snapshots. Recovery
+verifies the committed expiry receipt. The local PostgreSQL feed suite checks
+last-path rejection, reviewed retirement, interrupted completion recovery and
+successful reads from the replacement.
+
+Migration 57 adds a durable `BuildSnapshot` request with its Part 23 job.
+`PostgresAdminStore::snapshot_build_target` binds tenant, scope, authority epoch,
+host-registered job kind/version, retention class and partition digest.
+The executor inserts the deterministic job and exact request in one authority
+transaction. `SqlxPostgresBackend::run_scheduled_snapshot` validates the current
+worker lease and exact partition selection. It uses the ordinary snapshot
+materialization and publication root logic and commits the result snapshot
+identity and sequence with the snapshot. A retry returns the same result, and
+the admin recovery verifier requires the durable publication result before
+completing the action. The local PostgreSQL jobs suite checks queued execution,
+rejected premature recovery, mismatched partitions, replay and completion.
+Hosts register the job kind, poll the worker, supply the reviewed partitions
+and finish the leased job. Physical deletion and external object lifecycle
+remain subject to governance and deployment policy.
+
+`SqlxPostgresBackend::registered_sync_identity_is_allowed` checks credential binding
+generation and tenant suspension together. The host still supplies credential
+authentication and invokes the check. `AuthContext::from_validated_security` requires
+an active device, including when the authentication policy accepts verification-only
+credentials for other functions.
+
+### PostgreSQL integrity scan scheduling and recovery
+
+Migration 58 records the reviewed `ScanIntegrity` request and its deterministic Part 23
+job. `IntegrityScanRequest` and `PostgresAdminStore::integrity_scan_target` bind the
+tenant, scope, authority epoch, registered job kind/version, retention class, hash
+generation, partition scheme and entity/payload limits.
+`SqlxPostgresBackend::run_scheduled_integrity_scan` validates the authority and live
+job fence, captures the current canonical head in a repeatable-read transaction,
+checks entity and payload bounds before materialization, and commits the digest tree
+and exact result receipt together. Retry returns the same committed result.
+`integrity_scan_result` reads the verified tenant-bound result for an authorized host.
+Admin completion recovery requires the committed, structurally verified receipt.
+The live `postgres_jobs::native_job_store_preserves_atomicity_dependencies_and_leases`
+suite exercises the payload limit, premature recovery rejection, replay, tenant
+isolation and receipt-backed completion. Part 03 invariants AEQ-INV-AE001–AE005
+continue to govern integrity evidence and repair safety. Hosts register/poll the
+worker and authorize result access and any subsequent repair.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
