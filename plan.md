@@ -81,7 +81,7 @@ difference between framework behavior and completed integrations.
 |---:|---:|---|---|---|
 | 1 | 01 | [Part 01](docs/formal-correctness-completion.md) | `model_based, property_invariants` | Bounded model coverage. Live adapter and extended fault campaigns remain. |
 | 1 | 02 | [Part 02](docs/causality-provenance-completion.md) | `audit_contracts, sync_invariants` | Application lineage declarations and live authority persistence evidence. |
-| 1 | 03 | [Part 03](docs/anti-entropy-self-repair-completion.md) | `integrity_contracts` | Host repair authorization and live differential capture. |
+| 1 | 03 | [Part 03](docs/anti-entropy-self-repair-completion.md) | `integrity_contracts` | Host repair authorization and live differential capture; bounded PostgreSQL scans have durable job receipts. |
 | 1 | 04 | [Part 04](docs/offline-compaction-rebase-completion.md) | `property_invariants, sync_invariants` | Domain-specific merge equivalence and crash recovery on shipped stores. |
 | 2 | 05 | [Part 05](docs/local-multiprocess-coordination-completion.md) | `coordination_contracts` | Process takeover on supported filesystems and OS targets. |
 | 2 | 06 | [Part 06](docs/adaptive-sync-scheduler-qos-completion.md) | `scheduler_contracts` | Platform signal and wake-up integration. Device power and carrier tests. |
@@ -102,7 +102,7 @@ difference between framework behavior and completed integrations.
 | 6 | 21 | [Part 21](docs/protocol-negotiation-compatibility-governance-completion.md) | `compatibility` | Release-policy signing and mixed-version fleet rollout. |
 | 6 | 22 | [Part 22](docs/sync-metadata-schema-internal-persistence-completion.md) | `metadata` | Physical mappings and conformance for each declared adapter profile. |
 | 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Bounded timer delivery, durable provider result replay, and maintenance-fenced PostgreSQL job claims. Host polling cadence, provider adapters and command mappings remain. |
-| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin`, `postgres_feed`, `postgres_jobs` | PostgreSQL enforces Tx B and job-claim maintenance gates and executes cancellation, quarantine, guarded retry, lookup-only reconciliation beyond the business deadline, device revocation, tenant read-only and suspension, and planned dynamic-policy updates and rollback with exact recovery receipts. Other subsystem executors and verifiers, host request and connection drain, private listener and authorization remain. |
+| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin`, `postgres_feed`, `postgres_jobs` | PostgreSQL enforces Tx B and job-claim maintenance gates and executes cancellation, quarantine, guarded retry, lookup-only reconciliation beyond the business deadline, device revocation, tenant read-only and suspension, snapshot scheduling, publication verification, logical expiry, bounded integrity scan scheduling and recovery, and planned dynamic-policy updates and rollback with exact recovery receipts. Other subsystem executors and verifiers, host request and connection drain, private listener and authorization remain. |
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
@@ -165,7 +165,7 @@ difference between framework behavior and completed integrations.
   stops new job claims during maintenance and permits already leased attempts to finish.
   Reviewed uncertain provider work can schedule lookup-only reconciliation, and planned
   dynamic-policy changes and rollback have exact generation receipts. Concrete provider
-  lookup/routing, other subsystem executors and verifiers, host device credential/session
+  lookup/routing, snapshot and integrity worker registration/polling, physical retention, other subsystem executors and verifiers, host device credential/session
   and tenant authorization enforcement, deployed maintenance polling and connection drain,
   remaining runtime policy propagation, private listener
   composition, and real identity policy remain.
@@ -200,7 +200,7 @@ difference between framework behavior and completed integrations.
 
 ### Open environment and release gates
 
-- The hosted Neon authority and Stoolap lost-reply contracts passed on a disposable database through migration 54. Deployed maintenance polling, tenant and device authorization, job admin, provider reconciliation, remaining policy propagation, and production qualification remain open.
+- The hosted Neon authority and Stoolap lost-reply contracts passed on a disposable database through migration 58. Remaining deployed maintenance polling, tenant and device authorization, job admin, provider reconciliation, remaining policy propagation, and production qualification remain open.
   Qualify deployment-specific HA, failover, PITR, upgrades, and restore.
 - Qualify deployed brokers for durable attempt fencing under delayed requests and lost responses.
 - Exercise physical desktop/mobile devices and filesystems, air-gapped deployments, mixed load,
