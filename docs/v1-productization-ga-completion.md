@@ -77,7 +77,9 @@ concrete provider lookup integration, runtime policy application, additional adm
 and deployment acceptance remain open. Lookup-only reconciliation and planned policy
 updates and rollback commit exact recovery receipts. Migration 52 preserves the original
 business deadline for dispatch while allowing reviewed lookup-only recovery. Migration 53
-adds registered-device revocation fencing and recovery receipts.
+adds registered-device revocation fencing and recovery receipts. Migration 54 adds
+tenant admission controls and receipts. The host can apply coherent maintenance
+evidence to the runtime controller.
 [Part 28](multi-consumer-change-feed-completion.md) records atomic PostgreSQL feed checkpoints,
 reviewed resets, resumable rebuilds, retention pins, archive replay and compaction, and
 durable broker receipts including independently reviewed prior-epoch confirmation and fenced
