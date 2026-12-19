@@ -81,6 +81,8 @@ adds registered-device revocation fencing and recovery receipts. Migration 54 ad
 tenant admission controls and receipts. Migrations 55–57 add snapshot publication roots, verification and expiry receipts, and
 durable scheduled builds. Migration 58 adds bounded integrity scan jobs and receipt-backed recovery. The host can apply coherent maintenance
 evidence to the runtime controller.
+Stoolap migration 8 adds verified replica repair and historical completion receipts. Migration 59 adds server-side reviewed device-bound dispatch and authenticated result verification. Stoolap migration 9 persists remote post-repair evidence atomically. Credential enforcement and device transport remain open.
+Migrations 60–61 add durable tenant-wide legal holds and reviewed fleet-bound compatibility publication. Migrations 62–64 add selector-specific retention and audited bounded export with reviewed expired-copy purge. Physical retention and deployed fleet observation/reload remain open.
 [Part 28](multi-consumer-change-feed-completion.md) records atomic PostgreSQL feed checkpoints,
 reviewed resets, resumable rebuilds, retention pins, archive replay and compaction, and
 durable broker receipts including independently reviewed prior-epoch confirmation and fenced
