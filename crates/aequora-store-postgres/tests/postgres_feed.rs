@@ -171,12 +171,24 @@ async fn postgres_feed_commits_canonical_effect_and_offset_together() -> TestRes
     Box::pin(feed_repartition_cases::verify(&backend, authority)).await?;
     Box::pin(feed_scope_group_cases::verify(&backend, authority)).await?;
     Box::pin(feed_ordered_cases::verify(&backend, authority)).await?;
-    Box::pin(feed_emergency_fence_cases::verify(&backend, authority)).await?;
+    Box::pin(verify_admin_fences(&backend, authority)).await?;
+    Box::pin(feed_broker_cases::verify(&backend, authority)).await?;
+    Ok(())
+}
+
+async fn verify_admin_fences(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    Box::pin(feed_emergency_fence_cases::verify(backend, authority)).await?;
     Box::pin(feed_emergency_fence_cases::verify_device_revocation(
-        &backend, authority,
+        backend, authority,
     ))
     .await?;
-    Box::pin(feed_broker_cases::verify(&backend, authority)).await?;
+    Box::pin(feed_emergency_fence_cases::verify_tenant_access(
+        backend, authority,
+    ))
+    .await?;
     Ok(())
 }
 
