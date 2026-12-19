@@ -1,0 +1,403 @@
+use super::*;
+use crate::feed_recovery_cases::{Runtime, principal};
+use aequora_authority::admin::{
+    AdminAction, AdminCommand, AdminCommandExecutor, AdminError, AdminOperationId,
+    AdminOperationStatus, AdminPrincipal, AdminReasonCode, AdminService, AssuranceLevel,
+    ConfigGeneration, ExecutionResult, MaintenanceId, MaintenanceMode, MaintenanceState,
+    MaintenanceStateStore, PermissionId, PlanReference, SafetySnapshot,
+};
+use aequora_store::CommitOutcome;
+use aequora_store_postgres::admin_store::PostgresAdminStore;
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+use tokio::runtime::Handle;
+
+pub(super) async fn verify(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    let pool = backend.pool().clone();
+    let runtime = Handle::current();
+    let store = Arc::new(PostgresAdminStore::new(
+        pool.clone(),
+        authority,
+        Runtime(runtime),
+    ));
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = principal("emergency-requester", now);
+    actor.permissions.insert(PermissionId::MaintenanceManage);
+    actor.assurance = AssuranceLevel::HardwareBacked;
+    let mut reviewer = actor.clone();
+    reviewer.principal_id = "emergency-reviewer".into();
+
+    verify_configured_modes(backend, authority, store.clone(), now).await?;
+
+    let in_flight = commit(authority, TenantId::new(), SyncScopeId::new(), 2)?;
+    let mut admitted = pool.begin().await?;
+    assert!(matches!(
+        SqlxPostgresBackend::publish_in_transaction(&mut admitted, &in_flight, &in_flight.payload)
+            .await?,
+        CommitOutcome::Applied(_)
+    ));
+    let running = tokio::task::spawn_blocking({
+        let store = store.clone();
+        let actor = actor.clone();
+        let reviewer = reviewer.clone();
+        move || stop_writes(&store, actor, &reviewer, now)
+    });
+    // The emergency transaction cannot commit while an admitted Tx B holds its shared lock.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE wait_event_type='Lock' AND query LIKE 'UPDATE aequora_authority_write_fence%')",
+            ).fetch_one(&pool).await?;
+            if waiting {
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await??;
+    assert!(!running.is_finished());
+    admitted.commit().await?;
+    let operation = running.await??;
+
+    assert!(matches!(
+        backend.commit_operation(in_flight.clone()).await?,
+        CommitOutcome::Duplicate(_)
+    ));
+    let blocked = commit(authority, in_flight.tenant_id, in_flight.scope_id, 2)?;
+    assert_blocked(backend, &blocked).await?;
+    let restore = tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(store.clone(), store.clone(), store.clone());
+        let change = prepare(
+            &service,
+            new_action(
+                actor,
+                AdminCommand::SetMaintenanceMode {
+                    target: store.maintenance_target()?,
+                    mode: MaintenanceMode::Normal,
+                },
+            ),
+            now,
+        )?;
+        assert_eq!(
+            service.submit(change, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        let recovered = store.recover_postgres_completion(operation, &reviewer, now)?;
+        assert_eq!(recovered.status, AdminOperationStatus::Completed);
+        Ok::<_, AdminError>(())
+    });
+    restore.await??;
+    assert!(matches!(
+        backend.commit_operation(blocked).await?,
+        CommitOutcome::Applied(_)
+    ));
+    Ok(())
+}
+
+pub(super) async fn verify_device_revocation(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_store_postgres::{PostgresDeviceRecord, PostgresDeviceStatus};
+
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let admitted = commit(authority, tenant, scope, 2)?;
+    let mut device = PostgresDeviceRecord {
+        tenant_id: tenant,
+        device_id: admitted.device_id,
+        actor_id: admitted.actor_id,
+        public_key: vec![1, 2, 3],
+        binding_generation: 1,
+        status: PostgresDeviceStatus::Active,
+        last_seen_unix_ms: 0,
+        last_ack_sequence: Sequence(0),
+    };
+    backend.upsert_device(&device).await?;
+    assert!(
+        backend
+            .device_binding_is_active(tenant, device.device_id, device.actor_id, 1)
+            .await?
+    );
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = principal("device-operator", now);
+    actor.permissions.insert(PermissionId::DeviceManage);
+    actor.tenant_scope = Some(tenant);
+    let store = Arc::new(PostgresAdminStore::new(
+        backend.pool().clone(),
+        authority,
+        Runtime(Handle::current()),
+    ));
+    let planner = store.clone();
+    let requester = actor.clone();
+    let device_id = admitted.device_id;
+    let action = tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(planner.clone(), planner.clone(), planner.clone());
+        prepare(
+            &service,
+            new_action(
+                requester,
+                AdminCommand::RevokeDevice {
+                    target: planner.device_revocation_target(tenant, device_id)?,
+                },
+            ),
+            now,
+        )
+    })
+    .await??;
+    let mut tx = backend.pool().begin().await?;
+    assert!(matches!(
+        SqlxPostgresBackend::publish_in_transaction(&mut tx, &admitted, &admitted.payload).await?,
+        CommitOutcome::Applied(_)
+    ));
+    let executor = store.clone();
+    let running =
+        tokio::task::spawn_blocking(move || revoke_with_interruption(executor, action, now));
+    wait_for_device_lock(backend).await?;
+    assert!(!running.is_finished());
+    tx.commit().await?;
+    let operation = running.await??;
+    assert!(matches!(
+        backend.commit_operation(admitted.clone()).await?,
+        CommitOutcome::Duplicate(_)
+    ));
+    let mut pending = commit(authority, tenant, scope, 2)?;
+    pending.device_id = device.device_id;
+    pending.actor_id = device.actor_id;
+    assert!(backend.commit_operation(pending.clone()).await.is_err());
+    assert_eq!(
+        backend
+            .operation_result(tenant, pending.operation_id)
+            .await?,
+        None
+    );
+    verify_device_rebind(backend, &mut device).await?;
+    assert!(matches!(
+        backend.commit_operation(pending).await?,
+        CommitOutcome::Applied(_)
+    ));
+    tokio::task::spawn_blocking(move || {
+        let recovered = store.recover_postgres_completion(operation, &actor, now)?;
+        assert_eq!(recovered.status, AdminOperationStatus::Completed);
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+async fn verify_device_rebind(
+    backend: &SqlxPostgresBackend,
+    device: &mut aequora_store_postgres::PostgresDeviceRecord,
+) -> TestResult {
+    let tenant = device.tenant_id;
+    assert!(
+        !backend
+            .device_binding_is_active(tenant, device.device_id, device.actor_id, 1)
+            .await?
+    );
+    device.binding_generation = 2;
+    assert!(backend.upsert_device(device).await.is_err());
+    device.binding_generation = 3;
+    backend.upsert_device(device).await?;
+    assert!(
+        backend
+            .device_binding_is_active(tenant, device.device_id, device.actor_id, 3)
+            .await?
+    );
+    assert!(
+        !backend
+            .device_binding_is_active(tenant, device.device_id, device.actor_id, 1)
+            .await?
+    );
+    Ok(())
+}
+
+fn revoke_with_interruption(
+    executor: Arc<PostgresAdminStore<Runtime>>,
+    action: AdminAction,
+    now: u64,
+) -> Result<AdminOperationId, AdminError> {
+    let service = AdminService::new(
+        executor.clone(),
+        Arc::new(InterruptAfterFence(executor.clone())),
+        executor,
+    );
+    let id = action.admin_operation_id;
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service.submit(action, now)));
+    match result {
+        Err(error) if error.is::<FenceCommitted>() => Ok::<_, AdminError>(id),
+        Err(error) => std::panic::resume_unwind(error),
+        Ok(result) => {
+            result?;
+            panic!("expected interruption after revocation commit");
+        }
+    }
+}
+
+async fn wait_for_device_lock(backend: &SqlxPostgresBackend) -> TestResult {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                WHERE wait_event_type='Lock' AND query LIKE 'SELECT actor_id,public_key,binding_generation,status FROM aequora_devices%')")
+                .fetch_one(backend.pool()).await?;
+            if waiting { return Ok::<_, sqlx::Error>(()); }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await??;
+    Ok(())
+}
+
+async fn verify_configured_modes(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    store: Arc<PostgresAdminStore<Runtime>>,
+    now: u64,
+) -> TestResult {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let (resume, wait) = tokio::sync::oneshot::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        let mut state = store.initialize_maintenance(MaintenanceState {
+            maintenance_id: MaintenanceId::new(),
+            mode: MaintenanceMode::ReadOnly,
+            generation: ConfigGeneration::INITIAL,
+            reason: AdminReasonCode::PlannedMaintenance,
+            effective_at_unix_ms: now,
+        })?;
+        if send.send(()).is_err() || wait.blocking_recv().is_err() {
+            return Ok::<_, AdminError>(());
+        }
+        state.mode = MaintenanceMode::Normal;
+        store.compare_and_swap(state.generation, state)?;
+        Ok(())
+    });
+    receive.await?;
+    let pending = commit(authority, TenantId::new(), SyncScopeId::new(), 2)?;
+    let blocked = backend.commit_operation(pending.clone()).await;
+    resume
+        .send(())
+        .map_err(|()| "maintenance worker ended before release")?;
+    worker.await??;
+    let Err(error) = blocked else {
+        return Err("configured read-only mode must block canonical writes".into());
+    };
+    assert!(error.message.contains("maintenance policy"));
+    assert!(matches!(
+        backend.commit_operation(pending).await?,
+        CommitOutcome::Applied(_)
+    ));
+    Ok(())
+}
+
+async fn assert_blocked(backend: &SqlxPostgresBackend, blocked: &CommitOperation) -> TestResult {
+    let Err(error) = backend.commit_operation(blocked.clone()).await else {
+        return Err("emergency stop must block fresh writes".into());
+    };
+    assert_eq!(error.kind, aequora_store::StoreErrorKind::Transient);
+    assert!(error.message.contains("emergency maintenance"));
+    let mut caller = backend.pool().begin().await?;
+    let Err(failure) =
+        SqlxPostgresBackend::publish_in_transaction(&mut caller, blocked, &blocked.payload).await
+    else {
+        return Err("caller-owned Tx B must honor the same fence".into());
+    };
+    assert_eq!(failure.kind, error.kind);
+    caller.rollback().await?;
+    assert_eq!(
+        backend
+            .operation_result(blocked.tenant_id, blocked.operation_id)
+            .await?,
+        None
+    );
+    Ok(())
+}
+
+fn stop_writes(
+    store: &Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    reviewer: &AdminPrincipal,
+    now: u64,
+) -> Result<AdminOperationId, AdminError> {
+    let service = AdminService::new(
+        store.clone(),
+        Arc::new(InterruptAfterFence(store.clone())),
+        store.clone(),
+    );
+    let request = prepare(
+        &service,
+        new_action(
+            actor,
+            AdminCommand::EmergencyStopWrites {
+                target: store.maintenance_target()?,
+            },
+        ),
+        now,
+    )?;
+    let id = request.admin_operation_id;
+    assert_eq!(
+        service.submit(request, now)?.status,
+        AdminOperationStatus::AwaitingApproval
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        service.approve(id, reviewer, now)
+    }));
+    match result {
+        Err(error) if error.is::<FenceCommitted>() => {}
+        Err(error) => std::panic::resume_unwind(error),
+        Ok(result) => {
+            result?;
+            panic!("expected interruption after committing emergency fence");
+        }
+    }
+    Ok(id)
+}
+
+fn new_action(actor: AdminPrincipal, command: AdminCommand) -> AdminAction {
+    AdminAction {
+        admin_operation_id: AdminOperationId::new(),
+        actor,
+        command,
+        reason: AdminReasonCode::IncidentResponse,
+        reason_note: Some("emergency fence test".into()),
+        plan: None,
+    }
+}
+
+fn prepare<E: AdminCommandExecutor>(
+    service: &AdminService<PostgresAdminStore<Runtime>, E, PostgresAdminStore<Runtime>>,
+    mut action: AdminAction,
+    now: u64,
+) -> Result<AdminAction, AdminError> {
+    let plan = service.plan(&action.actor, &action.command, now)?;
+    action.plan = Some(PlanReference {
+        plan_id: plan.plan_id,
+        action_digest: plan.action_digest,
+    });
+    Ok(action)
+}
+
+struct FenceCommitted;
+struct InterruptAfterFence(Arc<PostgresAdminStore<Runtime>>);
+
+impl AdminCommandExecutor for InterruptAfterFence {
+    fn safety_snapshot(&self, command: &AdminCommand) -> Result<SafetySnapshot, AdminError> {
+        self.0.safety_snapshot(command)
+    }
+    fn execute(&self, action: &AdminAction) -> Result<ExecutionResult, AdminError> {
+        self.0.execute(action)?;
+        std::panic::panic_any(FenceCommitted)
+    }
+}
