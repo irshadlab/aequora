@@ -75,6 +75,10 @@ Stoolap migration 8 adds proof-bound replica repair and durable exact-request re
 
 Migrations 60–61 add tenant-wide legal hold creation/release with retention fences and reviewed compatibility publication with immutable fleet-bound receipts. Migrations 62–64 add entity/time holds and bounded audit export with reviewed expired-copy purge. Subject/classification, domain erasure, external storage enforcement and runtime fleet integration remain open.
 
+Migration 65 adds durable non-writer regional drain admission, immutable recovery receipts, router and replica-guard exclusion, and region-pinned and host-bound worker claim fencing. Physical connection drain and deployment propagation remain open.
+
+Migration 66 and Stoolap revision 10 add device-scope forced rebootstrap admission and atomic installation receipts. Authenticated receipt transport and scope generation transitions remain open.
+
 Reviewed PostgreSQL feed cutovers persist the scheduled poll with the source drain.
 The host can resume it after interruption and recover admin completion from its receipt.
 
