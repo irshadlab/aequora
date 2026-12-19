@@ -90,6 +90,10 @@ Stoolap migration 8 preserves an exact local integrity repair receipt across res
 
 PostgreSQL migrations 60–61 provide tenant-wide legal hold enforcement on repository retention paths and exact fleet-bound compatibility publication recovery. Migrations 62–64 add entity/time range hold enforcement and bounded audit metadata export with reviewed expired-copy purge. Subject/classification, domain erasure, qualified external retention and runtime fleet observation/reload remain open.
 
+Migration 65 implements durable non-writer regional routing, region-pinned and host-bound worker admission drains with exact administrative completion receipts. Deployment enforcement and physical drain remain open.
+
+PostgreSQL migration 66 and Stoolap revision 10 implement reviewed device-scope rebootstrap fencing and durable exact installation evidence. The host still supplies authenticated receipt delivery and scope generation integration.
+
 ### Production evidence
 
 Repository tests cannot prove external TLS termination, a cloud secret reference, Neon capacity,
