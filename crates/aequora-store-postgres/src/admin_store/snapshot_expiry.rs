@@ -125,6 +125,7 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
             let command=postcard::to_allocvec(&action.command).map_err(|_|AdminError::CanonicalEncoding)?;
             if plan.action_digest!=*blake3::hash(&command).as_bytes(){return Err(AdminError::PlanDigestMismatch);}
             if plan.safety_snapshot!=self.expiry_snapshot(){return Err(AdminError::PlanStale);}
+            if super::snapshot_hold_blocks(&mut tx,tenant,snapshot).await.map_err(|error|super::store_error(&error))? {return Err(AdminError::LegalHoldBlocks);}
             let state=load_state(&mut tx,tenant,snapshot).await?;
             let scope=SyncScopeId::from_uuid(state.0);
             crate::feed_store::retention::lock_scope_floor(&mut tx,tenant,scope).await.map_err(|error|super::store_error(&error))?;
