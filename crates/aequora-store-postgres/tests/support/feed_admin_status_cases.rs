@@ -95,7 +95,7 @@ fn verify_admin_actions(
     let target = store.feed_consumer_status_target(tenant, cursor.consumer_id)?;
     let resumed = service.submit(new_action(AdminCommand::ResumeConsumer { target }), now)?;
     assert_eq!(resumed.status, AdminOperationStatus::Completed);
-    let completed = store.recover_feed_consumer_status(pause.admin_operation_id, &actor, now)?;
+    let completed = store.recover_postgres_completion(pause.admin_operation_id, &actor, now)?;
     assert_eq!(completed.status, AdminOperationStatus::Completed);
     assert_eq!(
         store.recover_feed_consumer_status(pause.admin_operation_id, &actor, now)?,
