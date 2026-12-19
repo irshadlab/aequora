@@ -196,6 +196,12 @@ impl ValidatedAuthContext {
         self.0.device_id
     }
 
+    /// Device eligibility recorded in the validated authentication evidence.
+    #[must_use]
+    pub const fn device_state(&self) -> Option<DeviceState> {
+        self.0.device_state
+    }
+
     #[must_use]
     pub const fn auth_method(&self) -> AuthMethod {
         self.0.auth_method
