@@ -62,6 +62,14 @@ pub(crate) async fn check_maintenance_write_fence(
             "registered device binding cannot commit authoritative writes",
         ));
     }
+    if super::rebootstrap_pending(tx, commit.tenant_id, commit.device_id, commit.scope_id)
+        .await
+        .map_err(crate::postgres_error)?
+    {
+        return Err(StoreError::transient(
+            "device scope requires reviewed snapshot recovery",
+        ));
+    }
     // Read tenant policy after taking the shared global fence. A concurrent policy
     // writer must publish its row and advance the fence version before admission resumes.
     let blocked: bool = if tenant_revision > 0 {
