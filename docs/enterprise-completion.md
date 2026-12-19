@@ -86,6 +86,10 @@ concrete provider and broker adapters, receipt lookup, result commands, and appl
 projectors still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
 [Part 24](operational-control-plane-admin-api-completion.md), and [Part 28](multi-consumer-change-feed-completion.md).
 
+Stoolap migration 8 preserves an exact local integrity repair receipt across restart. Migration 59 implements server-side device-bound repair dispatch and authenticated remote completion verification. Stoolap migration 9 commits the post-repair evidence with the replica update and replays it after cursor advancement. Concrete credential enforcement and device transport remain host integration work.
+
+PostgreSQL migrations 60–61 provide tenant-wide legal hold enforcement on repository retention paths and exact fleet-bound compatibility publication recovery. Migrations 62–64 add entity/time range hold enforcement and bounded audit metadata export with reviewed expired-copy purge. Subject/classification, domain erasure, qualified external retention and runtime fleet observation/reload remain open.
+
 ### Production evidence
 
 Repository tests cannot prove external TLS termination, a cloud secret reference, Neon capacity,
