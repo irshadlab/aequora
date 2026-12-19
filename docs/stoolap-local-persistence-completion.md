@@ -26,6 +26,12 @@ records the proof-bound repair entry point and persistent recovery test. Migrati
 0009 adds atomic remote post-repair evidence, bound to the exact action and authority
 manifest, and durable replay across cursor advancement.
 
+Migration 0010 persists exact snapshot installation receipts in the same
+transaction as the final page, projection and cursor. Incomplete or failed
+installation creates no receipt; historical successful evidence survives restart.
+The [Part 24 rebootstrap executor](operational-control-plane-admin-api-completion.md#reviewed-device-scope-rebootstrap)
+uses the device-authenticated receipt to clear an authority recovery fence.
+
 ## Verification contract
 
 The embedded adapter pins [Stoolap 0.5.1](https://github.com/stoolap/stoolap/releases/tag/v0.5.1)
