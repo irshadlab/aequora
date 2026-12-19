@@ -123,6 +123,88 @@ pub(super) async fn verify(
     Ok(())
 }
 
+pub(super) async fn verify_tenant_claims(
+    backend: &SqlxPostgresBackend,
+    jobs: &PostgresJobStore,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    let store = Arc::new(PostgresAdminStore::new(
+        backend.pool().clone(),
+        authority,
+        Runtime(Handle::current()),
+    ));
+    let tenant = TenantId::new();
+    let blocked = new_job(tenant, authority.epoch)?;
+    let runnable = new_job(TenantId::new(), authority.epoch)?;
+    jobs.insert(blocked.clone()).await?;
+    jobs.insert(runnable.clone()).await?;
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let handle = store.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut actor = job_admin(tenant, now);
+        actor.permissions.insert(PermissionId::TenantManage);
+        let service = AdminService::new(handle.clone(), handle.clone(), handle.clone());
+        let request = action(
+            &actor,
+            AdminCommand::SetTenantReadOnly {
+                target: handle.tenant_access_target(tenant)?,
+                read_only: true,
+            },
+        );
+        assert_eq!(
+            service.submit(request, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    let claims = jobs.claim_ready(claim_request(WorkerId::new(), 2)?).await?;
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].job.job_id, runnable.job.job_id);
+    jobs.finish(
+        update(&claims[0]),
+        JobRunOutcome::Completed { result: None },
+    )
+    .await?;
+    let legacy = sqlx::query("UPDATE aequora_runtime_jobs SET state='running',fence=fence+1,worker_id=$2,lease_expires_ms=1 WHERE job_id=$1")
+        .bind(blocked.job.job_id.as_uuid()).bind(WorkerId::new().as_uuid()).execute(backend.pool()).await;
+    let Err(sqlx::Error::Database(error)) = legacy else {
+        return Err("legacy job writer bypassed tenant admission".into());
+    };
+    assert_eq!(error.message(), "tenant admission policy blocks new work");
+    tokio::task::spawn_blocking(move || {
+        let mut actor = job_admin(tenant, now);
+        actor.permissions.insert(PermissionId::TenantManage);
+        let service = AdminService::new(store.clone(), store.clone(), store.clone());
+        let request = action(
+            &actor,
+            AdminCommand::SetTenantReadOnly {
+                target: store.tenant_access_target(tenant)?,
+                read_only: false,
+            },
+        );
+        assert_eq!(
+            service.submit(request, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    let claims = jobs.claim_ready(claim_request(WorkerId::new(), 2)?).await?;
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].job.job_id, blocked.job.job_id);
+    jobs.finish(
+        update(&claims[0]),
+        JobRunOutcome::Completed { result: None },
+    )
+    .await?;
+    Ok(())
+}
+
 async fn verify_retry_guard_and_quarantine(
     jobs: &PostgresJobStore,
     authority: AuthorityCommitContext,
