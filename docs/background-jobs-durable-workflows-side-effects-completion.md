@@ -101,6 +101,10 @@ The integration suite covers overdue claims, rejected legacy writer SQL and conf
 recovery. Hosts still supply provider routing, lookup and result command integration,
 and admission outside PostgreSQL claims.
 
+Migration 54 also fences new job claims for read-only and suspended tenants while
+preserving existing leases. The PostgreSQL job suite exercises tenant isolation,
+release of read-only admission, and rejection of earlier job-writer SQL.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
