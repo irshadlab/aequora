@@ -832,6 +832,26 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "admin_tenant_access",
         sql: admin_store::MIGRATION_0054,
     },
+    PostgresMigration {
+        version: 55,
+        name: "snapshot_publication_verification",
+        sql: admin_store::MIGRATION_0055,
+    },
+    PostgresMigration {
+        version: 56,
+        name: "admin_snapshot_expiry",
+        sql: admin_store::MIGRATION_0056,
+    },
+    PostgresMigration {
+        version: 57,
+        name: "admin_snapshot_build_jobs",
+        sql: admin_store::MIGRATION_0057,
+    },
+    PostgresMigration {
+        version: 58,
+        name: "admin_integrity_scan_jobs",
+        sql: admin_store::MIGRATION_0058,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
@@ -1618,6 +1638,31 @@ impl SqlxPostgresBackend {
         admin_store::current_tenant_access(&self.pool, tenant)
             .await
             .map_err(|_| StoreError::transient("cannot read authoritative tenant access"))
+    }
+
+    /// Checks a credential's exact registered binding and current tenant authorization together.
+    ///
+    /// A suspended tenant or stale/inactive binding returns false. The host must authenticate
+    /// the credential and its binding generation before calling this method.
+    ///
+    /// # Errors
+    /// Rejects zero generations and unavailable storage.
+    pub async fn registered_sync_identity_is_allowed(
+        &self,
+        tenant: TenantId,
+        device: DeviceId,
+        actor: ActorId,
+        binding_generation: u64,
+    ) -> Result<bool, StoreError> {
+        if binding_generation == 0 {
+            return Err(corrupt("device binding generation must be non-zero"));
+        }
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM aequora_devices
+            WHERE tenant_id=$1 AND device_id=$2 AND actor_id=$3 AND binding_generation=$4 AND status='active')
+            AND NOT EXISTS (SELECT 1 FROM aequora_admin_tenant_access WHERE tenant_id=$1 AND mode='suspended')")
+            .bind(tenant.as_uuid()).bind(device.as_uuid()).bind(actor.as_uuid())
+            .bind(to_i64(binding_generation,"device binding generation")?)
+            .fetch_one(&self.pool).await.map_err(postgres_error)
     }
 
     /// Checks the current registered binding for a credential verified by the host.
@@ -3074,6 +3119,140 @@ async fn delete_compacted_scope_prefix(
     Ok(removed)
 }
 
+impl SqlxPostgresBackend {
+    async fn materialize_snapshot(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant: TenantId,
+        scope: SyncScopeId,
+        partitions: &[Partition],
+        timeline: (AuthorityId, AuthorityEpoch),
+        snapshot_id: SnapshotId,
+    ) -> Result<SnapshotDescriptor, StoreError> {
+        let (authority_id, authority_epoch) = timeline;
+        self.snapshot_hook
+            .materialize(transaction, tenant, scope, partitions)
+            .await?;
+        let sequence = sqlx::query_scalar::<_, i64>(
+            "SELECT sequence FROM aequora_scope_sequences WHERE tenant_id = $1 AND scope_id = $2",
+        )
+        .bind(tenant.as_uuid())
+        .bind(scope.as_uuid())
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(postgres_error)?
+        .unwrap_or(0);
+        sqlx::query(
+            "INSERT INTO aequora_snapshots (tenant_id, snapshot_id, scope_id, cursor_sequence, authority_id, authority_epoch) VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(tenant.as_uuid())
+        .bind(snapshot_id.as_uuid())
+        .bind(scope.as_uuid())
+        .bind(sequence)
+        .bind(authority_id.as_uuid())
+        .bind(to_i64(authority_epoch.get(), "snapshot authority epoch")?)
+        .execute(&mut **transaction)
+        .await
+        .map_err(postgres_error)?;
+        sqlx::query(
+            "INSERT INTO aequora_snapshot_entities (tenant_id, snapshot_id, entity_order, entity_type, entity_id, entity_version, payload, tombstone) SELECT e.tenant_id, $2, ROW_NUMBER() OVER (ORDER BY e.entity_type, e.entity_id) - 1, e.entity_type, e.entity_id, e.version, e.payload, e.tombstone FROM aequora_entities e JOIN aequora_entity_scopes s ON s.tenant_id = e.tenant_id AND s.entity_type = e.entity_type AND s.entity_id = e.entity_id WHERE e.tenant_id = $1 AND s.scope_id = $3",
+        )
+        .bind(tenant.as_uuid())
+        .bind(snapshot_id.as_uuid())
+        .bind(scope.as_uuid())
+        .execute(&mut **transaction)
+        .await
+        .map_err(postgres_error)?;
+        admin_store::record_snapshot_root(transaction, tenant, snapshot_id).await?;
+        Ok(SnapshotDescriptor {
+            snapshot_id,
+            cursor: Cursor::new(
+                authority_id,
+                authority_epoch,
+                scope,
+                Sequence(from_i64(sequence, "snapshot cursor")?),
+            ),
+        })
+    }
+
+    /// Executes one scheduled snapshot using its current Part 23 worker lease.
+    ///
+    /// # Errors
+    /// Rejects stale leases, epoch or partition mismatches, and storage failures.
+    pub async fn run_scheduled_snapshot(
+        &self,
+        authority: aequora_authority::AuthorityCommitContext,
+        update: aequora_authority::jobs::FencedUpdate,
+        partitions: &[Partition],
+    ) -> Result<SnapshotDescriptor, StoreError> {
+        use admin_store::snapshot_build::{SnapshotBuildRequest, finish_build, lock_build};
+        use aequora_authority::jobs::{JobPayloadRef, JobState};
+        if update.expected_state != JobState::Running {
+            return Err(StoreError::permanent(
+                "snapshot build requires a running lease",
+            ));
+        }
+        let mut tx = self
+            .begin_authority_transaction("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?;
+        lock_authority_for_write(&mut tx, authority).await?;
+        let (stored, _, _) = job_store::locked_lease(&mut tx, update)
+            .await
+            .map_err(|_| StoreError::transient("snapshot build lease lost"))?;
+        let (bytes, result, sequence) = lock_build(&mut tx, update.job_id)
+            .await
+            .map_err(postgres_error)?;
+        let request: SnapshotBuildRequest =
+            postcard::from_bytes(&bytes).map_err(|_| corrupt("invalid snapshot build request"))?;
+        if stored.job.tenant_id != request.tenant
+            || stored.job.payload != JobPayloadRef::Inline(bytes)
+            || request.authority_id != authority.authority_id
+            || request.authority_epoch != authority.epoch
+            || SnapshotBuildRequest::partition_digest(partitions)
+                .map_err(|_| corrupt("invalid snapshot partition selection"))?
+                != request.partition_digest
+        {
+            return Err(StoreError::permanent(
+                "snapshot build does not match reviewed request",
+            ));
+        }
+        if let (Some(id), Some(sequence)) = (result, sequence) {
+            return Ok(SnapshotDescriptor {
+                snapshot_id: SnapshotId::from_uuid(id),
+                cursor: Cursor::new(
+                    request.authority_id,
+                    request.authority_epoch,
+                    request.scope,
+                    Sequence(from_i64(sequence, "snapshot cursor")?),
+                ),
+            });
+        }
+        let snapshot = self
+            .materialize_snapshot(
+                &mut tx,
+                request.tenant,
+                request.scope,
+                partitions,
+                (request.authority_id, request.authority_epoch),
+                SnapshotId::from_uuid(update.job_id.as_uuid()),
+            )
+            .await?;
+        job_store::locked_lease(&mut tx, update)
+            .await
+            .map_err(|_| StoreError::transient("snapshot build lease lost before publication"))?;
+        finish_build(
+            &mut tx,
+            update.job_id,
+            snapshot.snapshot_id,
+            to_i64(snapshot.cursor.sequence.0, "snapshot cursor")?,
+        )
+        .await
+        .map_err(postgres_error)?;
+        tx.commit().await.map_err(postgres_error)?;
+        Ok(snapshot)
+    }
+}
+
 #[async_trait]
 impl PostgresBackend for SqlxPostgresBackend {
     async fn read_entity(
@@ -3327,50 +3506,18 @@ impl PostgresBackend for SqlxPostgresBackend {
         let mut transaction = self
             .begin_authority_transaction("BEGIN ISOLATION LEVEL REPEATABLE READ")
             .await?;
-        self.snapshot_hook
-            .materialize(&mut transaction, tenant, scope, partitions)
-            .await?;
-        let sequence = sqlx::query_scalar::<_, i64>(
-            "SELECT sequence FROM aequora_scope_sequences WHERE tenant_id = $1 AND scope_id = $2",
-        )
-        .bind(tenant.as_uuid())
-        .bind(scope.as_uuid())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(postgres_error)?
-        .unwrap_or(0);
-        let snapshot_id = SnapshotId::new();
-        sqlx::query(
-            "INSERT INTO aequora_snapshots (tenant_id, snapshot_id, scope_id, cursor_sequence, authority_id, authority_epoch) VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(tenant.as_uuid())
-        .bind(snapshot_id.as_uuid())
-        .bind(scope.as_uuid())
-        .bind(sequence)
-        .bind(authority_id.as_uuid())
-        .bind(to_i64(authority_epoch.get(), "snapshot authority epoch")?)
-        .execute(&mut *transaction)
-        .await
-        .map_err(postgres_error)?;
-        sqlx::query(
-            "INSERT INTO aequora_snapshot_entities (tenant_id, snapshot_id, entity_order, entity_type, entity_id, entity_version, payload, tombstone) SELECT e.tenant_id, $2, ROW_NUMBER() OVER (ORDER BY e.entity_type, e.entity_id) - 1, e.entity_type, e.entity_id, e.version, e.payload, e.tombstone FROM aequora_entities e JOIN aequora_entity_scopes s ON s.tenant_id = e.tenant_id AND s.entity_type = e.entity_type AND s.entity_id = e.entity_id WHERE e.tenant_id = $1 AND s.scope_id = $3",
-        )
-        .bind(tenant.as_uuid())
-        .bind(snapshot_id.as_uuid())
-        .bind(scope.as_uuid())
-        .execute(&mut *transaction)
-        .await
-        .map_err(postgres_error)?;
-        transaction.commit().await.map_err(postgres_error)?;
-        Ok(SnapshotDescriptor {
-            snapshot_id,
-            cursor: Cursor::new(
-                authority_id,
-                authority_epoch,
+        let result = self
+            .materialize_snapshot(
+                &mut transaction,
+                tenant,
                 scope,
-                Sequence(from_i64(sequence, "snapshot cursor")?),
-            ),
-        })
+                partitions,
+                (authority_id, authority_epoch),
+                SnapshotId::new(),
+            )
+            .await?;
+        transaction.commit().await.map_err(postgres_error)?;
+        Ok(result)
     }
 
     async fn read_snapshot(
@@ -3382,7 +3529,7 @@ impl PostgresBackend for SqlxPostgresBackend {
         max_payload_bytes: usize,
     ) -> Result<SnapshotPage, StoreError> {
         let descriptor_row = sqlx::query(
-            "SELECT scope_id, cursor_sequence, authority_id, authority_epoch FROM aequora_snapshots WHERE tenant_id = $1 AND snapshot_id = $2",
+            "SELECT scope_id, cursor_sequence, authority_id, authority_epoch FROM aequora_snapshots WHERE tenant_id = $1 AND snapshot_id = $2 AND publication_status='published'",
         )
         .bind(tenant.as_uuid())
         .bind(snapshot_id.as_uuid())
@@ -3537,22 +3684,46 @@ impl PostgresBackend for SqlxPostgresBackend {
         let mut transaction = self
             .begin_authority_transaction("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
-        let head = sqlx::query_scalar::<_, i64>(
-            "SELECT sequence FROM aequora_scope_sequences WHERE tenant_id = $1 AND scope_id = $2",
+        let snapshot = capture_integrity_in_transaction(
+            &mut transaction,
+            tenant,
+            scope,
+            boundary,
+            generation,
+            scheme,
+            max_entities,
         )
-        .bind(tenant.as_uuid())
-        .bind(scope.as_uuid())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(postgres_error)?
-        .unwrap_or(0);
-        if Sequence(from_i64(head, "integrity boundary")?) != boundary.sequence {
-            return Err(StoreError::permanent(
-                "integrity capture requires the current repeatable-read scope boundary",
-            ));
-        }
-        let rows = sqlx::query(
-            "SELECT e.entity_type, e.entity_id, e.version, e.payload, e.tombstone
+        .await?;
+        transaction.commit().await.map_err(postgres_error)?;
+        Ok(snapshot)
+    }
+}
+
+async fn capture_integrity_in_transaction(
+    transaction: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    boundary: Cursor,
+    generation: IntegrityGeneration,
+    scheme: PartitionScheme,
+    max_entities: usize,
+) -> Result<IntegritySnapshot, StoreError> {
+    let head = sqlx::query_scalar::<_, i64>(
+        "SELECT sequence FROM aequora_scope_sequences WHERE tenant_id = $1 AND scope_id = $2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(scope.as_uuid())
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(postgres_error)?
+    .unwrap_or(0);
+    if Sequence(from_i64(head, "integrity boundary")?) != boundary.sequence {
+        return Err(StoreError::permanent(
+            "integrity capture requires the current repeatable-read scope boundary",
+        ));
+    }
+    let rows = sqlx::query(
+        "SELECT e.entity_type, e.entity_id, e.version, e.payload, e.tombstone
                FROM aequora_entities e
                JOIN aequora_entity_scopes s
                  ON s.tenant_id = e.tenant_id
@@ -3561,46 +3732,159 @@ impl PostgresBackend for SqlxPostgresBackend {
               WHERE e.tenant_id = $1 AND s.scope_id = $2
               ORDER BY e.entity_type, e.entity_id
               LIMIT $3",
+    )
+    .bind(tenant.as_uuid())
+    .bind(scope.as_uuid())
+    .bind(i64::try_from(max_entities.saturating_add(1)).unwrap_or(i64::MAX))
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(postgres_error)?;
+    if rows.len() > max_entities {
+        return Err(StoreError::permanent(
+            "integrity input exceeds the configured entity bound",
+        ));
+    }
+    let mut entities = Vec::with_capacity(rows.len());
+    for row in rows {
+        entities.push(CanonicalEntity {
+            entity: EntityRef {
+                entity_type: entity_type(
+                    row.try_get::<i32, _>("entity_type")
+                        .map_err(postgres_error)?,
+                )?,
+                entity_id: EntityId::from_uuid(
+                    row.try_get::<uuid::Uuid, _>("entity_id")
+                        .map_err(postgres_error)?,
+                ),
+            },
+            version: entity_version(row.try_get::<i64, _>("version").map_err(postgres_error)?)?,
+            hash_schema: CURRENT_HASH_SCHEMA,
+            payload: row
+                .try_get::<Vec<u8>, _>("payload")
+                .map_err(postgres_error)?,
+            tombstone: row
+                .try_get::<bool, _>("tombstone")
+                .map_err(postgres_error)?,
+        });
+    }
+    let snapshot =
+        IntegritySnapshot::build(scope, boundary, generation, scheme, entities, max_entities)
+            .map_err(|error| StoreError::permanent(error.to_string()))?;
+    Ok(snapshot)
+}
+
+impl SqlxPostgresBackend {
+    /// Loads a completed scoped integrity scan for an authorized host caller.
+    ///
+    /// # Errors
+    /// Rejects inconsistent evidence and unavailable storage.
+    pub async fn integrity_scan_result(
+        &self,
+        tenant: TenantId,
+        operation: aequora_authority::admin::AdminOperationId,
+    ) -> Result<Option<IntegritySnapshot>, StoreError> {
+        let row: Option<(Vec<u8>, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+            "SELECT request,result,result_digest FROM aequora_admin_integrity_scans
+             WHERE tenant_id=$1 AND operation_id=$2 AND result IS NOT NULL",
         )
         .bind(tenant.as_uuid())
-        .bind(scope.as_uuid())
-        .bind(i64::try_from(max_entities.saturating_add(1)).unwrap_or(i64::MAX))
-        .fetch_all(&mut *transaction)
+        .bind(operation.as_uuid())
+        .fetch_optional(&self.pool)
         .await
         .map_err(postgres_error)?;
-        if rows.len() > max_entities {
+        let Some((request, result, digest)) = row else {
+            return Ok(None);
+        };
+        let request: admin_store::IntegrityScanRequest = postcard::from_bytes(&request)
+            .map_err(|_| corrupt("invalid integrity scan request"))?;
+        request
+            .validate()
+            .map_err(|_| corrupt("invalid scan bounds"))?;
+        if request.tenant != tenant {
+            return Err(corrupt("scan tenant mismatch"));
+        }
+        admin_store::integrity_scan::decode_result(&request, &result, &digest).map(Some)
+    }
+
+    /// Runs a reviewed integrity scan under a current job lease, publishing the bounded
+    /// digest tree and its completion evidence together. Replays read the same result.
+    ///
+    /// # Errors
+    /// Rejects stale leases, mismatched scope/authority, exceeded bounds or storage failures.
+    pub async fn run_scheduled_integrity_scan(
+        &self,
+        authority: aequora_authority::AuthorityCommitContext,
+        update: aequora_authority::jobs::FencedUpdate,
+    ) -> Result<IntegritySnapshot, StoreError> {
+        use admin_store::integrity_scan::{
+            IntegrityScanRequest, decode_result, finish_scan, lock_scan,
+        };
+        use aequora_authority::jobs::{JobPayloadRef, JobState};
+        if update.expected_state != JobState::Running {
             return Err(StoreError::permanent(
-                "integrity input exceeds the configured entity bound",
+                "integrity scan requires running lease",
             ));
         }
-        let mut entities = Vec::with_capacity(rows.len());
-        for row in rows {
-            entities.push(CanonicalEntity {
-                entity: EntityRef {
-                    entity_type: entity_type(
-                        row.try_get::<i32, _>("entity_type")
-                            .map_err(postgres_error)?,
-                    )?,
-                    entity_id: EntityId::from_uuid(
-                        row.try_get::<uuid::Uuid, _>("entity_id")
-                            .map_err(postgres_error)?,
-                    ),
-                },
-                version: entity_version(row.try_get::<i64, _>("version").map_err(postgres_error)?)?,
-                hash_schema: CURRENT_HASH_SCHEMA,
-                payload: row
-                    .try_get::<Vec<u8>, _>("payload")
-                    .map_err(postgres_error)?,
-                tombstone: row
-                    .try_get::<bool, _>("tombstone")
-                    .map_err(postgres_error)?,
-            });
+        let mut tx = self
+            .begin_authority_transaction("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?;
+        lock_authority_for_write(&mut tx, authority).await?;
+        let (stored, _, _) = job_store::locked_lease(&mut tx, update)
+            .await
+            .map_err(|_| StoreError::transient("integrity scan lease lost"))?;
+        let (bytes, result, digest) = lock_scan(&mut tx, update.job_id)
+            .await
+            .map_err(postgres_error)?;
+        let request: IntegrityScanRequest =
+            postcard::from_bytes(&bytes).map_err(|_| corrupt("invalid integrity scan request"))?;
+        request
+            .validate()
+            .map_err(|_| corrupt("invalid integrity scan bounds"))?;
+        if stored.job.tenant_id != request.tenant
+            || stored.job.payload != JobPayloadRef::Inline(bytes)
+            || request.authority_id != authority.authority_id
+            || request.authority_epoch != authority.epoch
+        {
+            return Err(StoreError::permanent(
+                "integrity scan does not match reviewed request",
+            ));
         }
-        let snapshot =
-            IntegritySnapshot::build(scope, boundary, generation, scheme, entities, max_entities)
-                .map_err(|error| StoreError::permanent(error.to_string()))?;
-        transaction.commit().await.map_err(postgres_error)?;
-        Ok(snapshot)
+        if let (Some(result), Some(digest)) = (result, digest) {
+            return decode_result(&request, &result, &digest);
+        }
+        let head:i64=sqlx::query_scalar("SELECT COALESCE((SELECT sequence FROM aequora_scope_sequences WHERE tenant_id=$1 AND scope_id=$2),0)")
+            .bind(request.tenant.as_uuid()).bind(request.scope.as_uuid()).fetch_one(&mut *tx).await.map_err(postgres_error)?;
+        let (count,payload_bytes):(i64,i64)=sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM (SELECT octet_length(e.payload) AS bytes FROM aequora_entities e JOIN aequora_entity_scopes s ON s.tenant_id=e.tenant_id AND s.entity_type=e.entity_type AND s.entity_id=e.entity_id WHERE e.tenant_id=$1 AND s.scope_id=$2 LIMIT $3) bounded")
+            .bind(request.tenant.as_uuid()).bind(request.scope.as_uuid()).bind(i64::from(request.max_entities)+1).fetch_one(&mut *tx).await.map_err(postgres_error)?;
+        if count > i64::from(request.max_entities)
+            || from_i64(payload_bytes, "scan payload")? > request.max_payload_bytes
+        {
+            return Err(StoreError::permanent(
+                "integrity scan exceeds reviewed resource bounds",
+            ));
+        }
+        let cursor = Cursor::new(
+            request.authority_id,
+            request.authority_epoch,
+            request.scope,
+            Sequence(from_i64(head, "integrity boundary")?),
+        );
+        let result = capture_integrity_in_transaction(
+            &mut tx,
+            request.tenant,
+            request.scope,
+            cursor,
+            request.generation,
+            request.scheme,
+            usize::try_from(request.max_entities).map_err(|_| corrupt("integrity entity limit"))?,
+        )
+        .await?;
+        job_store::locked_lease(&mut tx, update)
+            .await
+            .map_err(|_| StoreError::transient("integrity scan lease lost before publication"))?;
+        finish_scan(&mut tx, update.job_id, &result).await?;
+        tx.commit().await.map_err(postgres_error)?;
+        Ok(result)
     }
 }
 
