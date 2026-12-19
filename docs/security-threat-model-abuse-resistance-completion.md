@@ -35,6 +35,10 @@ secret/advisory scanners, DAST, SBOM/provenance, malware scanning, and penetrati
 model and require these controls where applicable without claiming that an arbitrary deployment has
 enabled them.
 
+PostgreSQL tenant access controls also fence new canonical writes and job claims.
+The host reads current tenant access for authorization and read routing. Deployed
+identity policy and live session management remain host integration.
+
 ## Verification record
 
 Verified on 2026-08-29 from the final working tree:
