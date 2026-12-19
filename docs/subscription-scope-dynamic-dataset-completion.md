@@ -43,6 +43,15 @@ projection policy, revocation feed, or shared-device privacy model has passed de
 - Repository gates cover formatting, strict all-feature Clippy, workspace tests/rustdoc, Guppy
   dependency direction, and the independent database-neutrality policy.
 
+## Reviewed device-scope recovery
+
+PostgreSQL migration 66 and Stoolap migration 10 implement
+[reviewed rebootstrap fencing and installation receipts](operational-control-plane-admin-api-completion.md#reviewed-device-scope-rebootstrap).
+The normal server exchange directs the affected device and scope through
+bootstrap, and new Tx B writes remain fenced until authenticated installation
+evidence clears the requirement. Scope generation transitions, membership
+projection and receipt transport remain open.
+
 ## Deliberate host responsibilities
 
 Applications register real scope definitions and derive canonical membership only from current
