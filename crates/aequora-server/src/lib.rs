@@ -122,18 +122,44 @@ use thiserror::Error;
 #[derive(Clone, Debug)]
 pub struct ServerRegionalReadGuard {
     observation: ReplicaObservation,
+    drain_policy: Option<aequora_protocol::region::RegionalDrainPolicy>,
 }
 
 impl ServerRegionalReadGuard {
     /// Creates a guard from the adapter's latest durable apply observation.
     #[must_use]
     pub const fn new(observation: ReplicaObservation) -> Self {
-        Self { observation }
+        Self {
+            observation,
+            drain_policy: None,
+        }
     }
 
     /// Replaces health and watermark state after an atomic adapter observation refresh.
     pub fn update(&mut self, observation: ReplicaObservation) {
         self.observation = observation;
+    }
+
+    /// Applies a trusted durable drain observation at the replica admission boundary.
+    /// # Errors
+    /// Rejects stale or regressing policy, or policy for another authority timeline.
+    pub fn apply_drain_policy(
+        &mut self,
+        policy: aequora_protocol::region::RegionalDrainPolicy,
+    ) -> Result<(), RegionError> {
+        if policy.authority_id != self.observation.watermark.authority_id
+            || policy.authority_epoch != self.observation.watermark.authority_epoch
+            || policy.generation == 0
+            || self.drain_policy.as_ref().is_some_and(|old| {
+                policy.generation < old.generation
+                    || !old.regions.is_subset(&policy.regions)
+                    || (policy.generation == old.generation && policy.regions != old.regions)
+            })
+        {
+            return Err(RegionError::ReplicaUnavailable);
+        }
+        self.drain_policy = Some(policy);
+        Ok(())
     }
 
     /// Authorizes one regional read and returns freshness metadata for its response.
@@ -145,6 +171,13 @@ impl ServerRegionalReadGuard {
         &self,
         request: RegionalReadRequest,
     ) -> Result<ReadResponseMetadata, RegionError> {
+        if self.drain_policy.as_ref().is_some_and(|policy| {
+            policy.authority_id != request.authority_id
+                || policy.authority_epoch != request.authority_epoch
+                || policy.regions.contains(&self.observation.region_id)
+        }) {
+            return Err(RegionError::ReplicaUnavailable);
+        }
         ReplicaReadGuard::validate(&self.observation, request)
     }
 }
@@ -1241,17 +1274,32 @@ where
             .minimum_retained_cursor(auth.tenant_id, request.session.scope_id)
             .await?;
         self.record_phase(ServerPhaseKind::Database, database_started);
-        if start < minimum_cursor {
+        let forced_rebootstrap = self
+            .store
+            .device_rebootstrap_pending(auth.tenant_id, auth.device_id, request.session.scope_id)
+            .await?;
+        if start < minimum_cursor || forced_rebootstrap {
             return Ok(SyncResponse {
                 protocol: request.protocol,
                 directive: SyncDirective::ResyncRequired {
-                    reason: ResyncReason::CursorExpired,
+                    reason: if forced_rebootstrap {
+                        ResyncReason::CorruptionDetected
+                    } else {
+                        ResyncReason::CursorExpired
+                    },
                 },
                 acknowledged: Vec::new(),
                 rejected: Vec::new(),
                 conflicts: Vec::new(),
                 changes: Vec::new(),
-                next_cursor: authority.cursor(request.session.scope_id, minimum_cursor),
+                next_cursor: authority.cursor(
+                    request.session.scope_id,
+                    if forced_rebootstrap {
+                        start.max(minimum_cursor)
+                    } else {
+                        minimum_cursor
+                    },
+                ),
                 has_more: false,
                 server_time: self.clock.now(),
             });
