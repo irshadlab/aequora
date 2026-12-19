@@ -117,6 +117,176 @@ pub(super) async fn verify(
     Ok(())
 }
 
+pub(super) async fn verify_device_rebootstrap(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_store_postgres::{
+        PostgresDeviceRecord, PostgresDeviceStatus, admin_store::DeviceRebootstrapRequest,
+    };
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let admitted = commit(authority, tenant, scope, 2)?;
+    let request = DeviceRebootstrapRequest {
+        tenant,
+        scope,
+        actor: admitted.actor_id,
+        device: admitted.device_id,
+        binding_generation: 1,
+    };
+    backend
+        .upsert_device(&PostgresDeviceRecord {
+            tenant_id: tenant,
+            device_id: request.device,
+            actor_id: request.actor,
+            public_key: vec![1, 2, 3],
+            binding_generation: 1,
+            status: PostgresDeviceStatus::Active,
+            last_seen_unix_ms: 0,
+            last_ack_sequence: Sequence(0),
+        })
+        .await?;
+    backend.commit_operation(admitted.clone()).await?;
+    let old = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let admin = Arc::new(PostgresAdminStore::new(
+        backend.pool().clone(),
+        authority,
+        Runtime(Handle::current()),
+    ));
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = principal("rebootstrap-admin", now);
+    actor.permissions.insert(PermissionId::DeviceManage);
+    actor.tenant_scope = Some(tenant);
+    let operation = submit_rebootstrap(admin.clone(), actor, request, now).await?;
+    let store = aequora_store_postgres::PostgresStore::new(backend.clone());
+    assert!(
+        aequora_store::ChangeJournal::device_rebootstrap_pending(
+            &store,
+            tenant,
+            request.device,
+            scope
+        )
+        .await?
+    );
+    let mut blocked = commit(authority, tenant, scope, 2)?;
+    blocked.device_id = request.device;
+    blocked.actor_id = request.actor;
+    assert!(backend.commit_operation(blocked.clone()).await.is_err());
+    assert!(matches!(
+        backend.commit_operation(admitted).await?,
+        CommitOutcome::Duplicate(_)
+    ));
+    let fresh = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    confirm_rebootstrap(admin, operation, request, old, fresh).await?;
+    assert!(backend.commit_operation(blocked).await.is_ok());
+    Ok(())
+}
+
+async fn submit_rebootstrap(
+    copy: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    request: aequora_store_postgres::admin_store::DeviceRebootstrapRequest,
+    now: u64,
+) -> TestResult<AdminOperationId> {
+    Ok(tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(
+            copy.clone(),
+            Arc::new(InterruptAfterFence(copy.clone())),
+            copy.clone(),
+        );
+        let action = prepare(
+            &service,
+            new_action(
+                actor.clone(),
+                AdminCommand::ForceRebootstrap {
+                    target: copy.device_rebootstrap_target(request)?,
+                },
+            ),
+            now,
+        )?;
+        let id = action.admin_operation_id;
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service.submit(action, now)));
+        match result {
+            Err(error) if error.is::<FenceCommitted>() => {}
+            Err(error) => std::panic::resume_unwind(error),
+            Ok(result) => {
+                result?;
+                panic!("expected interruption after recovery fence");
+            }
+        }
+        assert_eq!(
+            copy.recover_postgres_completion(id, &actor, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        assert_eq!(
+            copy.device_rebootstrap_requirement(request)?
+                .ok_or(AdminError::StoreContract)?
+                .operation,
+            id
+        );
+        Ok::<_, AdminError>(id)
+    })
+    .await??)
+}
+async fn confirm_rebootstrap(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    operation: AdminOperationId,
+    request: aequora_store_postgres::admin_store::DeviceRebootstrapRequest,
+    old: aequora_store::SnapshotDescriptor,
+    fresh: aequora_store::SnapshotDescriptor,
+) -> TestResult {
+    use aequora_authority::executor::AuthContext;
+    let auth = AuthContext {
+        actor_id: request.actor,
+        tenant_id: request.tenant,
+        device_id: request.device,
+    };
+    tokio::task::spawn_blocking(move || {
+        let old = aequora_protocol::SnapshotInstallationReceipt {
+            snapshot_id: old.snapshot_id,
+            cursor: old.cursor,
+        };
+        assert!(
+            admin
+                .confirm_device_rebootstrap(operation, request, &auth, &old)
+                .is_err()
+        );
+        let receipt = aequora_protocol::SnapshotInstallationReceipt {
+            snapshot_id: fresh.snapshot_id,
+            cursor: fresh.cursor,
+        };
+        assert!(
+            admin
+                .confirm_device_rebootstrap(
+                    operation,
+                    request,
+                    &AuthContext {
+                        device_id: DeviceId::new(),
+                        ..auth
+                    },
+                    &receipt
+                )
+                .is_err()
+        );
+        admin.confirm_device_rebootstrap(operation, request, &auth, &receipt)?;
+        admin.confirm_device_rebootstrap(operation, request, &auth, &receipt)?;
+        assert!(admin.device_rebootstrap_requirement(request)?.is_none());
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
 pub(super) async fn verify_device_revocation(
     backend: &SqlxPostgresBackend,
     authority: AuthorityCommitContext,
