@@ -3,22 +3,30 @@
 use aequora_authority::{
     AuthorityCommitContext,
     admin::{
-        AdminApproval, AdminAuditEvent, AdminAuditEventKind, AdminAuditSink, AdminError,
-        AdminOperationId, AdminOperationRecord, AdminOperationStatus, AdminPlan, AdminPrincipal,
-        AdminResultCode, AdminStore, ApprovalId, ApprovalStatus, BeginOperation, ConfigGeneration,
-        MaintenanceState, MaintenanceStateStore, PlanId, requires_approval, requires_plan,
+        AdminApproval, AdminAuditEvent, AdminAuditEventKind, AdminAuditSink, AdminCommand,
+        AdminError, AdminOperationId, AdminOperationRecord, AdminOperationStatus, AdminPlan,
+        AdminPrincipal, AdminResultCode, AdminStore, ApprovalId, ApprovalStatus, BeginOperation,
+        ConfigGeneration, MaintenanceState, MaintenanceStateStore, PlanId, requires_approval,
+        requires_plan,
     },
 };
 use aequora_store::{StoreError, StoreErrorReason};
 use sqlx::{PgPool, Postgres, Transaction};
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 
 mod consumer_status;
+mod device;
+pub(crate) use device::MIGRATION_0053;
+mod jobs;
 mod maintenance;
 pub(crate) use consumer_status::MIGRATION_0045;
-pub(crate) use maintenance::MIGRATION_0046;
+pub(crate) use jobs::{MIGRATION_0049, MIGRATION_0050, MIGRATION_0052};
+pub(crate) use maintenance::{
+    MIGRATION_0046, MIGRATION_0047, MIGRATION_0048, check_maintenance_write_fence,
+    worker_admission_allowed,
+};
 mod policy;
-pub(crate) use policy::MIGRATION_0009;
+pub(crate) use policy::{MIGRATION_0009, MIGRATION_0051};
 
 pub(crate) const MIGRATION_0008: &str = r"
 CREATE TABLE aequora_admin_operations (
@@ -71,6 +79,7 @@ pub struct PostgresAdminStore<R> {
     pool: PgPool,
     authority: AuthorityCommitContext,
     runtime: R,
+    job_registry: Option<Arc<aequora_authority::jobs::JobRegistry>>,
 }
 
 impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
@@ -80,7 +89,18 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
             pool,
             authority,
             runtime,
+            job_registry: None,
         }
+    }
+
+    /// Supplies the current host job contracts for guarded retry.
+    #[must_use]
+    pub fn with_job_registry(
+        mut self,
+        registry: Arc<aequora_authority::jobs::JobRegistry>,
+    ) -> Self {
+        self.job_registry = Some(registry);
+        self
     }
 
     async fn transaction(&self) -> Result<Transaction<'_, Postgres>, AdminError> {
@@ -157,6 +177,40 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         })
     }
 
+    /// Recovers interrupted PostgreSQL admin actions from the matching subsystem receipt.
+    ///
+    /// # Errors
+    /// Rejects interrupted actions without supported, matching evidence, unauthorized
+    /// recovery, stale authority, and storage failures.
+    pub fn recover_postgres_completion(
+        &self,
+        id: AdminOperationId,
+        actor: &AdminPrincipal,
+        now_unix_ms: u64,
+    ) -> Result<AdminOperationRecord, AdminError> {
+        self.recover_verified_completion(id, actor, now_unix_ms, |record| {
+            match &record.action.command {
+                AdminCommand::SetMaintenanceMode { .. }
+                | AdminCommand::EmergencyStopWrites { .. } => {
+                    self.verifies_maintenance_completion(record)
+                }
+                AdminCommand::PauseConsumer { .. } | AdminCommand::ResumeConsumer { .. } => {
+                    self.verifies_feed_consumer_status(record)
+                }
+                AdminCommand::ResetConsumer { .. } => {
+                    self.runtime
+                        .wait(crate::feed_store::admin_evidence::verifies_feed_completion(
+                            &self.pool, record,
+                        ))
+                }
+                AdminCommand::RevokeDevice { .. } => self.verifies_device_completion(record),
+                command if jobs::supports(command) => self.verifies_job_completion(record),
+                command if policy::supports(command) => self.verifies_policy_completion(record),
+                _ => Ok(false),
+            }
+        })
+    }
+
     /// Recovers a reviewed feed reset, pin renewal, cutover, or broker action
     /// from its exact committed receipt.
     ///
@@ -190,14 +244,18 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         }
         self.runtime.wait(async {
             let mut tx = self.transaction().await?;
-            sqlx::query(
+            let encoded = encode(&initial)?;
+            let inserted = sqlx::query(
                 "INSERT INTO aequora_admin_maintenance (singleton,generation,record)
                  VALUES (TRUE,1,$1) ON CONFLICT DO NOTHING",
             )
-            .bind(encode(&initial)?)
+            .bind(&encoded)
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
+            if inserted.rows_affected() == 1 {
+                maintenance::update_maintenance_write_fence(&mut tx, &encoded).await?;
+            }
             let row = sqlx::query_as(
                 "SELECT generation,record FROM aequora_admin_maintenance WHERE singleton=TRUE",
             )
@@ -541,19 +599,21 @@ async fn apply_maintenance_state(
     next.generation = expected.next().ok_or(AdminError::GenerationExhausted)?;
     let current = i64::try_from(expected.get()).map_err(|_| AdminError::GenerationExhausted)?;
     let new = i64::try_from(next.generation.get()).map_err(|_| AdminError::GenerationExhausted)?;
+    let encoded = encode(&next)?;
     let changed = sqlx::query(
         "UPDATE aequora_admin_maintenance SET generation=$2,record=$3
          WHERE singleton=TRUE AND generation=$1",
     )
     .bind(current)
     .bind(new)
-    .bind(encode(&next)?)
+    .bind(&encoded)
     .execute(&mut **tx)
     .await
     .map_err(db_error)?;
     if changed.rows_affected() != 1 {
         return Err(AdminError::ConfigGenerationConflict);
     }
+    maintenance::update_maintenance_write_fence(tx, &encoded).await?;
     Ok(next)
 }
 
