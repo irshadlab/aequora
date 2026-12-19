@@ -36,7 +36,7 @@ use aequora_types::{
     TenantId,
 };
 use async_trait::async_trait;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Logical role implemented by a database adapter.
@@ -601,11 +601,11 @@ impl CommitOperation {
 }
 
 /// Monotonic position in the immutable accountability log.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct AuditOffset(pub u64);
 
 /// Payload-free immutable evidence of one committed authoritative command.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AuditRecord {
     /// Authority context under which this record committed, absent only for legacy evidence.
     pub authority: Option<aequora_types::AuthorityTimeline>,
