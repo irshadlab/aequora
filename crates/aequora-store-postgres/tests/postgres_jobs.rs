@@ -1,3 +1,5 @@
+#[path = "support/job_admin_cases.rs"]
+mod job_admin_cases;
 #[path = "support/provider_cases.rs"]
 mod provider_cases;
 
@@ -70,6 +72,7 @@ async fn native_job_store_preserves_atomicity_dependencies_and_leases() -> TestR
         context,
         registry,
     ));
+    job_admin_cases::verify(&backend, &store, context).await?;
     verify_transactions_and_dependencies(&backend, &store, context.epoch).await?;
     verify_claim_and_reclaim(&backend, &store, context.epoch).await?;
     verify_mixed_version_claims(&backend, &store, context).await?;
