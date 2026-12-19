@@ -20,6 +20,11 @@ pub(crate) use audit_export::{MIGRATION_0063, MIGRATION_0064};
 mod compatibility;
 pub(crate) use compatibility::MIGRATION_0061;
 pub use compatibility::PublishedCompatibilityPolicy;
+mod rebootstrap;
+pub use rebootstrap::{DeviceRebootstrapRequest, DeviceRebootstrapRequirement};
+pub(crate) use rebootstrap::{MIGRATION_0066, rebootstrap_pending};
+mod region_drain;
+pub(crate) use region_drain::MIGRATION_0065;
 mod consumer_status;
 mod device;
 pub(crate) use device::MIGRATION_0053;
@@ -239,6 +244,10 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
                 AdminCommand::UpdateCompatibility { .. } => {
                     self.verifies_compatibility_completion(record)
                 }
+                AdminCommand::ForceRebootstrap { .. } => {
+                    self.verifies_rebootstrap_completion(record)
+                }
+                AdminCommand::DrainRegion { .. } => self.verifies_region_drain_completion(record),
                 AdminCommand::CreateExport { .. } => self.verifies_audit_export_completion(record),
                 command if audit_export::supports_purge(command) => {
                     self.verifies_export_purge_completion(record)
