@@ -135,6 +135,7 @@ async fn postgres_admin_persists_approval_audit_and_fences_execution() -> TestRe
         verify_dynamic_policy(&store, &reopened, now)?;
         verify_policy_admin(&store, now)?;
         verify_compatibility_admin(&store, now)?;
+        verify_region_drain(&store, now)?;
         verify_missing_audit(&store, &executor, now)?;
         verify_interrupted_completion(&reopened, now)?;
         assert_eq!(executor.0.load(Ordering::SeqCst), 1);
@@ -370,6 +371,61 @@ fn compatibility_fixture() -> (
         }],
     };
     (policy, fleet)
+}
+
+fn verify_region_drain(store: &Arc<PostgresAdminStore<Blocking>>, now: u64) -> TestResult {
+    use aequora_types::RegionId;
+    let primary = RegionId::new(1);
+    let replica = RegionId::new(2);
+    store.observe_region_topology(primary, &[primary, replica].into())?;
+    assert!(store.region_drain_target(primary).is_err());
+    let actor = principal("region-admin", PermissionId::RegionDrain, now);
+    let service = AdminService::new(
+        store.clone(),
+        Arc::new(InterruptedAdminExecutor(store.clone())),
+        store.clone(),
+    );
+    let mut action = action(
+        actor.clone(),
+        AdminCommand::DrainRegion {
+            target: store.region_drain_target(replica)?,
+        },
+    );
+    let plan = service.plan(&actor, &action.command, now)?;
+    action.plan = Some(PlanReference {
+        plan_id: plan.plan_id,
+        action_digest: plan.action_digest,
+    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        service.submit(action.clone(), now)
+    }));
+    match result {
+        Err(error) if error.is::<AdminExecutionInterrupted>() => {}
+        Err(error) => std::panic::resume_unwind(error),
+        Ok(result) => {
+            result?;
+            panic!("expected interruption after drain");
+        }
+    }
+    assert_eq!(store.regional_drain_policy()?.regions, [replica].into());
+    assert!(
+        store
+            .observe_region_topology(replica, &[primary, replica].into())
+            .is_err()
+    );
+    store.observe_region_topology(primary, &[primary, replica, RegionId::new(3)].into())?;
+    assert_eq!(store.regional_drain_policy()?.regions, [replica].into());
+    assert_eq!(
+        store
+            .recover_postgres_completion(action.admin_operation_id, &actor, now)?
+            .status,
+        AdminOperationStatus::Completed
+    );
+    assert_eq!(
+        store.execute(&action)?.result_code,
+        AdminResultCode::IdempotentReplay
+    );
+    Ok(())
 }
 
 fn verify_compatibility_admin(store: &Arc<PostgresAdminStore<Blocking>>, now: u64) -> TestResult {
