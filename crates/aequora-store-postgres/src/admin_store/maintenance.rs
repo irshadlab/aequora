@@ -23,6 +23,98 @@ CREATE TABLE aequora_admin_maintenance_receipts (
 );
 ";
 
+pub(crate) const MIGRATION_0047: &str = r"
+CREATE TABLE aequora_authority_write_fence (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    stopped_by uuid REFERENCES aequora_admin_operations(operation_id)
+);
+INSERT INTO aequora_authority_write_fence VALUES (TRUE,NULL);
+ALTER TABLE aequora_admin_maintenance_receipts ADD COLUMN writes_stopped boolean;
+";
+
+pub(crate) const MIGRATION_0048: &str = r"
+ALTER TABLE aequora_authority_write_fence ADD COLUMN maintenance_record bytea;
+UPDATE aequora_authority_write_fence
+SET maintenance_record = (SELECT record FROM aequora_admin_maintenance WHERE singleton=TRUE)
+WHERE singleton=TRUE;
+";
+
+pub(crate) async fn check_maintenance_write_fence(
+    tx: &mut Transaction<'_, Postgres>,
+    commit: &aequora_store::CommitOperation,
+) -> Result<(), aequora_store::StoreError> {
+    use aequora_store::StoreError;
+
+    let (stopped, mode, eligible) = lock_maintenance_policy(tx, Some(commit)).await?;
+    if stopped {
+        return Err(StoreError::transient(
+            "authoritative writes are stopped by emergency maintenance",
+        ));
+    }
+    if matches!(mode, MaintenanceMode::ReadOnly | MaintenanceMode::Recovery) {
+        return Err(StoreError::transient(
+            "authoritative writes are stopped by maintenance policy",
+        ));
+    }
+    if eligible == Some(false) {
+        return Err(StoreError::permanent(
+            "registered device binding cannot commit authoritative writes",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn worker_admission_allowed(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<bool, aequora_store::StoreError> {
+    let (stopped, mode, _) = lock_maintenance_policy(tx, None).await?;
+    Ok(!stopped && mode == MaintenanceMode::Normal)
+}
+
+async fn lock_maintenance_policy(
+    tx: &mut Transaction<'_, Postgres>,
+    commit: Option<&aequora_store::CommitOperation>,
+) -> Result<(bool, MaintenanceMode, Option<bool>), aequora_store::StoreError> {
+    // Hold maintenance and any registered device binding on the admitted side of the fence.
+    let (stopped, record, eligible): (bool, Option<Vec<u8>>, Option<bool>) = sqlx::query_as(
+        "SELECT stopped_by IS NOT NULL,maintenance_record,
+            (SELECT status='active' AND actor_id=$3 FROM aequora_devices
+             WHERE tenant_id=$1 AND device_id=$2 FOR SHARE)
+         FROM aequora_authority_write_fence WHERE singleton=TRUE FOR SHARE",
+    )
+    .bind(commit.map(|value| value.tenant_id.as_uuid()))
+    .bind(commit.map(|value| value.device_id.as_uuid()))
+    .bind(commit.map(|value| value.actor_id.as_uuid()))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::postgres_error)?;
+    let mode = record.map_or(Ok(MaintenanceMode::Normal), |record| {
+        postcard::from_bytes::<MaintenanceState>(&record)
+            .map(|state| state.mode)
+            .map_err(|_| {
+                aequora_store::StoreError::transient("invalid authoritative maintenance state")
+            })
+    })?;
+    Ok((stopped, mode, eligible))
+}
+
+pub(super) async fn update_maintenance_write_fence(
+    tx: &mut Transaction<'_, Postgres>,
+    record: &[u8],
+) -> Result<(), AdminError> {
+    let changed = sqlx::query(
+        "UPDATE aequora_authority_write_fence SET maintenance_record=$1 WHERE singleton=TRUE",
+    )
+    .bind(record)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    if changed.rows_affected() != 1 {
+        return Err(AdminError::StoreContract);
+    }
+    Ok(())
+}
+
 const TARGET_KIND: &str = "postgres-maintenance-state";
 
 struct MaintenanceTarget {
@@ -45,9 +137,13 @@ impl MaintenanceTarget {
         }
     }
 
-    fn from_command(command: &AdminCommand) -> Result<(Self, MaintenanceMode), AdminError> {
-        let AdminCommand::SetMaintenanceMode { target, mode } = command else {
-            return Err(AdminError::StoreContract);
+    fn from_command(command: &AdminCommand) -> Result<(Self, MaintenanceMode, bool), AdminError> {
+        let (target, mode, emergency) = match command {
+            AdminCommand::SetMaintenanceMode { target, mode } => (target, *mode, false),
+            AdminCommand::EmergencyStopWrites { target } => {
+                (target, MaintenanceMode::ReadOnly, true)
+            }
+            _ => return Err(AdminError::StoreContract),
         };
         let mut parts = target.id.split(':');
         let authority = Uuid::parse_str(parts.next().ok_or(AdminError::PlanStale)?)
@@ -70,7 +166,7 @@ impl MaintenanceTarget {
         if parsed.target() != *target {
             return Err(AdminError::PlanStale);
         }
-        Ok((parsed, *mode))
+        Ok((parsed, mode, emergency))
     }
 }
 
@@ -103,28 +199,36 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         now_unix_ms: u64,
     ) -> Result<AdminOperationRecord, AdminError> {
         self.recover_verified_completion(id, actor, now_unix_ms, |record| {
-            let (target, mode) = MaintenanceTarget::from_command(&record.action.command)?;
-            let digest = record.action.digest()?;
-            if digest != record.payload_digest || target.authority != self.authority.authority_id {
-                return Ok(false);
-            }
-            self.runtime.wait(async {
-                let row: Option<(i64, Vec<u8>)> = sqlx::query_as(
-                    "SELECT result_generation,result_state FROM aequora_admin_maintenance_receipts
-                     WHERE operation_id=$1 AND action_digest=$2 AND source_generation=$3",
-                )
-                .bind(id.as_uuid())
-                .bind(digest.as_slice())
-                .bind(generation_number(target.generation)?)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(db_error)?;
-                let Some(row) = row else { return Ok(false) };
-                let state = decode_maintenance(row)?;
-                Ok(Some(state.generation) == target.generation.next()
-                    && state.mode == mode
-                    && state.reason == record.action.reason)
-            })
+            self.verifies_maintenance_completion(record)
+        })
+    }
+
+    pub(super) fn verifies_maintenance_completion(
+        &self,
+        record: &AdminOperationRecord,
+    ) -> Result<bool, AdminError> {
+        let (target, mode, emergency) = MaintenanceTarget::from_command(&record.action.command)?;
+        let digest = record.action.digest()?;
+        if digest != record.payload_digest || target.authority != self.authority.authority_id {
+            return Ok(false);
+        }
+        self.runtime.wait(async {
+            let row: Option<(i64, Vec<u8>, Option<bool>)> = sqlx::query_as(
+                "SELECT result_generation,result_state,writes_stopped FROM aequora_admin_maintenance_receipts
+                 WHERE operation_id=$1 AND action_digest=$2 AND source_generation=$3",
+            )
+            .bind(record.action.admin_operation_id.as_uuid())
+            .bind(digest.as_slice())
+            .bind(generation_number(target.generation)?)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)?;
+            let Some((generation, bytes, stopped)) = row else { return Ok(false) };
+            let state = decode_maintenance((generation, bytes))?;
+            Ok(Some(state.generation) == target.generation.next()
+                && state.mode == mode
+                && state.reason == record.action.reason
+                && (!emergency || stopped == Some(true)))
         })
     }
 
@@ -132,7 +236,7 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         &self,
         command: &AdminCommand,
     ) -> Result<SafetySnapshot, AdminError> {
-        let (target, _) = MaintenanceTarget::from_command(command)?;
+        let (target, _, _) = MaintenanceTarget::from_command(command)?;
         self.runtime.wait(async {
             let mut tx = self.transaction().await?;
             let state = lock_maintenance(&mut tx).await?;
@@ -145,7 +249,7 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         &self,
         action: &AdminAction,
     ) -> Result<ExecutionResult, AdminError> {
-        let (target, mode) = MaintenanceTarget::from_command(&action.command)?;
+        let (target, mode, emergency) = MaintenanceTarget::from_command(&action.command)?;
         let id = action.admin_operation_id;
         let digest = action.digest()?;
         self.runtime.wait(async {
@@ -169,6 +273,9 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
                 return Err(AdminError::StoreContract);
             }
             require_audit(&mut tx, id, AdminAuditEventKind::Executing).await?;
+            if emergency {
+                require_audit(&mut tx, id, AdminAuditEventKind::Approved).await?;
+            }
             let plan = load_live_plan(&mut tx, &record).await?;
             let command = postcard::to_allocvec(&action.command).map_err(|_| AdminError::CanonicalEncoding)?;
             if plan.action_digest != *blake3::hash(&command).as_bytes() {
@@ -182,9 +289,14 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
             let next = apply_maintenance_state(&mut tx, target.generation, MaintenanceState {
                 mode, reason: action.reason, effective_at_unix_ms, ..prior
             }).await?;
-            sqlx::query("INSERT INTO aequora_admin_maintenance_receipts VALUES ($1,$2,$3,$4,$5)")
+            let writes_stopped = set_write_fence(&mut tx, id, mode, emergency).await?;
+            sqlx::query(
+                "INSERT INTO aequora_admin_maintenance_receipts
+                 (operation_id,action_digest,source_generation,result_generation,result_state,writes_stopped)
+                 VALUES ($1,$2,$3,$4,$5,$6)",
+            )
                 .bind(id.as_uuid()).bind(digest.as_slice()).bind(generation_number(target.generation)?)
-                .bind(generation_number(next.generation)?).bind(encode(&next)?)
+                .bind(generation_number(next.generation)?).bind(encode(&next)?).bind(writes_stopped)
                 .execute(&mut *tx).await.map_err(db_error)?;
             tx.commit().await.map_err(db_error)?;
             Ok(executed(AdminResultCode::Applied))
@@ -230,4 +342,29 @@ async fn lock_maintenance(
     .map_err(db_error)?
     .ok_or(AdminError::StoreContract)?;
     decode_maintenance(row)
+}
+
+async fn set_write_fence(
+    tx: &mut Transaction<'_, Postgres>,
+    operation: AdminOperationId,
+    mode: MaintenanceMode,
+    emergency: bool,
+) -> Result<bool, AdminError> {
+    if emergency || mode == MaintenanceMode::Normal {
+        let stopped_by = emergency.then_some(operation.as_uuid());
+        sqlx::query(
+            "UPDATE aequora_authority_write_fence SET stopped_by=$1
+             WHERE singleton=TRUE AND stopped_by IS DISTINCT FROM $1",
+        )
+        .bind(stopped_by)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    }
+    sqlx::query_scalar(
+        "SELECT stopped_by IS NOT NULL FROM aequora_authority_write_fence WHERE singleton=TRUE",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_error)
 }
