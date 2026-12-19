@@ -83,6 +83,8 @@ durable scheduled builds. Migration 58 adds bounded integrity scan jobs and rece
 evidence to the runtime controller.
 Stoolap migration 8 adds verified replica repair and historical completion receipts. Migration 59 adds server-side reviewed device-bound dispatch and authenticated result verification. Stoolap migration 9 persists remote post-repair evidence atomically. Credential enforcement and device transport remain open.
 Migrations 60–61 add durable tenant-wide legal holds and reviewed fleet-bound compatibility publication. Migrations 62–64 add selector-specific retention and audited bounded export with reviewed expired-copy purge. Physical retention and deployed fleet observation/reload remain open.
+Migration 65 implements reviewed regional drain admission and durable recovery; deployment propagation and physical connection drain remain open.
+Migration 66 and Stoolap revision 10 add reviewed device-scope recovery fences and durable installation receipts. Receipt transport and scope generation changes remain open.
 [Part 28](multi-consumer-change-feed-completion.md) records atomic PostgreSQL feed checkpoints,
 reviewed resets, resumable rebuilds, retention pins, archive replay and compaction, and
 durable broker receipts including independently reviewed prior-epoch confirmation and fenced
