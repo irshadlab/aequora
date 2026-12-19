@@ -852,6 +852,36 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "admin_integrity_scan_jobs",
         sql: admin_store::MIGRATION_0058,
     },
+    PostgresMigration {
+        version: 59,
+        name: "admin_remote_integrity_repairs",
+        sql: admin_store::MIGRATION_0059,
+    },
+    PostgresMigration {
+        version: 60,
+        name: "admin_tenant_legal_holds",
+        sql: admin_store::MIGRATION_0060,
+    },
+    PostgresMigration {
+        version: 61,
+        name: "admin_compatibility_policy_publication",
+        sql: admin_store::MIGRATION_0061,
+    },
+    PostgresMigration {
+        version: 62,
+        name: "admin_legal_hold_selectors",
+        sql: admin_store::MIGRATION_0062,
+    },
+    PostgresMigration {
+        version: 63,
+        name: "admin_bounded_audit_export",
+        sql: admin_store::MIGRATION_0063,
+    },
+    PostgresMigration {
+        version: 64,
+        name: "admin_expired_audit_export_purge",
+        sql: admin_store::MIGRATION_0064,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
@@ -2989,8 +3019,14 @@ pub(crate) async fn compact_scope_journal(
     if let Some(proof) = proof {
         lock_authority_for_write(&mut transaction, proof.authority()).await?;
     }
+    let hold_limit = admin_store::journal_hold_limit(&mut transaction, tenant, scope).await?;
+    if hold_limit == Some(0) {
+        transaction.commit().await.map_err(postgres_error)?;
+        return Ok(0);
+    }
     feed_store::retention::lock_scope_floor(&mut transaction, tenant, scope).await?;
     let requested = to_i64(through.0, "compaction cursor")?;
+    let requested = hold_limit.map_or(requested, |limit| limit.min(requested));
     let Some(requested) =
         feed_store::archive_compaction_limit(&mut transaction, tenant, scope, requested, proof)
             .await?
@@ -3708,6 +3744,19 @@ async fn capture_integrity_in_transaction(
     scheme: PartitionScheme,
     max_entities: usize,
 ) -> Result<IntegritySnapshot, StoreError> {
+    let entities =
+        read_integrity_entities(transaction, tenant, scope, boundary, max_entities).await?;
+    IntegritySnapshot::build(scope, boundary, generation, scheme, entities, max_entities)
+        .map_err(|error| StoreError::permanent(error.to_string()))
+}
+
+async fn read_integrity_entities(
+    transaction: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    boundary: Cursor,
+    max_entities: usize,
+) -> Result<Vec<CanonicalEntity>, StoreError> {
     let head = sqlx::query_scalar::<_, i64>(
         "SELECT sequence FROM aequora_scope_sequences WHERE tenant_id = $1 AND scope_id = $2",
     )
@@ -3767,10 +3816,7 @@ async fn capture_integrity_in_transaction(
                 .map_err(postgres_error)?,
         });
     }
-    let snapshot =
-        IntegritySnapshot::build(scope, boundary, generation, scheme, entities, max_entities)
-            .map_err(|error| StoreError::permanent(error.to_string()))?;
-    Ok(snapshot)
+    Ok(entities)
 }
 
 impl SqlxPostgresBackend {
@@ -3804,6 +3850,31 @@ impl SqlxPostgresBackend {
             return Err(corrupt("scan tenant mismatch"));
         }
         admin_store::integrity_scan::decode_result(&request, &result, &digest).map(Some)
+    }
+
+    /// Returns complete canonical data for selected partitions of a completed scan,
+    /// only while its exact authority and scope boundary can still be proven.
+    /// Hosts must authorize the tenant, scope, scan operation and recipient.
+    ///
+    /// # Errors
+    /// Rejects stale authority, unavailable scan evidence, invalid partitions and changed roots.
+    pub async fn integrity_scan_partition_data(
+        &self,
+        authority: aequora_authority::AuthorityCommitContext,
+        tenant: TenantId,
+        operation: aequora_authority::admin::AdminOperationId,
+        partitions: &[aequora_protocol::integrity::IntegrityPartitionId],
+    ) -> Result<Vec<CanonicalEntity>, StoreError> {
+        let mut tx = self
+            .begin_authority_transaction("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?;
+        lock_authority_for_write(&mut tx, authority).await?;
+        let selected_entities = integrity_scan_partition_data_in_transaction(
+            &mut tx, authority, tenant, operation, partitions,
+        )
+        .await?;
+        tx.commit().await.map_err(postgres_error)?;
+        Ok(selected_entities)
     }
 
     /// Runs a reviewed integrity scan under a current job lease, publishing the bounded
@@ -3854,15 +3925,7 @@ impl SqlxPostgresBackend {
         }
         let head:i64=sqlx::query_scalar("SELECT COALESCE((SELECT sequence FROM aequora_scope_sequences WHERE tenant_id=$1 AND scope_id=$2),0)")
             .bind(request.tenant.as_uuid()).bind(request.scope.as_uuid()).fetch_one(&mut *tx).await.map_err(postgres_error)?;
-        let (count,payload_bytes):(i64,i64)=sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM (SELECT octet_length(e.payload) AS bytes FROM aequora_entities e JOIN aequora_entity_scopes s ON s.tenant_id=e.tenant_id AND s.entity_type=e.entity_type AND s.entity_id=e.entity_id WHERE e.tenant_id=$1 AND s.scope_id=$2 LIMIT $3) bounded")
-            .bind(request.tenant.as_uuid()).bind(request.scope.as_uuid()).bind(i64::from(request.max_entities)+1).fetch_one(&mut *tx).await.map_err(postgres_error)?;
-        if count > i64::from(request.max_entities)
-            || from_i64(payload_bytes, "scan payload")? > request.max_payload_bytes
-        {
-            return Err(StoreError::permanent(
-                "integrity scan exceeds reviewed resource bounds",
-            ));
-        }
+        verify_scan_resource_bounds(&mut tx, &request).await?;
         let cursor = Cursor::new(
             request.authority_id,
             request.authority_epoch,
@@ -3886,6 +3949,90 @@ impl SqlxPostgresBackend {
         tx.commit().await.map_err(postgres_error)?;
         Ok(result)
     }
+}
+
+async fn integrity_scan_partition_data_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    authority: aequora_authority::AuthorityCommitContext,
+    tenant: TenantId,
+    operation: aequora_authority::admin::AdminOperationId,
+    partitions: &[aequora_protocol::integrity::IntegrityPartitionId],
+) -> Result<Vec<CanonicalEntity>, StoreError> {
+    use admin_store::integrity_scan::{IntegrityScanRequest, decode_result};
+    let (request, result, digest): (Vec<u8>, Vec<u8>, Vec<u8>) = sqlx::query_as(
+        "SELECT request,result,result_digest FROM aequora_admin_integrity_scans
+             WHERE tenant_id=$1 AND operation_id=$2 AND result IS NOT NULL",
+    )
+    .bind(tenant.as_uuid())
+    .bind(operation.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(postgres_error)?
+    .ok_or_else(|| StoreError::permanent("completed integrity scan is unavailable"))?;
+    let request: IntegrityScanRequest =
+        postcard::from_bytes(&request).map_err(|_| corrupt("invalid integrity scan request"))?;
+    request
+        .validate()
+        .map_err(|_| corrupt("invalid scan bounds"))?;
+    let evidence = decode_result(&request, &result, &digest)?;
+    let selected = partitions
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    if request.tenant != tenant
+        || request.authority_id != authority.authority_id
+        || request.authority_epoch != authority.epoch
+        || selected.is_empty()
+        || selected.len() != partitions.len()
+        || selected
+            .iter()
+            .any(|partition| partition.0 >= request.scheme.bucket_count())
+    {
+        return Err(StoreError::permanent(
+            "invalid integrity scan partition request",
+        ));
+    }
+    verify_scan_resource_bounds(tx, &request).await?;
+    let limit =
+        usize::try_from(request.max_entities).map_err(|_| corrupt("integrity entity limit"))?;
+    let entities =
+        read_integrity_entities(tx, tenant, request.scope, evidence.manifest.boundary, limit)
+            .await?;
+    let computed = IntegritySnapshot::build(
+        request.scope,
+        evidence.manifest.boundary,
+        request.generation,
+        request.scheme,
+        entities.iter().cloned(),
+        limit,
+    )
+    .map_err(|error| StoreError::permanent(error.to_string()))?;
+    if computed != evidence {
+        return Err(StoreError::permanent(
+            "canonical data no longer matches completed scan",
+        ));
+    }
+    let selected_entities = entities
+        .into_iter()
+        .filter(|entity| selected.contains(&request.scheme.partition(entity.entity)))
+        .collect();
+    Ok(selected_entities)
+}
+
+async fn verify_scan_resource_bounds(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &admin_store::IntegrityScanRequest,
+) -> Result<(), StoreError> {
+    let (count,payload_bytes):(i64,i64)=sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM (SELECT octet_length(e.payload) AS bytes FROM aequora_entities e JOIN aequora_entity_scopes s ON s.tenant_id=e.tenant_id AND s.entity_type=e.entity_type AND s.entity_id=e.entity_id WHERE e.tenant_id=$1 AND s.scope_id=$2 LIMIT $3) bounded")
+            .bind(request.tenant.as_uuid()).bind(request.scope.as_uuid()).bind(i64::from(request.max_entities)+1).fetch_one(&mut **tx).await.map_err(postgres_error)?;
+    if count > i64::from(request.max_entities)
+        || from_i64(payload_bytes, "scan payload")? > request.max_payload_bytes
+    {
+        return Err(StoreError::permanent(
+            "integrity scan exceeds reviewed resource bounds",
+        ));
+    }
+    Ok(())
 }
 
 fn lineage_ref_columns(lineage: LineageContext) -> (Option<i16>, Option<uuid::Uuid>) {
