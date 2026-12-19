@@ -81,6 +81,26 @@ the oldest due instants in bounded batches of at most 64, keeping the remainder 
 The host resolves the first UTC instant and supplies business-local calendar and daylight-saving
 policy when needed.
 
+### PostgreSQL worker admission and admin transition evidence
+
+`PostgresJobStore::claim_ready` checks the authority maintenance fence in the same
+transaction as lease acquisition. Drain and other maintenance modes block new
+claims while existing workers can finish under their current leases.
+`PostgresAdminStore::job_admin_target` and `recover_postgres_completion` provide
+state-bound cancellation, quarantine, guarded retry, and exact receipt recovery
+through migration 49. The `postgres_jobs` live suite verifies these paths. See
+[Part 24](operational-control-plane-admin-api-completion.md#postgresql-job-admin-execution-and-worker-admission).
+Migration 50 adds an exact `ReconcileJob` target and lookup-only marker for
+failed or quarantined uncertain provider work. The existing fenced provider runner
+requires lookup capability and preserves ambiguity after negative or untrusted results.
+The live `postgres_jobs` suite verifies this route and the deterministic result handoff.
+Migration 52 admits an explicitly reviewed lookup-only lease even after the original
+business deadline. The original deadline remains intact; only the lease-bounded lookup
+can proceed. Marked intent execution updates require the new database lookup revision.
+The integration suite covers overdue claims, rejected legacy writer SQL and confirmed
+recovery. Hosts still supply provider routing, lookup and result command integration,
+and admission outside PostgreSQL claims.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
