@@ -205,6 +205,255 @@ pub(super) async fn verify_tenant_claims(
     Ok(())
 }
 
+pub(super) async fn verify_snapshot_build_job(
+    backend: &SqlxPostgresBackend,
+    jobs: &PostgresJobStore,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let kind = JobKind::new(3)?;
+    let version = JobPayloadSchemaVersion::new(1)?;
+    let admin = Arc::new(
+        PostgresAdminStore::new(
+            backend.pool().clone(),
+            authority,
+            Runtime(Handle::current()),
+        )
+        .with_job_registry(job_registry(1)?),
+    );
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = job_admin(tenant, now);
+    actor.permissions.insert(PermissionId::SnapshotBuild);
+    let executor = admin.clone();
+    let requester = actor.clone();
+    let (operation, job) = tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(executor.clone(), executor.clone(), executor.clone());
+        let request = action(
+            &requester,
+            AdminCommand::BuildSnapshot {
+                target: executor.snapshot_build_target(tenant, scope, kind, version, 1, &[])?,
+            },
+        );
+        let id = request.admin_operation_id;
+        let accepted = service.submit(request, now)?;
+        assert_eq!(accepted.status, AdminOperationStatus::Executing);
+        assert_eq!(
+            executor.recover_postgres_completion(id, &requester, now),
+            Err(AdminError::PostconditionNotVerified)
+        );
+        Ok::<_, AdminError>((id, accepted.job_id.ok_or(AdminError::StoreContract)?))
+    })
+    .await??;
+    let mut request = claim_request(WorkerId::new(), 1)?;
+    request.supported_kinds = [kind].into();
+    let claim = jobs.claim_ready(request).await?.remove(0);
+    assert_eq!(claim.job.job_id, job);
+    assert!(
+        backend
+            .run_scheduled_snapshot(
+                authority,
+                update(&claim),
+                &[aequora_protocol::Partition {
+                    kind: 1,
+                    value: vec![1]
+                }]
+            )
+            .await
+            .is_err()
+    );
+    let snapshot = backend
+        .run_scheduled_snapshot(authority, update(&claim), &[])
+        .await?;
+    assert_eq!(
+        backend
+            .run_scheduled_snapshot(authority, update(&claim), &[])
+            .await?,
+        snapshot
+    );
+    jobs.finish(update(&claim), JobRunOutcome::Completed { result: None })
+        .await?;
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(
+            admin
+                .recover_postgres_completion(operation, &actor, now)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+pub(super) async fn verify_integrity_scan_job(
+    backend: &SqlxPostgresBackend,
+    jobs: &PostgresJobStore,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_protocol::integrity::{IntegrityGeneration, PartitionScheme};
+    use aequora_store_postgres::admin_store::IntegrityScanRequest;
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    seed_scan_scope(backend, authority, tenant, scope).await?;
+    let admin = Arc::new(
+        PostgresAdminStore::new(
+            backend.pool().clone(),
+            authority,
+            Runtime(Handle::current()),
+        )
+        .with_job_registry(job_registry(1)?),
+    );
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = job_admin(tenant, now);
+    actor.permissions.insert(PermissionId::IntegrityScan);
+    let mut request = IntegrityScanRequest {
+        tenant,
+        scope,
+        authority_id: authority.authority_id,
+        authority_epoch: authority.epoch,
+        kind: JobKind::new(3)?,
+        version: JobPayloadSchemaVersion::new(1)?,
+        retention_class: 1,
+        generation: IntegrityGeneration(1),
+        scheme: PartitionScheme::new(4)?,
+        max_entities: 10,
+        max_payload_bytes: 1,
+    };
+    let (failed, job) = schedule_scan(admin.clone(), actor.clone(), request.clone(), now).await?;
+    let mut claim_request = claim_request(WorkerId::new(), 1)?;
+    claim_request.supported_kinds = [request.kind].into();
+    let claim = jobs.claim_ready(claim_request.clone()).await?.remove(0);
+    assert_eq!(claim.job.job_id, job);
+    assert!(
+        backend
+            .run_scheduled_integrity_scan(authority, update(&claim))
+            .await
+            .is_err()
+    );
+    jobs.finish(
+        update(&claim),
+        JobRunOutcome::TerminalFailure { error_code: 1 },
+    )
+    .await?;
+    request.max_payload_bytes = 1024;
+    let (operation, job) = schedule_scan(admin.clone(), actor.clone(), request, now).await?;
+    let claim = jobs.claim_ready(claim_request).await?.remove(0);
+    assert_eq!(claim.job.job_id, job);
+    let result = backend
+        .run_scheduled_integrity_scan(authority, update(&claim))
+        .await?;
+    assert_eq!(result.manifest.entity_count, 1);
+    assert_eq!(
+        result.manifest.boundary.sequence,
+        aequora_types::Sequence(1)
+    );
+    assert_eq!(
+        backend
+            .run_scheduled_integrity_scan(authority, update(&claim))
+            .await?,
+        result
+    );
+    jobs.finish(update(&claim), JobRunOutcome::Completed { result: None })
+        .await?;
+    assert_eq!(
+        backend.integrity_scan_result(tenant, operation).await?,
+        Some(result)
+    );
+    assert_eq!(
+        backend
+            .integrity_scan_result(TenantId::new(), operation)
+            .await?,
+        None
+    );
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(
+            admin.recover_postgres_completion(failed, &actor, now),
+            Err(AdminError::PostconditionNotVerified)
+        );
+        assert_eq!(
+            admin
+                .recover_postgres_completion(operation, &actor, now)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+async fn seed_scan_scope(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    tenant: TenantId,
+    scope: SyncScopeId,
+) -> TestResult {
+    let payload = vec![1, 2, 3];
+    backend
+        .commit_operation(CommitOperation {
+            authority: Some(authority),
+            operation_id: OperationId::new(),
+            event_id: EventId::new(),
+            operation_lineage: LineageContext::root(),
+            actor_id: ActorId::new(),
+            device_id: DeviceId::new(),
+            operation_kind: 1,
+            tenant_id: tenant,
+            scope_id: scope,
+            entity: EntityRef {
+                entity_type: EntityType::new(1)?,
+                entity_id: EntityId::new(),
+            },
+            expected_version: None,
+            next_version: EntityVersion::INITIAL,
+            change_kind: ChangeKind::Upsert,
+            command_digest: *blake3::hash(&payload).as_bytes(),
+            payload,
+            timestamp: HybridTimestamp {
+                physical_ms: 1,
+                logical: 0,
+                node: NodeId::new(),
+            },
+        })
+        .await?;
+    Ok(())
+}
+
+async fn schedule_scan(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    request: aequora_store_postgres::admin_store::IntegrityScanRequest,
+    now: u64,
+) -> TestResult<(AdminOperationId, JobId)> {
+    Ok(tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(admin.clone(), admin.clone(), admin.clone());
+        let request = action(
+            &actor,
+            AdminCommand::ScanIntegrity {
+                target: admin.integrity_scan_target(&request)?,
+            },
+        );
+        let id = request.admin_operation_id;
+        let accepted = service.submit(request, now)?;
+        assert_eq!(accepted.status, AdminOperationStatus::Executing);
+        assert_eq!(
+            admin.recover_postgres_completion(id, &actor, now),
+            Err(AdminError::PostconditionNotVerified)
+        );
+        Ok::<_, AdminError>((id, accepted.job_id.ok_or(AdminError::StoreContract)?))
+    })
+    .await??)
+}
+
 async fn verify_retry_guard_and_quarantine(
     jobs: &PostgresJobStore,
     authority: AuthorityCommitContext,
