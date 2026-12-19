@@ -883,6 +883,16 @@ pub trait ChangeJournal: Send + Sync {
         scope: SyncScopeId,
     ) -> Result<Sequence, StoreError>;
 
+    /// Whether a durable reviewed recovery fence requires a device to bootstrap.
+    async fn device_rebootstrap_pending(
+        &self,
+        _tenant: TenantId,
+        _device: aequora_types::DeviceId,
+        _scope: SyncScopeId,
+    ) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
     /// Reads events after `sequence`, ordered ascending and restricted to tenant/scope.
     async fn read_changes_after(
         &self,
