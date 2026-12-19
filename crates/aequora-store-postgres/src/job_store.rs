@@ -405,6 +405,7 @@ impl JobStore for PostgresJobStore {
             "SELECT job.*
              FROM aequora_runtime_jobs AS job
              WHERE (job.kind, job.payload_version) IN (SELECT * FROM unnest($1::bigint[], $6::integer[]))
+               AND NOT EXISTS (SELECT 1 FROM aequora_admin_tenant_access access WHERE access.tenant_id=job.tenant_id AND access.mode<>'active')
                AND capabilities <@ $2::bigint[]
                AND (region IS NULL OR region = ANY($3))
                AND ((job.state IN ('running','cancel_requested') AND job.lease_expires_ms <= $4)
