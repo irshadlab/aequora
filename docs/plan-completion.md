@@ -71,6 +71,10 @@ verified admin receipts and interrupted completion recovery. Migration 58 provid
 request and connection drain, provider lookup routing,
 runtime policy propagation, additional admin executors, and their recovery evidence remain open.
 
+Stoolap migration 8 adds proof-bound replica repair and durable exact-request receipt recovery. Migration 59 adds reviewed device-bound remote admin repair dispatch and authenticated completion verification. Stoolap migration 9 stores the shared remote receipt atomically and replays it after cursor advancement. Client transport and credential enforcement remain open.
+
+Migrations 60–61 add tenant-wide legal hold creation/release with retention fences and reviewed compatibility publication with immutable fleet-bound receipts. Migrations 62–64 add entity/time holds and bounded audit export with reviewed expired-copy purge. Subject/classification, domain erasure, external storage enforcement and runtime fleet integration remain open.
+
 Reviewed PostgreSQL feed cutovers persist the scheduled poll with the source drain.
 The host can resume it after interruption and recover admin completion from its receipt.
 
