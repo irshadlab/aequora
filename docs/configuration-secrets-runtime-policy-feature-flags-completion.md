@@ -25,6 +25,11 @@ validates and applies durable policy through the runtime policy layer. Signed po
 delivery and deployed propagation remain open. See
 [Part 24](operational-control-plane-admin-api-completion.md#postgresql-provider-reconciliation-and-dynamic-policy-execution).
 
+The runtime maintenance bridge reads coherent PostgreSQL maintenance and emergency
+latch evidence. `MaintenanceController::apply_admin_state` rejects stale or conflicting
+generations and preserves stricter local admission. Deployment still supplies polling
+and applies the other durable dynamic policies.
+
 ## Verification contract
 
 The focused gate is:
