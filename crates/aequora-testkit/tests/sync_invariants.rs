@@ -98,6 +98,52 @@ struct CorruptingTransport {
     corruption: ResponseCorruption,
 }
 
+struct InstallationTransport {
+    inner: InProcessTransport,
+    local: InMemoryLocalStore,
+    installed: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl SyncTransport for InstallationTransport {
+    async fn exchange(
+        &self,
+        request: SyncRequest,
+    ) -> Result<aequora_protocol::SyncResponse, TransportError> {
+        self.inner.exchange(request).await
+    }
+    async fn bootstrap(
+        &self,
+        request: BootstrapRequest,
+    ) -> Result<aequora_protocol::BootstrapResponse, TransportError> {
+        self.inner.bootstrap(request).await
+    }
+    async fn snapshot_installed(
+        &self,
+        session: &SessionMetadata,
+        receipt: aequora_protocol::SnapshotInstallationReceipt,
+    ) -> Result<(), TransportError> {
+        let cursor = self
+            .local
+            .load_cursor(session.scope_id)
+            .await
+            .map_err(|error| TransportError::permanent(error.to_string()))?;
+        assert_eq!(cursor, Some(receipt.cursor));
+        self.installed.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+#[async_trait]
+impl aequora_protocol::transport::StreamingSyncTransport for InstallationTransport {
+    async fn bootstrap_stream(
+        &self,
+        request: BootstrapRequest,
+    ) -> Result<Box<dyn aequora_protocol::transport::SnapshotPageStream>, TransportError> {
+        aequora_protocol::transport::StreamingSyncTransport::bootstrap_stream(&self.inner, request)
+            .await
+    }
+}
+
 struct CountingTransport {
     inner: InProcessTransport,
     exchanges: Arc<AtomicUsize>,
@@ -1088,9 +1134,14 @@ async fn snapshot_bootstrap_resumes_from_durable_staging_progress() {
         max_entities: 1,
         max_payload_bytes: 1_024,
     };
+    let installed = Arc::new(AtomicUsize::new(0));
     let engine = ClientSyncEngine::new(
-        local,
-        InProcessTransport::new(service, fixture.auth),
+        local.clone(),
+        InstallationTransport {
+            inner: InProcessTransport::new(service, fixture.auth),
+            local,
+            installed: installed.clone(),
+        },
         config,
     );
 
@@ -1099,6 +1150,7 @@ async fn snapshot_bootstrap_resumes_from_durable_staging_progress() {
         .await
         .unwrap_or_else(|error| panic!("{error}"));
 
+    assert_eq!(installed.load(Ordering::Relaxed), 1);
     assert_eq!(outcome.pages, 2);
     assert_eq!(outcome.entities, 2);
     assert_eq!(outcome.cursor.sequence.0, 3);
@@ -1130,9 +1182,14 @@ async fn streaming_snapshot_stages_bounded_pages_and_commits_once() {
         max_entities: 1,
         max_payload_bytes: 1_024,
     };
+    let installed = Arc::new(AtomicUsize::new(0));
     let engine = ClientSyncEngine::new(
-        local,
-        InProcessTransport::new(service, fixture.auth),
+        local.clone(),
+        InstallationTransport {
+            inner: InProcessTransport::new(service, fixture.auth),
+            local,
+            installed: installed.clone(),
+        },
         config,
     );
 
@@ -1141,6 +1198,7 @@ async fn streaming_snapshot_stages_bounded_pages_and_commits_once() {
         .await
         .unwrap_or_else(|error| panic!("{error}"));
 
+    assert_eq!(installed.load(Ordering::Relaxed), 1);
     assert_eq!(outcome.pages, 3);
     assert_eq!(outcome.entities, 3);
     assert_eq!(engine.store().entity_count(fixture.scope), 3);
