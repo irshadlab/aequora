@@ -316,6 +316,105 @@ isolation and receipt-backed completion. Part 03 invariants AEQ-INV-AE001–AE00
 continue to govern integrity evidence and repair safety. Hosts register/poll the
 worker and authorize result access and any subsequent repair.
 
+PostgreSQL provides `integrity_scan_partition_data` for authorized export from a completed scan at its exact current boundary. The jobs suite verifies content and cross-tenant/duplicate-selection rejection. For the Stoolap replica boundary, the [Part 03 report](anti-entropy-self-repair-completion.md#verified-replica-repairs-and-historical-completion)
+records verified affected-partition repair and exact local receipt recovery.
+### PostgreSQL device-bound integrity repair dispatch and completion
+
+Migration 59 adds `aequora_admin_integrity_repairs`. `IntegrityRepairRequest`
+binds a completed scan, immutable entity repair plan, tenant, actor, device,
+binding generation and registered Part 23 job. `PostgresAdminStore::integrity_repair_target`
+and the `RepairIntegrity` executor enforce a live exact plan and atomically enqueue
+the job and dispatch record. `remote_integrity_repair_dispatch` requires the host's
+authenticated identity and authorized scope, the active database device binding,
+tenant admission, a current authority and live job lease. It exports complete
+affected partitions in the same repeatable-read transaction and rechecks the
+committed scan boundary and tree. `record_remote_integrity_repair` validates the
+same identity and checks `IntegrityRepairReceipt` against the exact action digest,
+repair ID, boundary, generation and affected partition roots. The first receipt is
+immutable and exact replay succeeds. `recover_postgres_completion` requires the
+durable receipt and its digest. The live PostgreSQL jobs suite exercises planning,
+premature recovery, wrong device/generation/scope, malformed evidence, exact
+replay and completion (AEQ-INV-ADMIN001–ADMIN009 and AEQ-INV-AE001–AE005).
+
+The transport host still authenticates credentials and authorizes the scope on
+each request, routes the dispatch to Stoolap, calls `StoolapDatabase::repair_remote_integrity` and submits the returned
+`RemoteIntegrityRepairReceipt` via the authenticated response. Stoolap migration 9
+commits post-repair roots and the action binding in the repair transaction, then
+replays the same receipt even after the local cursor advances. The authenticated
+`remote_integrity_repair_manifest` read and local `remote_integrity_repair_receipt`
+lookup allow a lost completion response to be recovered without re-exporting
+obsolete canonical payload data. The receipt represents
+an authenticated device report. Independent device attestation and concrete transport
+qualification remain deployment responsibilities.
+
+### PostgreSQL tenant-wide legal holds
+
+Migration 60 implements `CreateLegalHold` and independently approved
+`ReleaseLegalHold` using `PostgresAdminStore::legal_hold_target`. The reviewed target
+binds the tenant, stable hold identity and governance generation. The executor
+records creation/release actor, database time and exact action receipt with the
+generation update; a released hold cannot be recreated. The shared tenant retention
+fence serializes hold transitions against `compact_scope_journal` (including
+archive-backed compaction) and logical snapshot expiry. Multiple active holds
+remain independently effective; resolving one does not release another.
+`recover_postgres_completion` verifies immutable historical creation or release
+receipts. The live `postgres_feed` suite exercises interrupted execution,
+independent holds, tenant isolation and blocked compaction/expiry under
+AEQ-INV-GOV001–GOV009 and AEQ-INV-ADMIN001–ADMIN009.
+Migration 62 extends the reviewed target to exact entity and authoritative
+database-ingestion time-range selectors through `legal_hold_selector_target`.
+Entity holds preserve the first matching journal event and all later events
+in that scope, preserving a contiguous prefix. Time-range holds use a
+database-generated ingestion timestamp; legacy events with unknown ingestion
+time remain protected. Entity-containing snapshots cannot expire, and time-range
+holds conservatively retain tenant snapshots because their per-version ingestion
+provenance is unavailable. The shared tenant fence and committed scope head
+bound prevent a concurrent Tx B from introducing a held event below the
+compaction cutoff. The live `postgres_feed` suite covers matching and nonmatching
+scopes, exact time ranges, legacy timestamps, selector-bound release and recovery.
+Subject, data-class and legal-matter classification and external object, backup
+and key retention remain host integration work.
+
+### PostgreSQL compatibility policy publication
+
+Migration 61 implements `UpdateCompatibility`. The host records its authenticated
+fleet observation using `observe_compatibility_fleet`.
+`stage_compatibility_policy` validates the typed policy against the stable registry
+and common serving capabilities, then binds the candidate and fleet digests to
+a generation- and authority-bound command. The executor rechecks the exact
+live plan, current generation and observed fleet, atomically appends the policy
+publication receipt and advances the head. `current_compatibility_policy`
+loads the published policy and rejects a recorded fleet that cannot support it.
+Receipt recovery remains valid after later publications. The live `postgres_admin`
+suite exercises changed fleet observations, incomplete fleet rejection,
+interrupted publication, replay and historical recovery.
+The deployment supplies fleet observation authentication, runtime policy reload,
+admission sequencing and signing.
+
+### Bounded audit metadata export and reviewed export-copy purge
+
+Migration 63 implements `CreateExport` for payload-free authoritative audit
+metadata via `AuditExportRequest` and `PostgresAdminStore::audit_export_target`.
+The executor captures a bounded visible audit-offset range (up to 1024
+records and 1 MiB) with the exact action digest and database-time expiry
+(maximum 24 hours). It rejects future upper offsets and oversized requests
+instead of silently truncating. `read_audit_export` requires current authorization
+and the original authenticated principal and records successful access.
+Historical completion recovery verifies the immutable artifact digest.
+
+Migration 64 implements `ExecuteGovernancePlan` for the explicit expired
+audit-export copy target. `audit_export_purge_target` binds the original
+artifact digest and governance revision to a reviewed independently approved
+plan. The executor holds the shared tenant retention fence, rejects active
+tenant/time holds or entity holds matching exported records, and atomically
+removes the visible export copy while retaining its digest, access history
+and exact purge receipt. It preserves the underlying authoritative audit
+records. The live `postgres_feed` suite covers oversize rejection, tenant and
+principal isolation, expiry, access evidence, hold-blocked purge, interrupted
+completion and exact replay. These contracts apply only to the registered
+PostgreSQL export copy, with physical database pages, backups, downloaded
+copies and full data-subject export/erasure still requiring host integration.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
