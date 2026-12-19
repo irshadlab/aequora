@@ -792,6 +792,41 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "admin_maintenance_receipts",
         sql: admin_store::MIGRATION_0046,
     },
+    PostgresMigration {
+        version: 47,
+        name: "authority_emergency_write_fence",
+        sql: admin_store::MIGRATION_0047,
+    },
+    PostgresMigration {
+        version: 48,
+        name: "authority_maintenance_write_policy",
+        sql: admin_store::MIGRATION_0048,
+    },
+    PostgresMigration {
+        version: 49,
+        name: "admin_job_receipts",
+        sql: admin_store::MIGRATION_0049,
+    },
+    PostgresMigration {
+        version: 50,
+        name: "admin_provider_lookup_only",
+        sql: admin_store::MIGRATION_0050,
+    },
+    PostgresMigration {
+        version: 51,
+        name: "admin_dynamic_policy_receipts",
+        sql: admin_store::MIGRATION_0051,
+    },
+    PostgresMigration {
+        version: 52,
+        name: "provider_lookup_deadline_fence",
+        sql: admin_store::MIGRATION_0052,
+    },
+    PostgresMigration {
+        version: 53,
+        name: "admin_device_revocation",
+        sql: admin_store::MIGRATION_0053,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
@@ -1541,6 +1576,34 @@ impl SqlxPostgresBackend {
             return Err(corrupt("device binding generation cannot move backward"));
         }
         Ok(())
+    }
+
+    /// Checks the current registered binding for a credential verified by the host.
+    ///
+    /// # Errors
+    /// Rejects invalid generations and storage failures.
+    pub async fn device_binding_is_active(
+        &self,
+        tenant: TenantId,
+        device: DeviceId,
+        actor: ActorId,
+        binding_generation: u64,
+    ) -> Result<bool, StoreError> {
+        if binding_generation == 0 {
+            return Err(corrupt("device binding generation must be non-zero"));
+        }
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM aequora_devices
+             WHERE tenant_id=$1 AND device_id=$2 AND actor_id=$3
+             AND binding_generation=$4 AND status='active')",
+        )
+        .bind(tenant.as_uuid())
+        .bind(device.as_uuid())
+        .bind(actor.as_uuid())
+        .bind(to_i64(binding_generation, "device binding generation")?)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(postgres_error)
     }
 
     /// Creates or renews an active-consumer retention lease.
@@ -2489,6 +2552,7 @@ async fn prepare_commit_in_transaction(
     if current != commit.expected_version {
         return Ok(Some(CommitOutcome::VersionChanged { current }));
     }
+    admin_store::check_maintenance_write_fence(transaction, commit).await?;
     Ok(None)
 }
 
