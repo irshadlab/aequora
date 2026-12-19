@@ -50,6 +50,10 @@ entering full values, encrypt hot/cold evidence, audit privileged audit access, 
 retention, pseudonymization, legal-hold, and erasure decisions. CLI and telemetry intentionally
 expose only counts and chain metadata.
 
+## PostgreSQL audit metadata export
+
+PostgreSQL migrations 63–64 add bounded authoritative audit metadata exports, restricted audited access and reviewed hold-aware expired-copy purge. See the [Part 24 report](operational-control-plane-admin-api-completion.md#bounded-audit-metadata-export-and-reviewed-export-copy-purge). Physical retention and external export surfaces remain open.
+
 ## Remaining deployment acceptance
 
 A production adapter still needs native atomic/restart tests, unique constraints, chain locking or
