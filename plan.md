@@ -101,8 +101,8 @@ difference between framework behavior and completed integrations.
 | 5 | 20 | [Part 20](docs/resource-constrained-client-architecture-completion.md) | `client-resource` | Native service bridges. Device background, power and storage pressure evidence. |
 | 6 | 21 | [Part 21](docs/protocol-negotiation-compatibility-governance-completion.md) | `compatibility` | Release-policy signing and mixed-version fleet rollout. |
 | 6 | 22 | [Part 22](docs/sync-metadata-schema-internal-persistence-completion.md) | `metadata` | Physical mappings and conformance for each declared adapter profile. |
-| 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Bounded timer delivery polling and durable replay of provider result commands. Host polling cadence, provider adapters and command mappings remain. |
-| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin`, `postgres_feed` | PostgreSQL can recover completed feed resets and pin renewals from exact receipts. Host executors, other subsystem evidence, private listener and authorization remain. |
+| 6 | 23 | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) | `jobs`, `postgres_jobs` | Bounded timer delivery, durable provider result replay, and maintenance-fenced PostgreSQL job claims. Host polling cadence, provider adapters and command mappings remain. |
+| 6 | 24 | [Part 24](docs/operational-control-plane-admin-api-completion.md) | `admin`, `postgres_admin`, `postgres_feed`, `postgres_jobs` | PostgreSQL enforces Tx B and job-claim maintenance gates and executes cancellation, quarantine, guarded retry, lookup-only reconciliation beyond the business deadline, device revocation, and planned dynamic-policy updates and rollback with exact recovery receipts. Other subsystem executors and verifiers, host request and connection drain, private listener and authorization remain. |
 | 7 | 25 | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) | `diagnostics` | Host durable registry, protected archive and audit integration. Custody/retention exercises. |
 | 7 | 26 | [Part 26](docs/legacy-application-compatibility-incremental-adoption-completion.md) | `legacy` | Host CDC, route translation and write-ownership wiring. Shadow and cutover runs. |
 | 7 | 27 | [Part 27](docs/security-threat-model-abuse-resistance-completion.md) | `security` | Host identity, edge policy, security review and deployment acceptance. |
@@ -120,7 +120,7 @@ difference between framework behavior and completed integrations.
 | 8 | 39 | [Part 39](docs/axum-server-integration-completion.md) | `axum-server` | Host live routes, proxy/TLS and CORS/CSRF policy. Mixed-version and slow-client qualification. |
 | 9 | 41 | [Part 41](docs/cli-developer-toolchain-completion.md) | `cli-toolchain, aequora-cli lib` | Clap generates shell completions and the top-level manual page. Advanced tooling, package delivery, and credential integration remain. |
 | 9 | 42 | [Part 42](docs/sqlite-local-adapter-completion.md) | `sqlite-local-adapter, aequora-store-sqlite lib` | Windows, macOS, Android and iOS full-profile filesystem/device evidence. |
-| 9 | 43 | [Part 43](docs/configuration-secrets-runtime-policy-feature-flags-completion.md) | `configuration` | Host secret providers and signed remote policy delivery. |
+| 9 | 43 | [Part 43](docs/configuration-secrets-runtime-policy-feature-flags-completion.md) | `configuration` | Host secret providers, runtime application of durable policy, and signed remote policy delivery. |
 | 10 | 44 | [Part 44](docs/packaging-distribution-release-engineering-completion.md) | `release` | Release signing custody, protected promotion, platform notarization and installation campaigns. |
 | 10 | 45 | [Part 45](docs/deployment-topologies-completion.md) | `deployment` | Host provisioning and topology acceptance, including HA, edge and air-gapped hardware. |
 | 10 | 46 | [Part 46](docs/observability-production-telemetry-completion.md) | `observability` | Optional server OpenMetrics recorder available. Hosted collection, trace and log export, dashboard deployment, and alert routing/SLO validation remain. |
@@ -133,7 +133,7 @@ difference between framework behavior and completed integrations.
 |---|---|---|
 | [ACID](ACID.md) | [Compliance](docs/acid-compliance.md) | Tx A/B/C and adapter atomicity are implemented. Distributed group atomicity is outside scope. Live certification and workload-specific recovery remain. |
 | [Database interoperability](database-interoperability.md) | [Completion](docs/database-interoperability-completion.md) | Native domain sync and bounded record conversion are implemented. Generic CDC, cross-engine local-store cutover and a runtime multi-store registry are deferred. |
-| [Enterprise](enterprise.md) | [Completion](docs/enterprise-completion.md) | Reusable controls, bounded local job attempts, and PostgreSQL durable job, workflow, schedule, and typed intent storage are implemented. Host execution, provider, admin, and feed integration remain. Production approval requires target evidence. |
+| [Enterprise](enterprise.md) | [Completion](docs/enterprise-completion.md) | Reusable controls, bounded local job attempts, and PostgreSQL durable job, workflow, schedule, and typed intent storage, maintenance-fenced claims, and job admin receipts are implemented. Host execution, provider, additional admin, and feed integration remain. Production approval requires target evidence. |
 
 ### Open repository and host integration
 
@@ -157,10 +157,17 @@ difference between framework behavior and completed integrations.
   result operation identities. It exposes bounded timer delivery and an immutable queue for
   provider result commands.
 - Part 24 executes PostgreSQL scope-feed pause and resume and recovers them from exact
-  status receipts. It executes planned maintenance state changes and verifies historical
-  completion from committed receipts. It can also recover reviewed feed actions from subsystem receipts. It still needs
-  subsystem executors, evidence for remaining admin action kinds, private listener composition,
-  and real identity policy.
+  status receipts. It executes planned maintenance changes and independently approved
+  emergency write stops. The PostgreSQL Tx B fence drains admitted writes, blocks new writes,
+  and preserves committed operation replay. ReadOnly and Recovery also block new canonical
+  writes. A common recovery entry point selects the exact receipt verifier for supported
+  PostgreSQL actions including job cancellation, quarantine and guarded retry. PostgreSQL
+  stops new job claims during maintenance and permits already leased attempts to finish.
+  Reviewed uncertain provider work can schedule lookup-only reconciliation, and planned
+  dynamic-policy changes and rollback have exact generation receipts. Concrete provider
+  lookup/routing, other subsystem executors and verifiers, host device credential/session
+  enforcement, host request and connection drain, runtime policy propagation, private listener
+  composition, and real identity policy remain.
 - Part 28 provides atomic PostgreSQL internal scope projections, reviewed resets, bounded staged
   rebuild passes, time-bounded retention pins and strict archive segment validation. Host shadow projector and job integration,
   pre-numbering ordered replay, multi-tenant groups, deployment polling for the durable reviewed drain and cutover schedule, recovery for quarantines without verified archive and repair evidence, proven rebuild coverage,
@@ -192,7 +199,7 @@ difference between framework behavior and completed integrations.
 
 ### Open environment and release gates
 
-- The hosted Neon authority and Stoolap lost-reply contracts passed. Complete deployment qualification.
+- The hosted Neon authority and Stoolap lost-reply contracts passed on a disposable database through migration 53. Deployed maintenance, job admin, device credentials, provider reconciliation, policy propagation, and production qualification remain open.
   Qualify deployment-specific HA, failover, PITR, upgrades, and restore.
 - Qualify deployed brokers for durable attempt fencing under delayed requests and lost responses.
 - Exercise physical desktop/mobile devices and filesystems, air-gapped deployments, mixed load,
