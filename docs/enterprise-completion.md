@@ -55,7 +55,10 @@ maintenance fence. The job admin executor commits cancellation, quarantine and g
 with exact recovery receipts. Lookup-only provider reconciliation and planned dynamic-policy
 updates and rollback also commit durable admin receipts. Reviewed lookup-only
 reconciliation works beyond the original business deadline. Registered device revocation
-commits an exact receipt and fences new authoritative writes. Hosts supply
+commits an exact receipt and fences new authoritative writes. Tenant read-only and
+suspension fence canonical writes and new job claims, with exact admin receipts.
+The maintenance controller accepts coherent generation-bound runtime evidence.
+Hosts supply
 authentication/authorization, the private listener, concrete provider routing and lookup
 qualification, runtime policy application, and additional subsystem executors.
 PostgreSQL provides durable job, workflow, recurring schedule, and typed side-effect stores.
