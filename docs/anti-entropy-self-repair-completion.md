@@ -59,7 +59,14 @@ replace the normative architecture document.
   `aequora integrity explain <repair-plan.ron>` provide bounded, payload-free operator diagnostics.
   Applying a repair remains the responsibility of an authenticated host administration boundary.
 
-## Environment gate
+PostgreSQL migration 58 adds reviewed scheduled integrity scans through the
+[Part 24 admin executor](operational-control-plane-admin-api-completion.md#postgresql-integrity-scan-scheduling-and-recovery).
+The local PostgreSQL jobs suite verifies a bounded capture at the current canonical
+head, durable receipt replay, tenant isolation and completion recovery.
+Host registration, result authorization and application of reviewed repair plans
+remain open.
+
+## Remaining / Left & Environment Gates
 
 Offline unit, model, adapter, Clippy, documentation, dependency-boundary, and database-neutrality
 checks prove the reusable repository boundary. A live PostgreSQL/Neon differential capture still
