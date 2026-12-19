@@ -39,6 +39,10 @@ PostgreSQL tenant access controls also fence new canonical writes and job claims
 The host reads current tenant access for authorization and read routing. Deployed
 identity policy and live session management remain host integration.
 
+The sync identity bridge rejects verification-only devices. The PostgreSQL registered
+identity query combines current binding and tenant suspension checks for authenticated
+host credentials. Deployed credential verification and session enforcement remain open.
+
 ## Verification record
 
 Verified on 2026-08-29 from the final working tree:
