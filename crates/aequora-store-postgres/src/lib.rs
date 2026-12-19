@@ -882,6 +882,16 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "admin_expired_audit_export_purge",
         sql: admin_store::MIGRATION_0064,
     },
+    PostgresMigration {
+        version: 65,
+        name: "admin_regional_drain",
+        sql: admin_store::MIGRATION_0065,
+    },
+    PostgresMigration {
+        version: 66,
+        name: "admin_device_rebootstrap",
+        sql: admin_store::MIGRATION_0066,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
@@ -2936,6 +2946,14 @@ pub trait PostgresBackend: Send + Sync {
         tenant: TenantId,
         scope: SyncScopeId,
     ) -> Result<Sequence, StoreError>;
+    async fn device_rebootstrap_pending(
+        &self,
+        _tenant: TenantId,
+        _device: DeviceId,
+        _scope: SyncScopeId,
+    ) -> Result<bool, StoreError> {
+        Ok(false)
+    }
     /// Reads an ordered, tenant- and scope-bounded journal page.
     async fn read_changes_after(
         &self,
@@ -3440,6 +3458,17 @@ impl PostgresBackend for SqlxPostgresBackend {
         }
     }
 
+    async fn device_rebootstrap_pending(
+        &self,
+        tenant: TenantId,
+        device: DeviceId,
+        scope: SyncScopeId,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(postgres_error)?;
+        admin_store::rebootstrap_pending(&mut tx, tenant, device, scope)
+            .await
+            .map_err(postgres_error)
+    }
     async fn minimum_retained_cursor(
         &self,
         tenant: TenantId,
@@ -4341,6 +4370,16 @@ impl<B: PostgresBackend> OperationLedger for PostgresStore<B> {
 
 #[async_trait]
 impl<B: PostgresBackend> ChangeJournal for PostgresStore<B> {
+    async fn device_rebootstrap_pending(
+        &self,
+        tenant: TenantId,
+        device: DeviceId,
+        scope: SyncScopeId,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .device_rebootstrap_pending(tenant, device, scope)
+            .await
+    }
     async fn minimum_retained_cursor(
         &self,
         tenant: TenantId,
