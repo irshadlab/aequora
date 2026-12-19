@@ -38,6 +38,9 @@ impl AuthContext {
     pub fn from_validated_security(
         context: &aequora_security::ValidatedAuthContext,
     ) -> Result<Self, aequora_security::SecurityError> {
+        if context.device_state() != Some(aequora_security::DeviceState::Active) {
+            return Err(aequora_security::SecurityError::DeviceBindingRequired);
+        }
         let device_id = context
             .device_id()
             .ok_or(aequora_security::SecurityError::DeviceBindingRequired)?;
@@ -731,6 +734,42 @@ mod tests {
         EntityId, EntityRef, EntityType, HybridTimestamp, NodeId, OperationId, ProtocolVersion,
     };
     use serde::{Deserialize, Serialize};
+
+    #[test]
+    fn verification_only_device_cannot_construct_sync_identity()
+    -> Result<(), aequora_security::SecurityError> {
+        use aequora_security::{
+            AssuranceLevel, AuthMethod, AuthenticationEvidence, AuthenticationPolicy, DeviceState,
+        };
+        let policy = AuthenticationPolicy {
+            trusted_issuers: ["issuer".to_owned()].into(),
+            required_audience: "sync".into(),
+            require_device_binding: true,
+            minimum_assurance: AssuranceLevel::MultiFactor,
+            max_authentication_age_ms: 1_000,
+        };
+        let mut evidence = AuthenticationEvidence {
+            principal_id: ActorId::new(),
+            tenant_id: TenantId::new(),
+            device_id: Some(DeviceId::new()),
+            auth_method: AuthMethod::BearerToken,
+            assurance: AssuranceLevel::MultiFactor,
+            issuer: "issuer".into(),
+            audience: "sync".into(),
+            authenticated_at_unix_ms: 100,
+            expires_at_unix_ms: 1_000,
+            device_state: Some(DeviceState::VerificationOnly),
+        };
+        let verified = policy.authenticate(evidence.clone(), 200)?;
+        assert_eq!(
+            AuthContext::from_validated_security(&verified),
+            Err(aequora_security::SecurityError::DeviceBindingRequired)
+        );
+        evidence.device_state = Some(DeviceState::Active);
+        let active = policy.authenticate(evidence, 200)?;
+        assert!(AuthContext::from_validated_security(&active).is_ok());
+        Ok(())
+    }
 
     #[derive(Deserialize, Serialize)]
     struct CurrentCommand {
