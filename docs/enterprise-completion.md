@@ -58,6 +58,8 @@ reconciliation works beyond the original business deadline. Registered device re
 commits an exact receipt and fences new authoritative writes. Tenant read-only and
 suspension fence canonical writes and new job claims, with exact admin receipts.
 The maintenance controller accepts coherent generation-bound runtime evidence.
+Snapshot scheduling, logical expiry and publication verification commit exact recovery
+evidence; the host retains credential and session enforcement.
 Hosts supply
 authentication/authorization, the private listener, concrete provider routing and lookup
 qualification, runtime policy application, and additional subsystem executors.
@@ -79,7 +81,7 @@ journal prefix, including a prefix covered by a transactional compaction anchor.
 Eligible feed checkpoints record the next attestation in the same transaction.
 Per-entity consumers can partition one scope with independent leases and checkpoints.
 Unordered groups can also deliver across explicitly registered scopes within one tenant.
-Host runtime composition,
+PostgreSQL migration 58 adds bounded scheduled integrity scans and durable completion evidence. Host runtime composition,
 concrete provider and broker adapters, receipt lookup, result commands, and application
 projectors still require integration. See [Part 23](background-jobs-durable-workflows-side-effects-completion.md),
 [Part 24](operational-control-plane-admin-api-completion.md), and [Part 28](multi-consumer-change-feed-completion.md).
