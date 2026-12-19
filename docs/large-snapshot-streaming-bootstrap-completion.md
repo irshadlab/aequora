@@ -48,6 +48,12 @@ The existing client still supports bounded page and streaming bootstrap through
 `ClientSyncEngine::bootstrap` and `bootstrap_streaming`. The new crate supplies the scalable
 manifest/object-transfer contract that adapters can place beneath those application workflows.
 
+PostgreSQL migrations 56–57 add reviewed logical retirement and deterministic
+Part 23 snapshot build scheduling. Retirement preserves retained bootstrap paths
+and active feed recovery. Scheduled builds require an exact current lease and
+partition digest, and commit the snapshot root and completion evidence together.
+See [Part 24](operational-control-plane-admin-api-completion.md#snapshot-scheduling-and-logical-expiry).
+
 ## Host and deployment responsibilities
 
 A production large-bootstrap integration must still:
