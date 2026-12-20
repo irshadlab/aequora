@@ -44,6 +44,19 @@ The sync identity bridge rejects verification-only devices. The PostgreSQL regis
 identity query combines current binding and tenant suspension checks for authenticated
 host credentials. The recovery-enabled Axum router checks authenticated binding generation and tenant status through `SyncBindingAuthorizer` before admitting requests. Deployed credential verification and session enforcement remain open.
 
+## PostgreSQL opaque bearer credentials
+
+Migration 69 adds `opaque_credential_digest`,
+`register_opaque_credential`, `revoke_opaque_credential` and
+`BoundCredentialVerifier` on `SqlxPostgresBackend`. Only a derived digest
+of a host-generated 256-bit opaque token is persisted. Verification checks
+database-time expiry, irrevocable revocation, active exact binding and
+tenant suspension. `BoundCredentialAdapter` connects the verifier to the
+recovery-enabled Axum router, which checks scope membership on exchange, bootstrap and receipt delivery. The live `postgres_feed` suite verifies
+credential replay, rejected expiry, revocation and rebinding.
+Host secure token issuance, distribution/rotation, external identity
+provider integration and production session qualification remain.
+
 ## Verification record
 
 Verified on 2026-08-29 from the final working tree:
