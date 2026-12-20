@@ -51,6 +51,19 @@ rejected. Physical key custody, current copy inventory, durable reviewed
 administrative execution, KMS/HSM adapters and production destruction
 evidence remain open.
 
+## Durable reviewed key destruction
+
+The secret-free `key_lifecycle` module is available without optional
+cryptographic algorithms, preserving the existing crypto feature's public
+reexports and canonical digest representation. PostgreSQL migration 75 binds
+a verified `KeyDestructionRequest` to independently approved `DestroyKey`
+work and an external-idempotency job descriptor. The exact provider attempt
+is committed before I/O. Lookup-only reconciliation of earlier attempts remains available after a governance change. An authenticated provider receipt must bind that
+attempt, the authorized request, safety decision and chronology. The
+`HttpGovernanceGateway` is available for a qualified provider. The live `postgres_jobs` suite exercises an approved destruction dispatch, exact attempt lookup and receipt replay, and rejection of unrelated evidence. Physical key
+inventory, KMS/HSM credentials, irreversible provider fencing, rotation and
+revocation execution and independent evidence remain open.
+
 ## Host and provider responsibilities
 
 Applications still authenticate sessions, authorize every operation/artifact request, classify E2E
