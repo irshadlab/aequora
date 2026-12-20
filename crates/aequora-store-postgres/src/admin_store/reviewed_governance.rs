@@ -11,15 +11,19 @@ use aequora_authority::{
     },
     governance::{
         DataSubjectGraph, ErasureActionKind, ErasurePlan, ExternalGovernanceDispatch,
-        ExternalGovernanceReceipt, ExternalGovernanceWork, KeyDestructionRequest, PurgePlan,
-        verify_classified_action,
+        ExternalGovernanceProvider, ExternalGovernanceReceipt, ExternalGovernanceWork,
+        KeyDestructionRequest, PurgePlan, SigningKeyTransition, verify_classified_action,
     },
-    jobs::{FencedUpdate, JobKind, JobPayloadRef, JobPayloadSchemaVersion, JobState},
+    jobs::{
+        ClaimRequest, ErrorClass, FencedUpdate, JobDescriptor, JobError, JobKind, JobPayloadRef,
+        JobPayloadSchemaVersion, JobRegistry, JobRunOutcome, JobState, JobStore, JobStoreError,
+    },
 };
-use aequora_protocol::ChangeKind;
+use aequora_protocol::{ChangeKind, OperationEnvelope, OperationKind, OperationMetadata};
 use aequora_store::{CommitOperation, StoreError};
 use aequora_types::{
-    ActorId, DeviceId, EntityRef, EntityVersion, JobId, OperationId, SyncScopeId, TenantId,
+    ActorId, DeviceId, EntityRef, EntityVersion, HybridTimestamp, JobId, LineageContext,
+    LineageRef, OperationId, ProtocolVersion, SchemaVersion, SyncScopeId, TenantId,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction, types::Uuid};
@@ -82,6 +86,50 @@ impl DomainErasureBinding {
         bytes.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
         OperationId::from_uuid(Uuid::from_bytes(bytes))
     }
+
+    /// Constructs the command for the normal authenticated server execution entry point.
+    /// The application supplies its registered command payload and schema, while this
+    /// binding supplies the reviewed identities, expected version and job causation.
+    ///
+    /// # Errors
+    /// Rejects payload changes and invalid command version or identity.
+    pub fn mapped_operation(
+        &self,
+        job: JobId,
+        payload: Vec<u8>,
+        protocol: ProtocolVersion,
+        schema: SchemaVersion,
+        created_at: HybridTimestamp,
+    ) -> Result<OperationEnvelope, AdminError> {
+        if job.as_uuid().is_nil()
+            || protocol.0 == 0
+            || schema.0 == 0
+            || self.operation_kind == 0
+            || *blake3::hash(&payload).as_bytes() != self.command_digest
+        {
+            return Err(AdminError::InvalidTarget);
+        }
+        Ok(OperationEnvelope {
+            protocol_version: protocol,
+            operation_id: self.operation_id(),
+            tenant_id: self.plan.tenant_id,
+            actor_id: self.actor,
+            device_id: self.device,
+            entity: self.entity,
+            base_version: Some(self.expected_version),
+            created_at,
+            schema_version: schema,
+            operation_kind: OperationKind(self.operation_kind),
+            payload,
+            metadata: OperationMetadata {
+                lineage: LineageContext {
+                    correlation_id: self.plan.correlation_id,
+                    caused_by: Some(LineageRef::Job(job)),
+                },
+                ..OperationMetadata::default()
+            },
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -89,6 +137,8 @@ pub enum GovernanceWork {
     DomainErasure(DomainErasureBinding),
     DestroyKey(KeyDestructionRequest),
     ExternalRetention(PurgePlan),
+    RotateSigningKey(SigningKeyTransition),
+    RevokeSigningKey(SigningKeyTransition),
 }
 impl GovernanceWork {
     fn tenant(&self) -> TenantId {
@@ -96,6 +146,20 @@ impl GovernanceWork {
             Self::DomainErasure(binding) => binding.plan.tenant_id,
             Self::DestroyKey(request) => request.tenant_id,
             Self::ExternalRetention(plan) => plan.tenant_id,
+            Self::RotateSigningKey(request) | Self::RevokeSigningKey(request) => request.tenant_id,
+        }
+    }
+    fn external_work(&self) -> Option<ExternalGovernanceWork> {
+        match self {
+            Self::DomainErasure(_) => None,
+            Self::DestroyKey(request) => Some(ExternalGovernanceWork::DestroyKey(*request)),
+            Self::ExternalRetention(plan) => Some(ExternalGovernanceWork::Retention(plan.clone())),
+            Self::RotateSigningKey(request) => {
+                Some(ExternalGovernanceWork::RotateSigningKey(*request))
+            }
+            Self::RevokeSigningKey(request) => {
+                Some(ExternalGovernanceWork::RevokeSigningKey(*request))
+            }
         }
     }
     fn domain_id(&self) -> Option<Uuid> {
@@ -120,6 +184,47 @@ pub enum GovernanceWorkReceipt {
     External(ExternalGovernanceReceipt),
 }
 
+/// Outcome of a bounded external-governance worker pass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExternalGovernanceProgress {
+    Verified,
+    AwaitingReceipt,
+}
+
+/// Registers the dedicated domain and external governance job contracts atomically.
+///
+/// # Errors
+/// Rejects duplicate kinds, invalid descriptors and incorrectly classified external work.
+pub fn register_reviewed_governance_jobs(
+    registry: &mut JobRegistry,
+    domain: JobDescriptor,
+    external: JobDescriptor,
+) -> Result<(), JobError> {
+    if domain.requires_external_idempotency || !external.requires_external_idempotency {
+        return Err(JobError::InvalidDescriptor);
+    }
+    let mut updated = registry.clone();
+    updated.register(domain)?;
+    updated.register(external)?;
+    *registry = updated;
+    Ok(())
+}
+
+#[derive(Debug)]
+pub enum GovernanceWorkerError {
+    Admin(AdminError),
+    Store(JobStoreError),
+}
+impl std::fmt::Display for GovernanceWorkerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Admin(error) => write!(f, "{error}"),
+            Self::Store(error) => write!(f, "{error}"),
+        }
+    }
+}
+impl std::error::Error for GovernanceWorkerError {}
+
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, AdminError> {
     postcard::to_allocvec(value).map_err(|_| AdminError::CanonicalEncoding)
 }
@@ -135,10 +240,11 @@ fn stage_digest(revision: i64, request: &[u8]) -> [u8; 32] {
 }
 fn target(tenant: TenantId, digest: [u8; 32], work: &GovernanceWork) -> AdminTarget {
     AdminTarget {
-        kind: if matches!(work, GovernanceWork::DestroyKey(_)) {
-            "postgres-reviewed-key-destruction"
-        } else {
-            "postgres-reviewed-governance"
+        kind: match work {
+            GovernanceWork::DestroyKey(_) => "postgres-reviewed-key-destruction",
+            GovernanceWork::RotateSigningKey(_) => "postgres-reviewed-key-rotation",
+            GovernanceWork::RevokeSigningKey(_) => "postgres-reviewed-key-revocation",
+            _ => "postgres-reviewed-governance",
         }
         .into(),
         tenant_id: Some(tenant),
@@ -148,6 +254,8 @@ fn target(tenant: TenantId, digest: [u8; 32], work: &GovernanceWork) -> AdminTar
 pub(super) fn supports(command: &AdminCommand) -> bool {
     matches!(command,AdminCommand::ExecuteGovernancePlan{target} if target.kind=="postgres-reviewed-governance")
         || matches!(command,AdminCommand::DestroyKey{target} if target.kind=="postgres-reviewed-key-destruction")
+        || matches!(command,AdminCommand::RotateKey{target} if target.kind=="postgres-reviewed-key-rotation")
+        || matches!(command,AdminCommand::RevokeKey{target} if target.kind=="postgres-reviewed-key-revocation")
 }
 fn parts(command: &AdminCommand) -> Result<(TenantId, [u8; 32]), AdminError> {
     if !supports(command) {
@@ -224,6 +332,12 @@ async fn verify_work(
         GovernanceWork::DestroyKey(request) => {
             request.verify().map_err(|_| AdminError::InvalidTarget)?;
         }
+        GovernanceWork::RotateSigningKey(request) => request
+            .verify(false)
+            .map_err(|_| AdminError::InvalidTarget)?,
+        GovernanceWork::RevokeSigningKey(request) => request
+            .verify(true)
+            .map_err(|_| AdminError::InvalidTarget)?,
         GovernanceWork::ExternalRetention(plan) => {
             if !plan.may_execute() {
                 return Err(AdminError::InvalidTarget);
@@ -379,28 +493,53 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         &self,
         update: FencedUpdate,
     ) -> Result<ExternalGovernanceDispatch, AdminError> {
-        self.runtime.wait(async{
-            let mut tx=self.transaction().await?;
-            let (tenant,digest,record)=load_running_execution(&mut tx,update).await?;
-            let (spec,revision)=stage(&mut tx,tenant,digest).await?;
-            require_unheld(&mut tx,tenant,revision).await?;
-            verify_work(&mut tx,&spec).await?;
-            let (_,lease,_)=crate::job_store::locked_lease(&mut tx,update).await.map_err(|_|AdminError::PlanStale)?;
-            let work=match spec.work {
-                GovernanceWork::DestroyKey(request)=>ExternalGovernanceWork::DestroyKey(request),
-                GovernanceWork::ExternalRetention(plan)=>ExternalGovernanceWork::Retention(plan),
-                GovernanceWork::DomainErasure(_)=>return Err(AdminError::InvalidTarget),
-            };
-            let dispatch=ExternalGovernanceDispatch{operation_id:record.action.admin_operation_id,tenant,stage_digest:digest,action_digest:record.payload_digest,governance_revision:u64::try_from(revision).map_err(|_|AdminError::StoreContract)?,lease,work};
-            let dispatch_digest=dispatch.digest().map_err(|_|AdminError::InvalidTarget)?;
-            sqlx::query("INSERT INTO aequora_governance_provider_attempts VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+        self.runtime
+            .wait(self.prepare_external_dispatch(update, false))
+    }
+
+    async fn prepare_external_dispatch(
+        &self,
+        update: FencedUpdate,
+        first_only: bool,
+    ) -> Result<ExternalGovernanceDispatch, AdminError> {
+        let mut tx = self.transaction().await?;
+        let (tenant, digest, record) = load_running_execution(&mut tx, update).await?;
+        if first_only {
+            let attempted:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_governance_provider_attempts WHERE operation_id=$1)")
+                    .bind(record.action.admin_operation_id.as_uuid()).fetch_one(&mut *tx).await.map_err(db_error)?;
+            if attempted {
+                return Err(AdminError::PostconditionNotVerified);
+            }
+        }
+        let (spec, revision) = stage(&mut tx, tenant, digest).await?;
+        if target(tenant, digest, &spec.work) != *record.action.command.target() {
+            return Err(AdminError::StoreContract);
+        }
+        require_unheld(&mut tx, tenant, revision).await?;
+        verify_work(&mut tx, &spec).await?;
+        let (_, lease, _) = crate::job_store::locked_lease(&mut tx, update)
+            .await
+            .map_err(|_| AdminError::PlanStale)?;
+        let work = spec.work.external_work().ok_or(AdminError::InvalidTarget)?;
+        let dispatch = ExternalGovernanceDispatch {
+            operation_id: record.action.admin_operation_id,
+            tenant,
+            stage_digest: digest,
+            action_digest: record.payload_digest,
+            governance_revision: u64::try_from(revision).map_err(|_| AdminError::StoreContract)?,
+            lease,
+            work,
+        };
+        let dispatch_digest = dispatch.digest().map_err(|_| AdminError::InvalidTarget)?;
+        sqlx::query("INSERT INTO aequora_governance_provider_attempts VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
                 .bind(dispatch.operation_id.as_uuid()).bind(dispatch_digest.as_slice()).bind(encode(&dispatch)?).execute(&mut *tx).await.map_err(db_error)?;
-            let stored:Vec<u8>=sqlx::query_scalar("SELECT dispatch FROM aequora_governance_provider_attempts WHERE operation_id=$1 AND dispatch_digest=$2")
+        let stored:Vec<u8>=sqlx::query_scalar("SELECT dispatch FROM aequora_governance_provider_attempts WHERE operation_id=$1 AND dispatch_digest=$2")
                 .bind(dispatch.operation_id.as_uuid()).bind(dispatch_digest.as_slice()).fetch_one(&mut *tx).await.map_err(db_error)?;
-            if decode::<ExternalGovernanceDispatch>(&stored)?!=dispatch{return Err(AdminError::StoreContract);}
-            tx.commit().await.map_err(db_error)?;
-            Ok(dispatch)
-        })
+        if decode::<ExternalGovernanceDispatch>(&stored)? != dispatch {
+            return Err(AdminError::StoreContract);
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(dispatch)
     }
     /// Pages already committed provider attempts for lookup-only reconciliation.
     /// A changed hold or governance revision does not authorize a new effect,
@@ -414,20 +553,42 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         after: Option<[u8; 32]>,
         limit: u16,
     ) -> Result<Vec<ExternalGovernanceDispatch>, AdminError> {
+        self.runtime
+            .wait(self.load_external_attempts(update, after, limit))
+    }
+
+    async fn load_external_attempts(
+        &self,
+        update: FencedUpdate,
+        after: Option<[u8; 32]>,
+        limit: u16,
+    ) -> Result<Vec<ExternalGovernanceDispatch>, AdminError> {
         if limit == 0 || limit > 64 {
             return Err(AdminError::InvalidTarget);
         }
-        self.runtime.wait(async{
-            let mut tx=self.transaction().await?;
-            let (tenant,digest,record)=load_running_execution(&mut tx,update).await?;
-            let rows:Vec<(Vec<u8>,Vec<u8>)>=sqlx::query_as("SELECT dispatch_digest,dispatch FROM aequora_governance_provider_attempts WHERE operation_id=$1 AND ($2::bytea IS NULL OR dispatch_digest>$2) ORDER BY dispatch_digest LIMIT $3")
+
+        let mut tx = self.transaction().await?;
+        let (tenant, digest, record) = load_running_execution(&mut tx, update).await?;
+        let rows:Vec<(Vec<u8>,Vec<u8>)>=sqlx::query_as("SELECT dispatch_digest,dispatch FROM aequora_governance_provider_attempts WHERE operation_id=$1 AND ($2::bytea IS NULL OR dispatch_digest>$2) ORDER BY dispatch_digest LIMIT $3")
                 .bind(record.action.admin_operation_id.as_uuid()).bind(after.map(|value|value.to_vec())).bind(i64::from(limit)).fetch_all(&mut *tx).await.map_err(db_error)?;
-            rows.into_iter().map(|(stored,bytes)| {
-                let dispatch:ExternalGovernanceDispatch=decode(&bytes)?;
-                if dispatch.operation_id!=record.action.admin_operation_id||dispatch.tenant!=tenant||dispatch.stage_digest!=digest||dispatch.action_digest!=record.payload_digest||dispatch.digest().map_err(|_|AdminError::StoreContract)?.as_slice()!=stored.as_slice(){return Err(AdminError::StoreContract);}
+        rows.into_iter()
+            .map(|(stored, bytes)| {
+                let dispatch: ExternalGovernanceDispatch = decode(&bytes)?;
+                if dispatch.operation_id != record.action.admin_operation_id
+                    || dispatch.tenant != tenant
+                    || dispatch.stage_digest != digest
+                    || dispatch.action_digest != record.payload_digest
+                    || dispatch
+                        .digest()
+                        .map_err(|_| AdminError::StoreContract)?
+                        .as_slice()
+                        != stored.as_slice()
+                {
+                    return Err(AdminError::StoreContract);
+                }
                 Ok(dispatch)
-            }).collect()
-        })
+            })
+            .collect()
     }
     /// Records exact completion evidence from a host-authenticated, qualified provider or
     /// the normal Tx B ledger. This method does not execute destructive provider effects.
@@ -439,22 +600,173 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         update: FencedUpdate,
         receipt: &GovernanceWorkReceipt,
     ) -> Result<(), AdminError> {
-        self.runtime.wait(async{
-            let mut tx=self.transaction().await?;
-            let (tenant,digest,record)=load_running_execution(&mut tx,update).await?;
-            let (spec,_)=stage(&mut tx,tenant,digest).await?;
-            verify_receipt(&mut tx,&spec.work,&record,digest,receipt).await?;
-            let bytes=encode(receipt)?;
-            if bytes.len()>1_048_576{return Err(AdminError::InvalidTarget);}
-            let hash=blake3::hash(&bytes);
-            let changed=sqlx::query("UPDATE aequora_governance_work_executions SET receipt=$2,receipt_digest=$3 WHERE operation_id=$1 AND (receipt IS NULL OR (receipt=$2 AND receipt_digest=$3))")
-                .bind(record.action.admin_operation_id.as_uuid()).bind(bytes).bind(hash.as_bytes().as_slice()).execute(&mut *tx).await.map_err(db_error)?;
-            if changed.rows_affected()!=1{return Err(AdminError::StoreContract);}
-            crate::job_store::locked_lease(&mut tx,update).await.map_err(|_|AdminError::PlanStale)?;
-            tx.commit().await.map_err(db_error)?;
-            Ok(())
-        })
+        self.runtime
+            .wait(self.persist_governance_receipt(update, receipt))
     }
+
+    async fn persist_governance_receipt(
+        &self,
+        update: FencedUpdate,
+        receipt: &GovernanceWorkReceipt,
+    ) -> Result<(), AdminError> {
+        let mut tx = self.transaction().await?;
+        let (tenant, digest, record) = load_running_execution(&mut tx, update).await?;
+        let (spec, _) = stage(&mut tx, tenant, digest).await?;
+        verify_receipt(&mut tx, &spec.work, &record, digest, receipt).await?;
+        let bytes = encode(receipt)?;
+        if bytes.len() > 1_048_576 {
+            return Err(AdminError::InvalidTarget);
+        }
+        let hash = blake3::hash(&bytes);
+        let changed=sqlx::query("UPDATE aequora_governance_work_executions SET receipt=$2,receipt_digest=$3 WHERE operation_id=$1 AND (receipt IS NULL OR (receipt=$2 AND receipt_digest=$3))")
+                .bind(record.action.admin_operation_id.as_uuid()).bind(bytes).bind(hash.as_bytes().as_slice()).execute(&mut *tx).await.map_err(db_error)?;
+        if changed.rows_affected() != 1 {
+            return Err(AdminError::StoreContract);
+        }
+        crate::job_store::locked_lease(&mut tx, update)
+            .await
+            .map_err(|_| AdminError::PlanStale)?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(())
+    }
+    /// Executes the first durable external attempt or reconciles prior attempts by lookup only.
+    /// An ambiguous first attempt is never automatically resubmitted. Provider I/O is outside
+    /// the SQL transaction and every completion is revalidated under the live worker fence.
+    ///
+    /// # Errors
+    /// Rejects stale leases, invalid work and untrusted completion evidence.
+    pub async fn run_reviewed_external_governance(
+        &self,
+        update: FencedUpdate,
+        provider: &dyn ExternalGovernanceProvider,
+    ) -> Result<ExternalGovernanceProgress, AdminError> {
+        if self.recover_governance_worker_receipt(update, true).await? {
+            return Ok(ExternalGovernanceProgress::Verified);
+        }
+        let attempts = self.load_external_attempts(update, None, 64).await?;
+        if attempts.is_empty() {
+            let dispatch = self.prepare_external_dispatch(update, true).await?;
+            if let Ok(receipt) = provider.execute_fenced(&dispatch).await {
+                receipt
+                    .verify_against(&dispatch)
+                    .map_err(|_| AdminError::PostconditionNotVerified)?;
+                self.persist_governance_receipt(update, &GovernanceWorkReceipt::External(receipt))
+                    .await?;
+                return Ok(ExternalGovernanceProgress::Verified);
+            }
+        } else {
+            for dispatch in attempts {
+                if let Ok(Some(receipt)) = provider.lookup_fenced(&dispatch).await {
+                    receipt
+                        .verify_against(&dispatch)
+                        .map_err(|_| AdminError::PostconditionNotVerified)?;
+                    self.persist_governance_receipt(
+                        update,
+                        &GovernanceWorkReceipt::External(receipt),
+                    )
+                    .await?;
+                    return Ok(ExternalGovernanceProgress::Verified);
+                }
+            }
+        }
+        Ok(ExternalGovernanceProgress::AwaitingReceipt)
+    }
+
+    /// Claims and processes one dedicated external governance job. A lost provider reply
+    /// schedules lookup-only recovery using the registered retry policy. A job is completed
+    /// only after its exact receipt has been committed and the lease remains current.
+    ///
+    /// # Errors
+    /// Rejects non-dedicated claim requests, missing descriptors, stale leases and invalid evidence.
+    pub async fn poll_reviewed_external_governance_once(
+        &self,
+        store: &crate::job_store::PostgresJobStore,
+        request: ClaimRequest,
+        provider: &dyn ExternalGovernanceProvider,
+    ) -> Result<Option<ExternalGovernanceProgress>, GovernanceWorkerError> {
+        let valid = request.limit == 1
+            && request.supported_kinds.len() == 1
+            && self.job_registry.as_ref().is_some_and(|registry| {
+                request.supported_kinds.iter().all(|kind| {
+                    registry
+                        .descriptor(*kind)
+                        .is_some_and(|descriptor| descriptor.requires_external_idempotency)
+                })
+            });
+        if !valid {
+            return Err(GovernanceWorkerError::Admin(AdminError::InvalidTarget));
+        }
+        let claims = store
+            .claim_ready(request)
+            .await
+            .map_err(GovernanceWorkerError::Store)?;
+        let Some(claim) = claims.into_iter().next() else {
+            return Ok(None);
+        };
+        let update = FencedUpdate {
+            job_id: claim.job.job_id,
+            worker_id: claim.lease.worker_id,
+            fencing_token: claim.lease.fencing_token,
+            expected_state: JobState::Running,
+            now_unix_ms: 0,
+        };
+        let progress = self
+            .run_reviewed_external_governance(update, provider)
+            .await
+            .map_err(GovernanceWorkerError::Admin)?;
+        let outcome = match progress {
+            ExternalGovernanceProgress::Verified => JobRunOutcome::Completed { result: None },
+            ExternalGovernanceProgress::AwaitingReceipt => JobRunOutcome::Retryable {
+                error: ErrorClass::ProviderTransient,
+                retry_after_ms: None,
+            },
+        };
+        store
+            .finish(update, outcome)
+            .await
+            .map_err(GovernanceWorkerError::Store)?;
+        Ok(Some(progress))
+    }
+
+    /// Recovers an already committed domain-erasure receipt without issuing the mapped command
+    /// again, including when governance changed after Tx B committed.
+    ///
+    /// # Errors
+    /// Rejects lost leases, non-domain work or invalid durable evidence.
+    pub async fn recover_reviewed_domain_erasure(
+        &self,
+        update: FencedUpdate,
+    ) -> Result<bool, AdminError> {
+        self.recover_governance_worker_receipt(update, false).await
+    }
+
+    async fn recover_governance_worker_receipt(
+        &self,
+        update: FencedUpdate,
+        external: bool,
+    ) -> Result<bool, AdminError> {
+        let mut tx = self.transaction().await?;
+        let (tenant, digest, record) = load_running_execution(&mut tx, update).await?;
+        let (spec, _) = stage(&mut tx, tenant, digest).await?;
+        if spec.work.external_work().is_some() != external {
+            return Err(AdminError::InvalidTarget);
+        }
+        let existing: Option<(Vec<u8>,Vec<u8>)>=sqlx::query_as("SELECT receipt,receipt_digest FROM aequora_governance_work_executions WHERE operation_id=$1 AND receipt IS NOT NULL")
+          .bind(record.action.admin_operation_id.as_uuid()).fetch_optional(&mut *tx).await.map_err(db_error)?;
+        if let Some((bytes, hash)) = existing {
+            if hash.as_slice() != blake3::hash(&bytes).as_bytes() {
+                return Err(AdminError::StoreContract);
+            }
+            verify_receipt(&mut tx, &spec.work, &record, digest, &decode(&bytes)?).await?;
+            crate::job_store::locked_lease(&mut tx, update)
+                .await
+                .map_err(|_| AdminError::PlanStale)?;
+            return Ok(true);
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(false)
+    }
+
     pub(super) fn verifies_reviewed_governance_completion(
         &self,
         record: &AdminOperationRecord,
@@ -524,21 +836,18 @@ async fn verify_receipt(
             }
         }
         (
-            GovernanceWork::DestroyKey(_) | GovernanceWork::ExternalRetention(_),
+            GovernanceWork::DestroyKey(_)
+            | GovernanceWork::ExternalRetention(_)
+            | GovernanceWork::RotateSigningKey(_)
+            | GovernanceWork::RevokeSigningKey(_),
             GovernanceWorkReceipt::External(receipt),
         ) => {
             let bytes:Vec<u8>=sqlx::query_scalar("SELECT dispatch FROM aequora_governance_provider_attempts WHERE operation_id=$1 AND dispatch_digest=$2")
                 .bind(record.action.admin_operation_id.as_uuid()).bind(receipt.dispatch_digest.as_slice()).fetch_optional(&mut **tx).await.map_err(db_error)?.ok_or(AdminError::PostconditionNotVerified)?;
             let dispatch: ExternalGovernanceDispatch = decode(&bytes)?;
-            let expected = match work {
-                GovernanceWork::DestroyKey(request) => ExternalGovernanceWork::DestroyKey(*request),
-                GovernanceWork::ExternalRetention(plan) => {
-                    ExternalGovernanceWork::Retention(plan.clone())
-                }
-                GovernanceWork::DomainErasure(_) => {
-                    return Err(AdminError::PostconditionNotVerified);
-                }
-            };
+            let expected = work
+                .external_work()
+                .ok_or(AdminError::PostconditionNotVerified)?;
             if dispatch.operation_id != record.action.admin_operation_id
                 || dispatch.stage_digest != stage_digest
                 || dispatch.action_digest != record.payload_digest
