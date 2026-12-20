@@ -429,6 +429,64 @@ pub trait BoundCredentialVerifier: Send + Sync {
     async fn verify_bearer(&self, bearer: &str) -> Result<BoundSyncIdentity, BoundCredentialError>;
 }
 
+/// Provider-authenticated external subject and device/session identity. The provider
+/// verifies signature, issuer, audience and token validity before constructing this assertion.
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ExternalIdentityKey {
+    pub issuer: String,
+    pub subject: String,
+    pub audience: String,
+    pub binding: String,
+}
+impl ExternalIdentityKey {
+    /// Produces the exact bounded local lookup digest without storing provider identifiers.
+    ///
+    /// # Errors
+    /// Rejects empty or oversized external identity components.
+    pub fn digest(&self) -> Result<[u8; 32], BoundCredentialError> {
+        if [&self.issuer, &self.subject, &self.audience, &self.binding]
+            .iter()
+            .any(|value| value.trim().is_empty() || value.len() > 512)
+        {
+            return Err(BoundCredentialError::Invalid);
+        }
+        let bytes = postcard::to_stdvec(self).map_err(|_| BoundCredentialError::Invalid)?;
+        Ok(*blake3::hash(&bytes).as_bytes())
+    }
+}
+#[derive(Clone, Eq, PartialEq)]
+pub struct ExternalIdentityAssertion {
+    pub key: ExternalIdentityKey,
+    pub expires_at_unix_ms: u64,
+}
+#[async_trait]
+pub trait ExternalIdentityProvider: Send + Sync {
+    async fn verify_external_bearer(
+        &self,
+        bearer: &str,
+    ) -> Result<ExternalIdentityAssertion, BoundCredentialError>;
+}
+#[async_trait]
+pub trait ExternalIdentityResolver: Send + Sync {
+    async fn resolve_external_identity(
+        &self,
+        assertion: &ExternalIdentityAssertion,
+    ) -> Result<BoundSyncIdentity, BoundCredentialError>;
+}
+
+/// Composes the external provider's credential verification with the local authoritative binding.
+pub struct ExternalBoundCredentialVerifier {
+    pub provider: std::sync::Arc<dyn ExternalIdentityProvider>,
+    pub bindings: std::sync::Arc<dyn ExternalIdentityResolver>,
+}
+#[async_trait]
+impl BoundCredentialVerifier for ExternalBoundCredentialVerifier {
+    async fn verify_bearer(&self, bearer: &str) -> Result<BoundSyncIdentity, BoundCredentialError> {
+        let assertion = self.provider.verify_external_bearer(bearer).await?;
+        self.bindings.resolve_external_identity(&assertion).await
+    }
+}
+
 /// Rechecks authoritative tenant and device admission after credential verification.
 #[async_trait]
 pub trait SyncBindingAuthorizer: Send + Sync {
