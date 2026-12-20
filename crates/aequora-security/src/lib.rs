@@ -12,6 +12,7 @@
 #[cfg(feature = "crypto")]
 pub mod crypto;
 pub mod feature_flags;
+pub mod key_lifecycle;
 pub mod policy;
 pub mod secrets;
 
