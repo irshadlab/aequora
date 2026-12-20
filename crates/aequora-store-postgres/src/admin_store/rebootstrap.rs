@@ -93,14 +93,16 @@ pub(crate) async fn rebootstrap_pending(
     device: DeviceId,
     scope: SyncScopeId,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_admin_device_rebootstraps WHERE tenant_id=$1 AND device_id=$2 AND scope_id=$3 AND installation IS NULL AND superseded_by IS NULL)")
-        .bind(tenant.as_uuid()).bind(device.as_uuid()).bind(scope.as_uuid()).fetch_one(&mut **tx).await
+    let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_admin_device_rebootstraps WHERE tenant_id=$1 AND device_id=$2 AND scope_id=$3 AND installation IS NULL AND superseded_by IS NULL)")
+        .bind(tenant.as_uuid()).bind(device.as_uuid()).bind(scope.as_uuid()).fetch_one(&mut **tx).await?;
+    Ok(pending
+        || super::scope_generation::scope_generation_pending(tx, tenant, device, scope).await?)
 }
-async fn lock_admission(tx: &mut Transaction<'_, Postgres>) -> Result<(), AdminError> {
+pub(super) async fn lock_admission(tx: &mut Transaction<'_, Postgres>) -> Result<(), AdminError> {
     sqlx::query("UPDATE aequora_authority_write_fence SET tenant_policy_revision=tenant_policy_revision+1 WHERE singleton=TRUE").execute(&mut **tx).await.map_err(db_error)?;
     Ok(())
 }
-async fn active_binding(
+pub(super) async fn active_binding(
     tx: &mut Transaction<'_, Postgres>,
     request: DeviceRebootstrapRequest,
 ) -> Result<(), AdminError> {
@@ -302,4 +304,55 @@ async fn receipt(
     }
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_admin_device_rebootstraps WHERE operation_id=$1 AND action_digest=$2 AND tenant_id=$3 AND device_id=$4 AND scope_id=$5 AND actor_id=$6 AND binding_generation=$7)")
         .bind(record.action.admin_operation_id.as_uuid()).bind(record.payload_digest.as_slice()).bind(request.tenant.as_uuid()).bind(request.device.as_uuid()).bind(request.scope.as_uuid()).bind(request.actor.as_uuid()).bind(i64::try_from(request.binding_generation).map_err(|_|AdminError::InvalidTarget)?).fetch_one(&mut **tx).await.map_err(db_error)
+}
+
+/// PostgreSQL recovery receipt sink for an authenticated HTTP or device transport.
+pub struct PostgresInstallationSink<R> {
+    admin: std::sync::Arc<PostgresAdminStore<R>>,
+}
+impl<R> PostgresInstallationSink<R> {
+    #[must_use]
+    pub fn new(admin: std::sync::Arc<PostgresAdminStore<R>>) -> Self {
+        Self { admin }
+    }
+}
+
+impl<R: AdminBlockingRuntime + 'static> aequora_authority::executor::SnapshotInstallationSink
+    for PostgresInstallationSink<R>
+{
+    fn report_installation(
+        &self,
+        identity: aequora_authority::executor::BoundSyncIdentity,
+        session: &aequora_protocol::SessionMetadata,
+        receipt: aequora_protocol::SnapshotInstallationReceipt,
+    ) -> Result<(), AdminError> {
+        let auth = identity.auth;
+        if auth.tenant_id != session.tenant_id
+            || auth.device_id != session.device_id
+            || auth.actor_id != session.actor_id
+            || receipt.cursor.scope != session.scope_id
+        {
+            return Err(AdminError::Forbidden);
+        }
+        let request = DeviceRebootstrapRequest {
+            tenant: auth.tenant_id,
+            actor: auth.actor_id,
+            device: auth.device_id,
+            scope: session.scope_id,
+            binding_generation: identity.binding_generation,
+        };
+        if let Some(requirement) = self.admin.device_rebootstrap_requirement(request)? {
+            self.admin.confirm_device_rebootstrap(
+                requirement.operation,
+                request,
+                &auth,
+                &receipt,
+            )?;
+        }
+        if let Some(requirement) = self.admin.scope_generation_requirement(request)? {
+            self.admin
+                .confirm_scope_generation(requirement.operation, request, &auth, &receipt)?;
+        }
+        Ok(())
+    }
 }
