@@ -42,7 +42,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 *Bulk migration, streaming snapshots, operation consistency profiles, and deterministic replay.*
 
 - **[Part 09: Bulk Import, Export, Seed, and Initial Migration Architecture](09-bulk-import-export-seed-migration.md)**  
-  High-throughput batch ingest, transactional seeding, legacy dataset migration, and baseline verification.
+  High-throughput batch ingest, transactional seeding, legacy dataset migration, and baseline verification. [Implementation evidence and remaining integrations](../docs/bulk-import-export-seed-migration-completion.md).
 - **[Part 10: Large Snapshot, Streaming Bootstrap, and Resumable Transfer Architecture](10-large-snapshot-streaming-bootstrap.md)**  
   Chunked snapshot transmission, out-of-band artifact transfer, resumable streaming, and cold-replica bootstrap.
 - **[Part 11: Operation Semantics, Aggregate Policies, and Consistency Profiles](11-operation-semantics-consistency-profiles.md)**  
@@ -58,9 +58,9 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 13: Data Provenance, Auditability, and Explainability Architecture](13-data-provenance-auditability-explainability.md)**  
   Tamper-evident audit logs, cryptographic signatures, historical state explainability, and actor attribution.
 - **[Part 14: Data Governance, Retention, Legal Hold, Erasure, and Lifecycle Architecture](14-data-governance-retention-erasure.md)**  
-  GDPR/CCPA right-to-be-forgotten erasure cascades, legal hold fences, tombstone expiration, and data classification.
+  GDPR/CCPA right-to-be-forgotten erasure cascades, legal hold fences, tombstone expiration, and data classification. [Implementation evidence and remaining integrations](../docs/data-governance-retention-erasure-completion.md).
 - **[Part 15: Cryptographic Integrity, Key Management, Signed Artifacts, and E2E Payload Protection](15-cryptographic-integrity-key-management-e2e.md)**  
-  Zero-knowledge payload encryption, envelope encryption, asymmetric key rotation, and signed transaction envelopes.
+  Zero-knowledge payload encryption, envelope encryption, asymmetric key rotation, and signed transaction envelopes. [Implementation evidence and remaining integrations](../docs/cryptographic-integrity-key-management-e2e-completion.md).
 - **[Part 16: Authority Failover, Timeline Epochs, Fork Detection, and Disaster Promotion](16-authority-failover-timeline-epochs-fork-detection.md)**  
   Authoritative epoch transitions, split-brain fork prevention, automated promotion protocols, and quorum fencing.
 
@@ -70,7 +70,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 *Multi-region topologies, backpressure flow control, memory zero-copy boundaries, and embedded clients.*
 
 - **[Part 17: Multi-Region Read Architecture and Future Single-Writer Global Deployment](17-multi-region-read-single-writer-global.md)**  
-  Edge read replicas, asynchronous authority replication, global routing, and geographic latency optimization.
+  Edge read replicas, asynchronous authority replication, global routing, and geographic latency optimization. [Implementation evidence and remaining integrations](../docs/multi-region-read-single-writer-global-completion.md).
 - **[Part 18: Backpressure, Admission Control, Fairness, and Overload Architecture](18-backpressure-admission-fairness-overload.md)**  
   Token bucket rate limiting, adaptive load shedding, fair-share multi-tenant quotas, and memory watermark throttling.
 - **[Part 19: Performance Engineering, Memory Architecture, and Zero-Copy Boundaries](19-performance-engineering-memory-architecture.md)**  
@@ -102,7 +102,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 26: Legacy Application Compatibility and Incremental Adoption Architecture](26-legacy-application-compatibility-incremental-adoption.md)**  
   Dual-write bridge adapters, legacy SQL interception, shadow mode sync, and zero-downtime migration paths.
 - **[Part 27: Dedicated Security Threat Model and Abuse Resistance Architecture](27-security-threat-model-abuse-resistance.md)**  
-  Threat vectors, Byzantine fault mitigations, rate exhaustion defenses, Sybil protections, and penetration test guidelines.
+  Threat vectors, Byzantine fault mitigations, rate exhaustion defenses, Sybil protections, and penetration test guidelines. [Implementation evidence and remaining integrations](../docs/security-threat-model-abuse-resistance-completion.md).
 - **[Part 28: Multi-Consumer Change Feed Architecture](28-multi-consumer-change-feed-architecture.md)**  
   Consumer offsets, transactional projections, archive replay, and ordered cross-scope broker handoff. [Implementation evidence and remaining integrations](../docs/multi-consumer-change-feed-completion.md).
 - **[Part 29: Schema, Operation Registry, and Developer Governance Architecture](29-schema-operation-registry-developer-governance.md)**  
