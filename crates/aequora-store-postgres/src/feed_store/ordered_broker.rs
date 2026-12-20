@@ -304,6 +304,35 @@ impl PostgresFeedStore {
         Ok(Some(head.cursor))
     }
 
+    /// Runs an ordered broker worker until the host's cancellation-aware cadence stops.
+    /// Ambiguous publication exits the worker immediately; only reviewed reconciliation
+    /// may unblock that attempt. No implicit retry or later-position dispatch occurs.
+    ///
+    /// # Errors
+    /// Returns the first store, authority or provider failure.
+    pub async fn run_fenced_ordered_broker_worker<Wait>(
+        &self,
+        tenant: TenantId,
+        consumer: ConsumerId,
+        destination: &str,
+        broker: &dyn FencedBrokerAdapter,
+        mut wait_to_poll: impl FnMut() -> Wait + Send,
+        mut observe: impl FnMut(ConsumerCursor) + Send,
+    ) -> Result<(), FeedError>
+    where
+        Wait: std::future::Future<Output = bool> + Send,
+    {
+        while wait_to_poll().await {
+            if let Some(cursor) = self
+                .publish_next_fenced_ordered_broker_outbox(tenant, consumer, destination, broker)
+                .await?
+            {
+                observe(cursor);
+            }
+        }
+        Ok(())
+    }
+
     /// Confirms a fenced publication only for the exact current attempt.
     pub async fn confirm_fenced_ordered_broker_outbox(
         &self,
