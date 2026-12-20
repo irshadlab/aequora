@@ -113,6 +113,29 @@ effects require the provider to enforce current physical governance and worker
 fences, including delayed requests. External retention providers and historical
 classification of all deployed data remain qualification gates.
 
+## Bounded classification discovery and erasure recovery
+
+`SqlxPostgresBackend::scan_journal_classification_gaps` and
+`scan_snapshot_classification_gaps` page at most 512 retained events or 128
+published snapshots per pass. The last scanned source position advances even
+when a page contains only covered artifacts. Gaps expose exact event/payload
+digests or snapshot publication-root metadata, including a missing root.
+The scans are diagnostic; only the existing trusted complete-classification
+publication and root verification paths can establish coverage. Already compacted
+artifacts still require verified archive evidence and application classification.
+`DomainErasureBinding::mapped_operation` builds the authenticated server command
+shape with stable OperationId, expected version, payload digest and reviewed job
+causation. `recover_reviewed_domain_erasure` revalidates the immutable Tx B
+receipt against ledger and audit under the active job fence. The application
+supplies the registered handler and command bytes for each classified action.
+`run_reviewed_external_governance` and `poll_reviewed_external_governance_once`
+record an initial provider attempt, reconcile uncertain effects through lookup,
+and complete only after a verified receipt. The local `postgres_feed` and
+`postgres_jobs` suites exercise bounded gaps, mapping mismatch, lost replies and
+receipt recovery (`AEQ-INV-GOV001`–`GOV009`). Physical retention providers,
+classification of deployed historical/archive data and multi-surface erasure
+execution remain open.
+
 ## Host and adapter responsibilities
 
 Applications own legal durations, classification/subject relations, hold authorization,
