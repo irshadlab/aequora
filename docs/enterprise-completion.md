@@ -88,11 +88,11 @@ projectors still require integration. See [Part 23](background-jobs-durable-work
 
 Stoolap migration 8 preserves an exact local integrity repair receipt across restart. Migration 59 implements server-side device-bound repair dispatch and authenticated remote completion verification. Stoolap migration 9 commits the post-repair evidence with the replica update and replays it after cursor advancement. Concrete credential enforcement and device transport remain host integration work.
 
-PostgreSQL migrations 60–61 provide tenant-wide legal hold enforcement on repository retention paths and exact fleet-bound compatibility publication recovery. Migrations 62–64 add entity/time range hold enforcement and bounded audit metadata export with reviewed expired-copy purge. Subject/classification, domain erasure, qualified external retention and runtime fleet observation/reload remain open.
+PostgreSQL migrations 60–61 provide tenant-wide legal hold enforcement on repository retention paths and exact fleet-bound compatibility publication recovery. Migrations 62–64 add entity/time range hold enforcement and bounded audit metadata export with reviewed expired-copy purge. Precise subject/classification membership, domain erasure, qualified external retention and runtime fleet observation/reload remain open.
 
 Migration 65 implements durable non-writer regional routing, region-pinned and host-bound worker admission drains with exact administrative completion receipts. Deployment enforcement and physical drain remain open.
 
-PostgreSQL migration 66 and Stoolap revision 10 implement reviewed device-scope rebootstrap fencing and durable exact installation evidence. The host still supplies authenticated receipt delivery and scope generation integration.
+PostgreSQL migration 66 and Stoolap revision 10 implement reviewed device-scope rebootstrap fencing and durable exact installation evidence. Migration 67 adds reviewed scope-generation barriers and per-binding installation floors. Migration 68 adds exact subject, class and legal-matter holds with conservative retention. Opt-in authenticated HTTP receipt delivery, binding-aware admission, regional HTTP drain and a host-driven cutover polling loop are available. Concrete credential verification, membership projection, deployed polling and physical shutdown remain open.
 
 ### Production evidence
 
