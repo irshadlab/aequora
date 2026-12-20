@@ -312,11 +312,22 @@ async fn next_scheduled(
 ) -> Result<ScheduledPartitionCutoverPoll, FeedError> {
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if let Some(polled) = store
-                .poll_next_scheduled_partition_cutover(NonZeroU64::MIN, transfer)
-                .await?
-            {
-                return Ok(polled);
+            let mut polled = None;
+            let mut first = true;
+            store
+                .run_scheduled_partition_cutovers(
+                    NonZeroU64::MIN,
+                    transfer,
+                    || {
+                        let ready = first;
+                        first = false;
+                        std::future::ready(ready)
+                    },
+                    |result| polled = Some(result),
+                )
+                .await?;
+            if let Some(result) = polled {
+                return Ok(result);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
