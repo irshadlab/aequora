@@ -641,6 +641,13 @@ pub struct SnapshotInstallationReceipt {
     pub cursor: Cursor,
 }
 
+/// Optional authenticated HTTP recovery receipt, separate from framed sync messages.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SnapshotInstallationReport {
+    pub session: SessionMetadata,
+    pub receipt: SnapshotInstallationReceipt,
+}
+
 /// One authoritative entity in a consistent bootstrap snapshot.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SnapshotEntity {
