@@ -61,8 +61,24 @@ work and an external-idempotency job descriptor. The exact provider attempt
 is committed before I/O. Lookup-only reconciliation of earlier attempts remains available after a governance change. An authenticated provider receipt must bind that
 attempt, the authorized request, safety decision and chronology. The
 `HttpGovernanceGateway` is available for a qualified provider. The live `postgres_jobs` suite exercises an approved destruction dispatch, exact attempt lookup and receipt replay, and rejection of unrelated evidence. Physical key
-inventory, KMS/HSM credentials, irreversible provider fencing, rotation and
-revocation execution and independent evidence remain open.
+inventory, KMS/HSM credentials, irreversible provider fencing, encryption key rotation/rewrap and independent provider evidence remain open.
+
+## Reviewed signing-key rotation and revocation
+
+`aequora_authority::governance::SigningKeyTransition` binds the tenant,
+predecessor and successor identities, expected registry digest and request
+time. Revocation additionally requires a reason and validates optional known
+compromise time. `RotateKey` and `RevokeKey` retain their existing permission
+IDs and require independent approval. `PostgresAdminStore` stages them through
+migration 75 governance work, and validates distinct rotation or revocation
+receipt variants including changed registry digest, predecessor metadata,
+successor public-key digest and completion chronology. The qualified provider
+must preserve historical verification metadata, stop predecessor signing,
+publish the new active key and enforce revocation policy. The `postgres_jobs`
+suite exercises both admin paths, provider lost-reply lookup, exact receipt
+replay and recovery (`AEQ-INV-CRYPTO001`–`CRYPTO009`). Encryption-key rotation,
+rewrapping, production key publication/custody, propagation and provider-side
+fence qualification remain open.
 
 ## Host and provider responsibilities
 
