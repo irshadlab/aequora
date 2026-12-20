@@ -32,7 +32,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 06: Adaptive Sync Scheduler and Quality-of-Service Architecture](06-adaptive-sync-scheduler-qos.md)**  
   Priority queuing, dynamic rate adaptation, battery/network-aware sync policies, and latency-vs-throughput trade-offs.
 - **[Part 07: Subscription, Scope, Filter, and Dynamic Dataset Architecture](07-subscription-scope-dynamic-dataset.md)**  
-  Partial sync subscriptions, parameterized view filters, dynamic scope expansion, and authorization boundary enforcement.
+  Partial sync subscriptions, parameterized view filters, dynamic scope expansion, and authorization boundary enforcement. [Implementation evidence and remaining integrations](../docs/subscription-scope-dynamic-dataset-completion.md).
 - **[Part 08: Live Sync, Push Hints, Presence, and Near-Real-Time Delivery Architecture](08-live-sync-push-presence.md)**  
   WebSocket/QUIC live push notifications, ephemeral presence indicators, fast invalidation hints, and fallback mechanisms.
 
