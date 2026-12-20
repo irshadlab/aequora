@@ -372,11 +372,14 @@ fn job_registry(version: u16) -> TestResult<Arc<JobRegistry>> {
         required_capabilities: BTreeSet::new(),
         requires_external_idempotency: false,
     };
-    registry.register(descriptor.clone())?;
-    registry.register(JobDescriptor {
-        kind: JobKind::new(3)?,
-        ..descriptor.clone()
-    })?;
+    aequora_store_postgres::maintenance_workers::register_maintenance_jobs(
+        &mut registry,
+        descriptor.clone(),
+        JobDescriptor {
+            kind: JobKind::new(3)?,
+            ..descriptor.clone()
+        },
+    )?;
     registry.register(JobDescriptor {
         kind: JobKind::new(2)?,
         requires_external_idempotency: true,
