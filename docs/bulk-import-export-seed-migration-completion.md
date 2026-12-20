@@ -56,6 +56,18 @@ and rejection after publication data corruption. Existing
 Host authorization, domain mappings, audited export-copy custody and retention,
 other source/sink adapters and production throughput remain open.
 
+## Audited snapshot export custody
+
+Migration 72 integrates verified canonical capture into the existing
+`CreateExport` administrative command. `SnapshotExportContract` binds the
+host mapping, registry, schema and hard resource limits. The capture and
+operation-bound artifact digest commit together. Only the original authorized
+requester may retrieve an unexpired copy, and every successful access records
+an audit row. Independently reviewed `snapshot_export_custody_purge_target`
+work rejects active tenant holds and unexpired copies, removes the bounded
+artifact bytes and keeps exact capture and purge evidence. The live `postgres_feed` suite exercises restricted access, expiry, and reviewed purge. External copies,
+domain mappings and physical retention remain deployment responsibilities.
+
 ## Host and deployment responsibilities
 
 A real migration still requires the host to:
