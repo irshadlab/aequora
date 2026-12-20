@@ -213,8 +213,7 @@ authority fence before committing a cutover.
 
 `postgres_feed` verifies idempotent admission, drain progress, transfer rollback,
 interruption of admin execution, successful polling by a reopened store, and admin
-completion from the committed cutover receipt. The host still supplies the polling
-loop, cadence, projection callback, and completion reviewer.
+completion from the committed cutover receipt. `run_scheduled_partition_cutovers` drives that due queue until the host cadence/shutdown callback stops. The host still supplies cadence, projection callback, worker registration and completion reviewer.
 
 ## Ordered PostgreSQL scope projection
 
