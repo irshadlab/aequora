@@ -280,7 +280,10 @@ impl KeyDestructionRequest {
     ///
     /// Returns [`KeyLifecycleError`] for missing authorization or incomplete destruction evidence.
     pub fn verify(self) -> Result<KeyDestructionDecision, KeyLifecycleError> {
-        if self.authorization_digest.0 == [0; 32] {
+        if self.authorization_digest.0 == [0; 32]
+            || self.tenant_id.as_uuid().is_nil()
+            || self.key_id.as_uuid().is_nil()
+        {
             return Err(KeyLifecycleError::AuthorizationEvidenceMissing);
         }
         self.evidence.evaluate()
@@ -299,8 +302,43 @@ pub struct KeyDestructionReceipt {
 #[async_trait]
 pub trait CryptoKeyStore: Send + Sync {
     /// Atomically destroys every usable provider-side copy authorized by this request.
+    /// Exact request replay must return the same receipt; conflicting authorization must fail.
     async fn destroy_for_erasure(
         &self,
         request: KeyDestructionRequest,
     ) -> Result<KeyDestructionReceipt, KeyLifecycleError>;
+}
+
+impl KeyDestructionReceipt {
+    /// Checks provider evidence against the exact authorized destruction request.
+    ///
+    /// # Errors
+    /// Rejects mismatched identity, authorization, decision or chronology.
+    pub fn verify_against(self, request: KeyDestructionRequest) -> Result<(), KeyLifecycleError> {
+        let decision = request.verify()?;
+        if self.tenant_id != request.tenant_id
+            || self.key_id != request.key_id
+            || self.authorization_digest != request.authorization_digest
+            || self.decision != decision
+            || self.destroyed_at.0 < request.requested_at.0
+        {
+            return Err(KeyLifecycleError::ReceiptMismatch);
+        }
+        Ok(())
+    }
+}
+
+/// Executes a provider's idempotent key destruction contract only after the
+/// request's safety evidence qualifies, then verifies the exact receipt.
+///
+/// # Errors
+/// Rejects unsafe requests, provider failures and mismatched completion evidence.
+pub async fn destroy_verified_key(
+    provider: &dyn CryptoKeyStore,
+    request: KeyDestructionRequest,
+) -> Result<KeyDestructionReceipt, KeyLifecycleError> {
+    request.verify()?;
+    let receipt = provider.destroy_for_erasure(request).await?;
+    receipt.verify_against(request)?;
+    Ok(receipt)
 }
