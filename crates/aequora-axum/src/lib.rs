@@ -1,6 +1,7 @@
 //! Thin Axum boundary for framed Postcard exchanges.
 
 pub mod admission;
+pub mod worker_runtime;
 
 use aequora_authority::executor::{
     AuthContext, BoundSyncIdentity, ScopeAuthorizer, SnapshotInstallationSink,
