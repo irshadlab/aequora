@@ -38,6 +38,19 @@ the semantic operation under AEQUORA:SIGNED-OP:v1; transport trace ID is deliber
 Encryption authenticates postcard (aad_version, AssociatedData) and stores nonce, algorithm,
 immutable key ID, ciphertext digest, and optional plaintext digest.
 
+## Verified key destruction dispatch
+
+`aequora_security::crypto::destroy_verified_key` checks the existing
+`KeyDestructionRequest` safety and authorization evidence before invoking
+`CryptoKeyStore::destroy_for_erasure`. The provider contract requires
+idempotent replay of an exact request. `KeyDestructionReceipt::verify_against`
+requires the same tenant, key, authorization digest and safety decision and a
+non-regressing destruction timestamp. `crypto_contracts` verifies that
+retained recovery wraps block dispatch and mismatched completion evidence is
+rejected. Physical key custody, current copy inventory, durable reviewed
+administrative execution, KMS/HSM adapters and production destruction
+evidence remain open.
+
 ## Host and provider responsibilities
 
 Applications still authenticate sessions, authorize every operation/artifact request, classify E2E
