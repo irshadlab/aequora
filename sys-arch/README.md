@@ -62,7 +62,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 15: Cryptographic Integrity, Key Management, Signed Artifacts, and E2E Payload Protection](15-cryptographic-integrity-key-management-e2e.md)**  
   Zero-knowledge payload encryption, envelope encryption, asymmetric key rotation, and signed transaction envelopes. [Implementation evidence and remaining integrations](../docs/cryptographic-integrity-key-management-e2e-completion.md).
 - **[Part 16: Authority Failover, Timeline Epochs, Fork Detection, and Disaster Promotion](16-authority-failover-timeline-epochs-fork-detection.md)**  
-  Authoritative epoch transitions, split-brain fork prevention, automated promotion protocols, and quorum fencing. [Implementation evidence and remaining integrations](../docs/authority-failover-timeline-epochs-fork-detection-completion.md).
+  Authoritative epoch transitions, split-brain fork prevention, and portable HTTPS promotion-control receipts for physical fencing, candidate verification and routing. [Implementation evidence and remaining integrations](../docs/authority-failover-timeline-epochs-fork-detection-completion.md).
 
 ---
 
@@ -88,7 +88,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 22: Sync Metadata Schema and Internal Persistence Specification](22-sync-metadata-schema-internal-persistence.md)**  
   Database storage schemas, indexes, change-log tables, state vector representations, and database neutrality.
 - **[Part 23: Background Jobs, Durable Workflows, and Side-Effect Engine Architecture](23-background-jobs-durable-workflows-side-effects.md)**  
-  Transactional outbox patterns, idempotent task execution, recurring schedules, external webhook triggers, and durable saga workflows. [PostgreSQL and local worker verification](../docs/background-jobs-durable-workflows-side-effects-completion.md).
+  Transactional outbox patterns, idempotent task execution, recurring schedules, external webhook triggers, and durable saga workflows. [PostgreSQL worker registration, polling and lookup-only recovery](../docs/background-jobs-durable-workflows-side-effects-completion.md).
 - **[Part 24: Operational Control Plane and Admin API Architecture](24-operational-control-plane-admin-api.md)**  
   Cluster topology management, client session inspection, live configuration toggles, and metrics endpoints. [Durable PostgreSQL admin evidence](../docs/operational-control-plane-admin-api-completion.md).
 
