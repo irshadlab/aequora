@@ -112,7 +112,15 @@ partition binding, replay and receipt-backed admin completion.
 Migration 58 also schedules reviewed integrity scans. The worker binds the exact
 request and lease to the canonical digest tree and commits a durable result receipt.
 The live PostgreSQL jobs suite verifies bounds, replay and admin recovery.
-Host registration and polling remain required.
+`maintenance_workers::register_maintenance_jobs` atomically registers the
+two host-selected local descriptors. `SnapshotBuildHandler` and
+`IntegrityScanHandler` execute through the current worker ID, fencing token
+and existing database-time lease checks. Snapshot partition resolution is
+supplied by `SnapshotPartitionResolver` and validated against the reviewed
+digest. The handlers publish through the existing durable result transactions;
+the normal job planner finishes the lease. `postgres_jobs` exercises these
+handlers and replays the original result. Deployed worker composition and
+polling remain required.
 
 Migration 65 adds durable region-pinned and host-bound worker claim exclusion through the reviewed regional drain operation. Existing leases keep their original fencing. See [Part 24](operational-control-plane-admin-api-completion.md#reviewed-regional-drain-admission).
 
