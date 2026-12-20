@@ -12,6 +12,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use aequora_security::key_lifecycle::{
+    CanonicalDigest, CryptoTimestamp, KeyDestructionDecision, KeyDestructionEvidence,
+    KeyDestructionReceipt, KeyDestructionRequest, TenantKeyId,
+};
+
+mod external;
+pub use external::*;
+
 pub const GOVERNANCE_FORMAT_VERSION: u16 = 1;
 pub const MAX_GRAPH_NODES: usize = 100_000;
 pub const MAX_PLAN_ACTIONS: usize = 100_000;
@@ -574,6 +582,32 @@ impl ErasurePlan {
     }
 }
 
+/// Checks an executable plan action against the precise current classified object.
+pub fn verify_classified_action(
+    plan: &ErasurePlan,
+    graph: &DataSubjectGraph,
+    action_id: [u8; 32],
+) -> Result<ErasureActionKind, GovernanceError> {
+    plan.verify()?;
+    graph.verify()?;
+    if !plan.executable() || plan.subject != graph.subject {
+        return Err(GovernanceError::ClassificationMismatch);
+    }
+    let action = plan
+        .actions
+        .iter()
+        .find(|action| action.action_id == action_id)
+        .ok_or(GovernanceError::ClassificationMismatch)?;
+    if !graph
+        .nodes
+        .iter()
+        .any(|node| action_matches_classification(node, &action.kind))
+    {
+        return Err(GovernanceError::ClassificationMismatch);
+    }
+    Ok(action.kind.clone())
+}
+
 fn action_matches_classification(node: &SubjectGraphNode, kind: &ErasureActionKind) -> bool {
     match (&node.object, kind) {
         (_, ErasureActionKind::RetainMinimizedEvidence) => true,
@@ -1114,6 +1148,8 @@ pub enum GovernanceError {
     UnregisteredSurface,
     #[error("canonical governance encoding failed: {0}")]
     Encoding(#[from] postcard::Error),
+    #[error("external governance effect or receipt could not be verified")]
+    ExternalEffectUnverified,
     #[error("fault injection interrupted governance work")]
     InjectedFailure,
 }
