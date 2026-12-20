@@ -55,6 +55,19 @@ active device binding and establishes an installation cursor floor. The server
 and Tx B enforce that barrier. Membership projection, versioned application
 scope semantics remain open. The opt-in authenticated HTTP receipt endpoint and PostgreSQL installation sink are implemented; host registration and real credential verification remain.
 
+## Explicit scope membership projection
+
+Migration 69 and `SqlxPostgresBackend::publish_scope_membership` atomically
+replace the full bounded set of opaque partition selections for an exact
+tenant, actor, device binding and scope. A monotonic policy generation and
+canonical projection digest reject stale or changed same-generation updates.
+An empty projection denies the scope. `ScopeAuthorizer` on the same backend
+authorizes only exact current partitions under an active binding and tenant. The recovery-enabled HTTP router applies this scope authorization to exchange, bootstrap, and installation receipt delivery before invoking its underlying service.
+The live `postgres_feed` suite verifies replacement, exact replay, revocation,
+binding changes and rejected stale projections. Hosts still derive actual
+domain membership, deliver projection updates and perform local revocation
+cleanup.
+
 ## Deliberate host responsibilities
 
 Applications register real scope definitions and derive canonical membership only from current
