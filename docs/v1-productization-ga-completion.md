@@ -120,3 +120,5 @@ database-neutral custom, Stoolap, SQLite, PostgreSQL, and combined profiles; reg
 Markdown registry snapshots; formatting; and diff hygiene all passed. The semantic index was
 refreshed with 18 new or changed documents and a focused query returned the Part 50 specification,
 implementation contracts, CLI requirement, and GA evidence rules.
+
+PostgreSQL migrations 69–70 add digest-only credentials, exact scope membership projections and versioned subject classification. Verified canonical snapshot export, classified erasure planning, verified key destruction dispatch, fenced maintenance job handlers and graceful TCP shutdown are available. Domain mutation and custody adapters, deployed worker composition, broker/provider integration, production fencing and switchover qualification remain open.
