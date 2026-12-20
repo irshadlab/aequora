@@ -14,6 +14,7 @@ pub mod errors;
 pub mod feed_store;
 pub mod governance;
 pub mod health;
+pub mod historical_classification;
 pub mod job_store;
 pub mod jobs;
 pub mod journal;
@@ -914,6 +915,31 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         version: 70,
         name: "subject_classification_history",
         sql: governance::MIGRATION_0070,
+    },
+    PostgresMigration {
+        version: 71,
+        name: "historical_subject_coverage",
+        sql: historical_classification::MIGRATION_0071,
+    },
+    PostgresMigration {
+        version: 72,
+        name: "admin_snapshot_export_custody",
+        sql: admin_store::MIGRATION_0072,
+    },
+    PostgresMigration {
+        version: 73,
+        name: "external_identity_binding",
+        sql: access_registry::MIGRATION_0073,
+    },
+    PostgresMigration {
+        version: 74,
+        name: "promotion_host_receipts",
+        sql: epoch_witness::MIGRATION_0074,
+    },
+    PostgresMigration {
+        version: 75,
+        name: "reviewed_governance_work",
+        sql: admin_store::MIGRATION_0075,
     },
 ];
 
@@ -2699,6 +2725,7 @@ async fn prepare_commit_in_transaction(
             true,
         )?)));
     }
+    admin_store::authorize_domain_erasure_commit(transaction, commit).await?;
     let current = sqlx::query(
         "SELECT version FROM aequora_entities
           WHERE tenant_id = $1 AND entity_type = $2 AND entity_id = $3
@@ -2871,6 +2898,7 @@ async fn persist_commit_in_transaction(
     .execute(&mut **transaction)
     .await
     .map_err(postgres_error)?;
+    admin_store::record_domain_erasure_commit(transaction, commit).await?;
     Ok(OperationAck {
         operation_id: commit.operation_id,
         event_id: commit.event_id,
