@@ -1136,6 +1136,243 @@ pub(super) async fn verify_selector_holds(
     .await?;
     verify_time_range_hold(backend, admin, actor, reviewer, tenant, scope, now).await?;
     verify_unclassified_holds(backend, authority).await?;
+    verify_historical_subject_coverage(backend, authority).await?;
+    Ok(())
+}
+
+async fn verify_historical_subject_coverage(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_authority::governance::DataSubjectRef;
+    use aequora_store_postgres::historical_classification::SnapshotClassificationBoundary;
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let subject = DataSubjectRef::Principal(ActorId::new());
+    let first = commit(authority, tenant, scope, 2)?;
+    let second = commit(authority, tenant, scope, 2)?;
+    backend.commit_operation(first.clone()).await?;
+    backend.commit_operation(second.clone()).await?;
+    let snapshot = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    let (admin, actor, reviewer, now) = hold_admin_fixture(backend, authority)?;
+    let hold = LegalHoldId::new();
+    create_hold(
+        admin.clone(),
+        actor.clone(),
+        tenant,
+        hold,
+        HoldSelector::Subject(subject.clone()),
+        now,
+    )
+    .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(2)).await?,
+        0
+    );
+    verify_journal_subject_classification(backend, &first, &second, &subject).await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(2)).await?,
+        1
+    );
+    let root: Vec<u8> = sqlx::query_scalar(
+        "SELECT root FROM aequora_snapshot_publication_roots WHERE tenant_id=$1 AND snapshot_id=$2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(snapshot.snapshot_id.as_uuid())
+    .fetch_one(backend.pool())
+    .await?;
+    backend
+        .publish_snapshot_subject_coverage(
+            SnapshotClassificationBoundary {
+                tenant,
+                snapshot: snapshot.snapshot_id,
+                publication_root: root.try_into().map_err(|_| "root")?,
+            },
+            std::slice::from_ref(&subject),
+        )
+        .await?;
+    reject_held_snapshot(
+        admin.clone(),
+        actor.clone(),
+        reviewer.clone(),
+        tenant,
+        snapshot.snapshot_id,
+        now,
+    )
+    .await?;
+    verify_nonmatching_snapshot_coverage(
+        backend,
+        authority,
+        tenant,
+        (&admin, &actor, &reviewer, now),
+    )
+    .await?;
+    release_hold(
+        admin,
+        actor,
+        reviewer,
+        tenant,
+        hold,
+        HoldSelector::Subject(subject),
+        now,
+    )
+    .await?;
+    assert_eq!(
+        backend.compact_journal(tenant, scope, Sequence(2)).await?,
+        1
+    );
+    Ok(())
+}
+
+async fn verify_nonmatching_snapshot_coverage(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    tenant: TenantId,
+    (admin, actor, reviewer, now): (
+        &Arc<PostgresAdminStore<Runtime>>,
+        &AdminPrincipal,
+        &AdminPrincipal,
+        u64,
+    ),
+) -> TestResult {
+    use aequora_store_postgres::historical_classification::SnapshotClassificationBoundary;
+    let scope = SyncScopeId::new();
+    backend
+        .commit_operation(commit(authority, tenant, scope, 2)?)
+        .await?;
+    let snapshot = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    let root: Vec<u8> = sqlx::query_scalar(
+        "SELECT root FROM aequora_snapshot_publication_roots WHERE tenant_id=$1 AND snapshot_id=$2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(snapshot.snapshot_id.as_uuid())
+    .fetch_one(backend.pool())
+    .await?;
+    backend
+        .publish_snapshot_subject_coverage(
+            SnapshotClassificationBoundary {
+                tenant,
+                snapshot: snapshot.snapshot_id,
+                publication_root: root.try_into().map_err(|_| "root")?,
+            },
+            &[],
+        )
+        .await?;
+    sqlx::query(
+        "UPDATE aequora_snapshot_entities SET payload=$3 WHERE tenant_id=$1 AND snapshot_id=$2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(snapshot.snapshot_id.as_uuid())
+    .bind(vec![9_u8])
+    .execute(backend.pool())
+    .await?;
+    reject_held_snapshot(
+        admin.clone(),
+        actor.clone(),
+        reviewer.clone(),
+        tenant,
+        snapshot.snapshot_id,
+        now,
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE aequora_snapshot_entities SET payload=$3 WHERE tenant_id=$1 AND snapshot_id=$2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(snapshot.snapshot_id.as_uuid())
+    .bind(vec![1_u8, 2, 3])
+    .execute(backend.pool())
+    .await?;
+    let admin = admin.clone();
+    let actor = actor.clone();
+    let reviewer = reviewer.clone();
+    tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(admin.clone(), admin.clone(), admin.clone());
+        let action = prepare(
+            &service,
+            new_action(
+                actor,
+                AdminCommand::ExpireSnapshot {
+                    target: admin.snapshot_expiry_target(tenant, snapshot.snapshot_id)?,
+                },
+            ),
+            now,
+        )?;
+        let pending = service.submit(action, now)?;
+        assert_eq!(
+            service
+                .approve(pending.action.admin_operation_id, &reviewer, now)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+async fn verify_journal_subject_classification(
+    backend: &SqlxPostgresBackend,
+    first: &CommitOperation,
+    second: &CommitOperation,
+    subject: &aequora_authority::governance::DataSubjectRef,
+) -> TestResult {
+    use aequora_store_postgres::historical_classification::JournalClassificationBoundary;
+    let tenant = first.tenant_id;
+    let scope = first.scope_id;
+    let digest:Vec<u8>=sqlx::query_scalar("SELECT sha256(payload) FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND sequence=1")
+        .bind(tenant.as_uuid()).bind(scope.as_uuid()).fetch_one(backend.pool()).await?;
+    let boundary = JournalClassificationBoundary {
+        tenant,
+        scope,
+        sequence: Sequence(1),
+        event: first.event_id,
+        payload_sha256: digest.try_into().map_err(|_| "digest")?,
+    };
+    assert!(
+        backend
+            .publish_journal_subject_coverage(
+                JournalClassificationBoundary {
+                    payload_sha256: [0; 32],
+                    ..boundary
+                },
+                &[]
+            )
+            .await
+            .is_err()
+    );
+    backend
+        .publish_journal_subject_coverage(boundary, &[])
+        .await?;
+    backend
+        .publish_journal_subject_coverage(boundary, &[])
+        .await?;
+    assert!(
+        backend
+            .publish_journal_subject_coverage(boundary, std::slice::from_ref(subject))
+            .await
+            .is_err()
+    );
+    let digest:Vec<u8>=sqlx::query_scalar("SELECT sha256(payload) FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND sequence=2").bind(tenant.as_uuid()).bind(scope.as_uuid()).fetch_one(backend.pool()).await?;
+    backend
+        .publish_journal_subject_coverage(
+            JournalClassificationBoundary {
+                tenant,
+                scope,
+                sequence: Sequence(2),
+                event: second.event_id,
+                payload_sha256: digest.try_into().map_err(|_| "digest")?,
+            },
+            std::slice::from_ref(subject),
+        )
+        .await?;
     Ok(())
 }
 
