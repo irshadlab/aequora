@@ -110,6 +110,30 @@ pub trait BoundHttpAuthenticator: Send + Sync {
     ) -> Result<BoundSyncIdentity, AuthenticationFailure>;
 }
 
+/// Adapts an authoritative opaque credential verifier to the HTTP boundary.
+pub struct BoundCredentialAdapter<V: ?Sized>(pub Arc<V>);
+
+#[async_trait]
+impl<V: aequora_authority::executor::BoundCredentialVerifier + ?Sized> BoundHttpAuthenticator
+    for BoundCredentialAdapter<V>
+{
+    async fn authenticate_bound(
+        &self,
+        credential: &PresentedCredential,
+    ) -> Result<BoundSyncIdentity, AuthenticationFailure> {
+        use aequora_authority::executor::BoundCredentialError;
+        self.0
+            .verify_bearer(credential.expose_for_authentication())
+            .await
+            .map_err(|error| match error {
+                BoundCredentialError::Invalid => AuthenticationFailure::Invalid,
+                BoundCredentialError::Expired => AuthenticationFailure::Expired,
+                BoundCredentialError::Revoked => AuthenticationFailure::Revoked,
+                BoundCredentialError::Unavailable => AuthenticationFailure::Unavailable,
+            })
+    }
+}
+
 /// Recovery-enabled authentication uses the same authoritative binding gate for every route.
 #[derive(Clone)]
 pub struct RecoveryHttpService {
@@ -361,9 +385,7 @@ impl ServerLifecycle {
             state.snapshot()
         };
         self.record_state(snapshot);
-        if snapshot.in_flight == 0 {
-            self.inner.changed.notify_waiters();
-        }
+        self.inner.changed.notify_waiters();
         snapshot.in_flight
     }
 
@@ -440,6 +462,18 @@ impl ServerLifecycle {
         };
         self.record_state(snapshot);
         self.inner.changed.notify_waiters();
+    }
+
+    async fn wait_until_draining(&self) {
+        loop {
+            let notified = self.inner.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_draining() {
+                return;
+            }
+            notified.await;
+        }
     }
 
     async fn wait_until_empty(&self) {
@@ -687,6 +721,32 @@ impl AxumConfig {
             trust_request_id_header: false,
         }
     }
+}
+
+/// Serves the router until its host shutdown signal or an accepted regional drain
+/// closes admission. Axum then stops accepting TCP connections and gracefully
+/// shuts down existing connections. The function also waits for admitted blocking
+/// work that may have outlived its HTTP response.
+///
+/// # Errors
+/// Returns the underlying listener/serve error.
+pub async fn serve_with_lifecycle(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    lifecycle: ServerLifecycle,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let signal_lifecycle = lifecycle.clone();
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                () = shutdown => { let _ = signal_lifecycle.begin_draining(); }
+                () = signal_lifecycle.wait_until_draining() => {}
+            }
+        })
+        .await?;
+    lifecycle.wait_until_empty().await;
+    Ok(())
 }
 
 /// Builds the public sync, bootstrap, liveness, and readiness routes.
@@ -1151,6 +1211,27 @@ async fn read_bounded_body(mut body: Body, max_body_bytes: usize) -> Result<Byte
     Ok(buffer.freeze())
 }
 
+async fn authorize_recovery_scope(
+    state: &AppState,
+    auth: &AuthContext,
+    session: &aequora_protocol::SessionMetadata,
+) -> Result<(), ServerError> {
+    if let Some(recovery) = &state.recovery {
+        if auth.tenant_id != session.tenant_id
+            || auth.actor_id != session.actor_id
+            || auth.device_id != session.device_id
+        {
+            return Err(ServerError::IdentityMismatch);
+        }
+        recovery
+            .scopes
+            .authorize_scope(auth, session)
+            .await
+            .map_err(ServerError::ScopeAuthorization)?;
+    }
+    Ok(())
+}
+
 async fn exchange(
     State(state): State<AppState>,
     _protocol_headers: ProtocolHeaders,
@@ -1176,10 +1257,10 @@ async fn exchange(
         );
     }
     let supports_zstd = request.capabilities.contains(&Capability::Zstd);
-    let response = timeout(
-        state.config.request_timeout,
-        state.service.exchange(auth, request),
-    )
+    let response = timeout(state.config.request_timeout, async {
+        authorize_recovery_scope(&state, &auth, &request.session).await?;
+        state.service.exchange(auth, request).await
+    })
     .await
     .map_err(|_| {
         state.observer.record(MetricEvent::ServerDeadlineExceeded);
@@ -1222,10 +1303,10 @@ async fn bootstrap(
         );
     }
     let supports_zstd = request.capabilities.contains(&Capability::Zstd);
-    let response = timeout(
-        state.config.request_timeout,
-        state.service.bootstrap(auth, request),
-    )
+    let response = timeout(state.config.request_timeout, async {
+        authorize_recovery_scope(&state, &auth, &request.session).await?;
+        state.service.bootstrap(auth, request).await
+    })
     .await
     .map_err(|_| {
         state.observer.record(MetricEvent::ServerDeadlineExceeded);
