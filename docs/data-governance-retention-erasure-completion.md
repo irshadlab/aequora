@@ -82,6 +82,37 @@ required coverage cannot establish completion. `governance_contracts`
 exercises these cases. Physical external retention adapters and independent
 provider evidence remain open.
 
+## Historical subject coverage and reviewed erasure work
+
+Migration 71 records complete, immutable subject membership for a retained
+journal event identified by tenant, scope, sequence, event ID and payload
+SHA-256, or an exact published snapshot root. The subject set is canonical and
+digest-checked. The writer holds the same tenant governance fence as retention.
+A held subject matches its historical artifact, and an absent or corrupted
+coverage record continues to protect the artifact. Classification cannot be
+silently rewritten. Snapshot expiry rechecks the publication root when relying
+on classification. Class, matter and still-unclassified export coverage remains
+conservative.
+
+Migration 75 stages exact `GovernanceWorkSpec` records and accepts the
+independently approved `ExecuteGovernancePlan` into a durable job.
+`DomainErasureBinding` derives a stable OperationId and binds a classified
+delete or pseudonymization action to the application command digest, expected
+entity version, actor, device and scope. The command lineage names the approved job as its direct cause. The normal Tx B preparation checks
+current classification, tenant governance revision, absence of holds, approved
+operation and current job lease before mutation. The erasure receipt commits
+with the ledger, journal, audit and domain effect. Exact OperationId replay
+survives later hold or job changes. Domain handler mappings and external
+surface discovery remain application-owned.
+
+External retention work uses persisted provider attempts and exact
+`ExternalGovernanceReceipt` verification against the approved stage and
+required surfaces. The HTTPS `HttpGovernanceGateway` forwards the fenced
+dispatch and rejects ambiguous or incomplete evidence. Persisted earlier attempts can be paged for lookup-only reconciliation after a governance change; the gateway has a separate no-effect lookup route. The live PostgreSQL `postgres_feed` and `postgres_jobs` suites cover immutable classification, corrupted-root rejection, staged/unclaimed erasure rejection, exact Tx B completion and durable provider evidence. Actual irreversible
+effects require the provider to enforce current physical governance and worker
+fences, including delayed requests. External retention providers and historical
+classification of all deployed data remain qualification gates.
+
 ## Host and adapter responsibilities
 
 Applications own legal durations, classification/subject relations, hold authorization,
