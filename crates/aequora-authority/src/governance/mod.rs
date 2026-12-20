@@ -278,6 +278,17 @@ fn verify_selector(selector: &HoldSelector) -> Result<(), GovernanceError> {
         HoldSelector::LegalMatter(value) | HoldSelector::Subject(DataSubjectRef::Custom(value)) => {
             verify_text(value)
         }
+        HoldSelector::Subject(DataSubjectRef::Principal(actor)) if actor.as_uuid().is_nil() => {
+            Err(GovernanceError::ZeroIdentity)
+        }
+        HoldSelector::Subject(DataSubjectRef::Entity(entity))
+            if entity.entity_id.as_uuid().is_nil() =>
+        {
+            Err(GovernanceError::ZeroIdentity)
+        }
+        HoldSelector::Subject(DataSubjectRef::Pseudonymous(digest)) if *digest == [0; 32] => {
+            Err(GovernanceError::ZeroDigest)
+        }
         _ => Ok(()),
     }
 }
@@ -316,6 +327,7 @@ pub struct DataSubjectGraph {
 }
 impl DataSubjectGraph {
     pub fn verify(&self) -> Result<(), GovernanceError> {
+        verify_selector(&HoldSelector::Subject(self.subject.clone()))?;
         if self.nodes.len() > MAX_GRAPH_NODES {
             return Err(GovernanceError::LimitExceeded);
         }
@@ -323,6 +335,11 @@ impl DataSubjectGraph {
         for node in &self.nodes {
             if !objects.insert(&node.object) {
                 return Err(GovernanceError::DuplicateObject);
+            }
+            if node.fields.contains(&0)
+                || node.fields.iter().collect::<BTreeSet<_>>().len() != node.fields.len()
+            {
+                return Err(GovernanceError::ClassificationMismatch);
             }
             match &node.object {
                 GovernedObjectRef::Blob(value)
@@ -471,6 +488,120 @@ impl ErasurePlan {
             &self.blockers,
         ))?)
         .as_bytes())
+    }
+}
+
+/// An application-reviewed action attributed to one precise classified object.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubjectErasureDecision {
+    pub object: GovernedObjectRef,
+    pub action: ErasureActionKind,
+}
+
+/// Exact subject-erasure planning identity and classification generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SubjectErasureRequest {
+    pub request_id: ErasureRequestId,
+    pub tenant_id: TenantId,
+    pub policy_version: RetentionPolicyVersion,
+    pub correlation_id: CorrelationId,
+    pub classification_generation: GovernancePolicyGeneration,
+}
+
+impl ErasurePlan {
+    /// Builds a deterministic plan from explicit decisions over an exact subject graph.
+    /// Every classified object needs a decision, including retained evidence. Destructive
+    /// actions on shared or referenced objects and unclassified fields are rejected.
+    /// This function does not authorize execution; the normal reviewed purge and domain
+    /// mutation contracts still apply.
+    pub fn from_subject_graph(
+        request: SubjectErasureRequest,
+        graph: &DataSubjectGraph,
+        decisions: Vec<SubjectErasureDecision>,
+        blockers: Vec<ErasureBlocker>,
+    ) -> Result<Self, GovernanceError> {
+        let SubjectErasureRequest {
+            request_id,
+            tenant_id,
+            policy_version,
+            correlation_id,
+            classification_generation,
+        } = request;
+        graph.verify()?;
+        if graph.nodes.len() != decisions.len() {
+            return Err(GovernanceError::ClassificationMismatch);
+        }
+        let mut by_object = BTreeMap::new();
+        for decision in decisions {
+            if by_object.insert(decision.object, decision.action).is_some() {
+                return Err(GovernanceError::DuplicateObject);
+            }
+        }
+        let mut nodes: Vec<_> = graph.nodes.iter().collect();
+        nodes.sort_by(|a, b| a.object.cmp(&b.object));
+        let mut actions = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            let kind = by_object
+                .remove(&node.object)
+                .ok_or(GovernanceError::ClassificationMismatch)?;
+            if !action_matches_classification(node, &kind) {
+                return Err(GovernanceError::ClassificationMismatch);
+            }
+            let action_id = *blake3::hash(&postcard::to_stdvec(&(
+                request_id,
+                tenant_id,
+                policy_version,
+                classification_generation,
+                &node.object,
+                &kind,
+            ))?)
+            .as_bytes();
+            actions.push(ErasureAction {
+                action_id,
+                irreversible: !matches!(kind, ErasureActionKind::RetainMinimizedEvidence),
+                kind,
+            });
+        }
+        Self::build(
+            request_id,
+            tenant_id,
+            graph.subject.clone(),
+            policy_version,
+            correlation_id,
+            actions,
+            blockers,
+        )
+    }
+}
+
+fn action_matches_classification(node: &SubjectGraphNode, kind: &ErasureActionKind) -> bool {
+    match (&node.object, kind) {
+        (_, ErasureActionKind::RetainMinimizedEvidence) => true,
+        (GovernedObjectRef::Entity(object), ErasureActionKind::DeleteEntity(entity)) => {
+            object == entity && node.relation == GovernanceRelation::Owned
+        }
+        (
+            GovernedObjectRef::Entity(object),
+            ErasureActionKind::PseudonymizeFields { entity, fields },
+        ) => {
+            object == entity
+                && !fields.is_empty()
+                && fields
+                    .iter()
+                    .all(|field| *field != 0 && node.fields.contains(field))
+                && fields.iter().collect::<BTreeSet<_>>().len() == fields.len()
+        }
+        (GovernedObjectRef::Blob(object), ErasureActionKind::RemoveBlob(blob))
+        | (GovernedObjectRef::GovernedCopy(object), ErasureActionKind::PurgeGovernedCopy(blob)) => {
+            object == blob && node.relation == GovernanceRelation::Owned
+        }
+        (GovernedObjectRef::Scope(object), ErasureActionKind::RevokeScope(scope)) => {
+            object == scope && node.relation == GovernanceRelation::Owned
+        }
+        (GovernedObjectRef::AuditEvent(_), ErasureActionKind::CompactAuditIdentity) => {
+            node.relation == GovernanceRelation::AuditOnly
+        }
+        _ => false,
     }
 }
 
@@ -728,9 +859,10 @@ impl GovernanceRegistry {
         if self.surfaces.len() >= MAX_SURFACES {
             return Err(GovernanceError::LimitExceeded);
         }
-        if surface.data_classes.is_empty() || self.surfaces.insert(surface.id, surface).is_some() {
+        if surface.data_classes.is_empty() || self.surfaces.contains_key(&surface.id) {
             return Err(GovernanceError::DuplicateSurface);
         }
+        self.surfaces.insert(surface.id, surface);
         Ok(())
     }
     #[must_use]
@@ -744,7 +876,21 @@ impl GovernanceRegistry {
     pub fn verify_coverage(&self, copies: &[GovernedCopyRef]) -> Result<(), GovernanceError> {
         for copy in copies {
             copy.verify()?;
-            if !self.surfaces.contains_key(&copy.surface) {
+            let surface = self
+                .surfaces
+                .get(&copy.surface)
+                .ok_or(GovernanceError::UnregisteredSurface)?;
+            let class = match copy.kind {
+                GovernedCopyKind::Snapshot => GovernedDataClass::Snapshot,
+                GovernedCopyKind::Blob => GovernedDataClass::Blob,
+                GovernedCopyKind::Export => GovernedDataClass::Export,
+                GovernedCopyKind::ReplayBundle => GovernedDataClass::ReplayArtifact,
+                GovernedCopyKind::ImportSource => GovernedDataClass::ImportArtifact,
+                GovernedCopyKind::RepairBundle => GovernedDataClass::RepairArtifact,
+                GovernedCopyKind::ColdArchive => GovernedDataClass::ColdArchive,
+                GovernedCopyKind::Backup => GovernedDataClass::Backup,
+            };
+            if !surface.data_classes.contains(&class) {
                 return Err(GovernanceError::UnregisteredSurface);
             }
         }
@@ -786,6 +932,13 @@ impl PurgeVerificationReport {
             .iter()
             .map(|item| (item.surface, item))
             .collect::<BTreeMap<_, _>>();
+        if required.is_empty() || required.len() > MAX_SURFACES || self.stores.len() > MAX_SURFACES
+        {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        if by_id.len() != self.stores.len() {
+            return Err(GovernanceError::DuplicateSurface);
+        }
         let mut partial = false;
         for surface in required {
             let Some(result) = by_id.get(surface) else {
@@ -803,6 +956,31 @@ impl PurgeVerificationReport {
         } else {
             GovernanceJobState::Completed
         })
+    }
+
+    /// Binds external retention verification to an approved plan and the registered
+    /// required surfaces. Missing evidence remains partial, and ambiguous or unrelated
+    /// evidence cannot authorize completion.
+    pub fn state_for_approved_plan(
+        &self,
+        plan: &PurgePlan,
+        registry: &GovernanceRegistry,
+    ) -> Result<GovernanceJobState, GovernanceError> {
+        if !plan.may_execute()
+            || self.purge_id != plan.purge_id
+            || !registry.required().is_subset(&plan.required_surfaces)
+            || plan
+                .required_surfaces
+                .iter()
+                .any(|surface| !registry.surfaces.contains_key(surface))
+            || self
+                .stores
+                .iter()
+                .any(|result| !registry.surfaces.contains_key(&result.surface))
+        {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        self.state(&plan.required_surfaces)
     }
 }
 
@@ -912,6 +1090,8 @@ pub enum GovernanceError {
     DuplicateAction,
     #[error("governance artifact format is unsupported")]
     UnsupportedFormat,
+    #[error("erasure decision does not match complete subject classification")]
+    ClassificationMismatch,
     #[error("governance artifact digest mismatch")]
     DigestMismatch,
     #[error("governance digest must be non-zero")]
