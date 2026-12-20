@@ -414,6 +414,21 @@ pub struct BoundSyncIdentity {
     pub binding_generation: u64,
 }
 
+/// Result of authenticating a high-entropy opaque bearer credential.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoundCredentialError {
+    Invalid,
+    Expired,
+    Revoked,
+    Unavailable,
+}
+
+/// Host credential backend. The bearer is borrowed solely for verification.
+#[async_trait]
+pub trait BoundCredentialVerifier: Send + Sync {
+    async fn verify_bearer(&self, bearer: &str) -> Result<BoundSyncIdentity, BoundCredentialError>;
+}
+
 /// Rechecks authoritative tenant and device admission after credential verification.
 #[async_trait]
 pub trait SyncBindingAuthorizer: Send + Sync {
