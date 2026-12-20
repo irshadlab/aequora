@@ -88,6 +88,16 @@ row version. Canonical Tx B and job claim transactions hold the shared fence thr
 commit. Database triggers fence blocked tenant ledger inserts and new leases, while
 committed operation replays retain their original results.
 
+Migration 75 reserves the deterministic OperationId for reviewed domain erasure before
+approval. The normal Tx B gate checks the approved stage, exact command digest,
+entity version, current classification, exact job causation and live worker lease while retaining the
+tenant governance lock. The completion receipt commits with the domain mutation,
+journal, ledger and audit evidence in the same transaction. Existing duplicate
+ledger replay precedes the new authorization gate, so later hold and lease changes
+do not erase an already committed result. `postgres_jobs` exercises unapproved,
+unclaimed, changed-payload, committed and duplicate attempts. External provider
+dispatch and receipt transactions grant no Tx A, Tx B or Tx C cursor authority.
+
 ## Failure and recovery evidence
 
 The Stoolap-to-PostgreSQL HTTP suite exercises an interrupted exchange after
