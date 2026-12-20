@@ -117,6 +117,245 @@ pub(super) async fn verify(
     Ok(())
 }
 
+pub(super) async fn verify_scope_generation(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_store_postgres::admin_store::DeviceRebootstrapRequest;
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let admitted = commit(authority, tenant, scope, 2)?;
+    let request = DeviceRebootstrapRequest {
+        tenant,
+        scope,
+        actor: admitted.actor_id,
+        device: admitted.device_id,
+        binding_generation: 1,
+    };
+    let second_device = DeviceId::new();
+    register_scope_devices(backend, request, second_device).await?;
+    backend.commit_operation(admitted.clone()).await?;
+    let old = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let admin = Arc::new(PostgresAdminStore::new(
+        backend.pool().clone(),
+        authority,
+        Runtime(Handle::current()),
+    ));
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = principal("scope-generation-admin", now);
+    actor.permissions.insert(PermissionId::ScopeManage);
+    actor.assurance = AssuranceLevel::HardwareBacked;
+    actor.tenant_scope = Some(tenant);
+    let generation = submit_scope_bump(admin.clone(), actor.clone(), tenant, scope, now).await?;
+    let store = aequora_store_postgres::PostgresStore::new(backend.clone());
+    assert_scope_pending(&store, tenant, request.device, scope, true).await?;
+    assert_scope_pending(&store, tenant, DeviceId::new(), scope, true).await?;
+    let mut blocked = commit(authority, tenant, scope, 2)?;
+    blocked.device_id = request.device;
+    blocked.actor_id = request.actor;
+    assert!(backend.commit_operation(blocked.clone()).await.is_err());
+    assert!(matches!(
+        backend.commit_operation(admitted).await?,
+        CommitOutcome::Duplicate(_)
+    ));
+    let fresh = backend
+        .create_snapshot_in_timeline(tenant, scope, &[], authority.authority_id, authority.epoch)
+        .await?;
+    confirm_scope_snapshot(admin.clone(), request, generation, old, fresh).await?;
+    assert_scope_pending(&store, tenant, request.device, scope, false).await?;
+    assert_scope_pending(&store, tenant, second_device, scope, true).await?;
+    assert_eq!(
+        aequora_store::ChangeJournal::scope_recovery_floor(&store, tenant, request.device, scope)
+            .await?,
+        Some(fresh.cursor)
+    );
+    verify_scope_receipt_corruption(backend, &store, request).await?;
+    assert!(backend.commit_operation(blocked).await.is_ok());
+    submit_scope_bump(admin, actor, tenant, scope, now).await?;
+    assert_scope_pending(&store, tenant, request.device, scope, true).await?;
+    assert_scope_pending(&store, tenant, request.device, SyncScopeId::new(), false).await?;
+    Ok(())
+}
+
+async fn verify_scope_receipt_corruption(
+    backend: &SqlxPostgresBackend,
+    store: &aequora_store_postgres::PostgresStore<SqlxPostgresBackend>,
+    request: aequora_store_postgres::admin_store::DeviceRebootstrapRequest,
+) -> TestResult {
+    let digest:Vec<u8>=sqlx::query_scalar("SELECT receipt_digest FROM aequora_scope_generation_installations WHERE tenant_id=$1 AND scope_id=$2 AND device_id=$3")
+        .bind(request.tenant.as_uuid()).bind(request.scope.as_uuid()).bind(request.device.as_uuid()).fetch_one(backend.pool()).await?;
+    sqlx::query("UPDATE aequora_scope_generation_installations SET receipt_digest=$4 WHERE tenant_id=$1 AND scope_id=$2 AND device_id=$3")
+        .bind(request.tenant.as_uuid()).bind(request.scope.as_uuid()).bind(request.device.as_uuid()).bind(vec![0u8;32]).execute(backend.pool()).await?;
+    assert!(
+        aequora_store::ChangeJournal::device_rebootstrap_pending(
+            store,
+            request.tenant,
+            request.device,
+            request.scope
+        )
+        .await
+        .is_err()
+    );
+    sqlx::query("UPDATE aequora_scope_generation_installations SET receipt_digest=$4 WHERE tenant_id=$1 AND scope_id=$2 AND device_id=$3")
+        .bind(request.tenant.as_uuid()).bind(request.scope.as_uuid()).bind(request.device.as_uuid()).bind(digest).execute(backend.pool()).await?;
+    Ok(())
+}
+
+async fn register_scope_devices(
+    backend: &SqlxPostgresBackend,
+    request: aequora_store_postgres::admin_store::DeviceRebootstrapRequest,
+    second_device: DeviceId,
+) -> TestResult {
+    use aequora_store_postgres::{PostgresDeviceRecord, PostgresDeviceStatus};
+    let tenant = request.tenant;
+    for (actor, device) in [
+        (request.actor, request.device),
+        (ActorId::new(), second_device),
+    ] {
+        backend
+            .upsert_device(&PostgresDeviceRecord {
+                tenant_id: tenant,
+                device_id: device,
+                actor_id: actor,
+                public_key: vec![1, 2, 3],
+                binding_generation: 1,
+                status: PostgresDeviceStatus::Active,
+                last_seen_unix_ms: 0,
+                last_ack_sequence: Sequence(0),
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+async fn assert_scope_pending(
+    store: &aequora_store_postgres::PostgresStore<SqlxPostgresBackend>,
+    tenant: TenantId,
+    device: DeviceId,
+    scope: SyncScopeId,
+    expected: bool,
+) -> TestResult {
+    assert_eq!(
+        aequora_store::ChangeJournal::device_rebootstrap_pending(store, tenant, device, scope)
+            .await?,
+        expected
+    );
+    Ok(())
+}
+
+async fn submit_scope_bump(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    actor: AdminPrincipal,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    now: u64,
+) -> TestResult<AdminOperationId> {
+    Ok(tokio::task::spawn_blocking(move || {
+        let mut reviewer = actor.clone();
+        reviewer.principal_id = "scope-generation-reviewer".into();
+        let service = AdminService::new(
+            admin.clone(),
+            Arc::new(InterruptAfterFence(admin.clone())),
+            admin.clone(),
+        );
+        let action = prepare(
+            &service,
+            new_action(
+                actor,
+                AdminCommand::BumpScopeGeneration {
+                    target: admin.scope_generation_target(tenant, scope)?,
+                },
+            ),
+            now,
+        )?;
+        let id = action.admin_operation_id;
+        assert_eq!(
+            service.submit(action, now)?.status,
+            AdminOperationStatus::AwaitingApproval
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            service.approve(id, &reviewer, now)
+        }));
+        match result {
+            Err(error) if error.is::<FenceCommitted>() => {}
+            Err(error) => std::panic::resume_unwind(error),
+            Ok(result) => {
+                result?;
+                panic!("expected interruption after scope bump");
+            }
+        }
+        assert_eq!(
+            admin
+                .recover_postgres_completion(id, &reviewer, now)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(id)
+    })
+    .await??)
+}
+
+async fn confirm_scope_snapshot(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    request: aequora_store_postgres::admin_store::DeviceRebootstrapRequest,
+    operation: AdminOperationId,
+    old: aequora_store::SnapshotDescriptor,
+    fresh: aequora_store::SnapshotDescriptor,
+) -> TestResult {
+    use aequora_authority::executor::AuthContext;
+    tokio::task::spawn_blocking(move || {
+        let auth = AuthContext {
+            actor_id: request.actor,
+            tenant_id: request.tenant,
+            device_id: request.device,
+        };
+        let requirement = admin
+            .scope_generation_requirement(request)?
+            .ok_or(AdminError::StoreContract)?;
+        assert_eq!(requirement.generation.get(), 2);
+        assert_eq!(requirement.operation, operation);
+        let old = aequora_protocol::SnapshotInstallationReceipt {
+            snapshot_id: old.snapshot_id,
+            cursor: old.cursor,
+        };
+        assert!(
+            admin
+                .confirm_scope_generation(operation, request, &auth, &old)
+                .is_err()
+        );
+        let fresh = aequora_protocol::SnapshotInstallationReceipt {
+            snapshot_id: fresh.snapshot_id,
+            cursor: fresh.cursor,
+        };
+        assert!(
+            admin
+                .confirm_scope_generation(
+                    operation,
+                    request,
+                    &AuthContext {
+                        device_id: DeviceId::new(),
+                        ..auth
+                    },
+                    &fresh
+                )
+                .is_err()
+        );
+        confirm_through_transport_sink(&admin, request, auth, fresh)?;
+        admin.confirm_scope_generation(operation, request, &auth, &fresh)?;
+        assert!(admin.scope_generation_requirement(request)?.is_none());
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    Ok(())
+}
+
 pub(super) async fn verify_device_rebootstrap(
     backend: &SqlxPostgresBackend,
     authority: AuthorityCommitContext,
@@ -278,13 +517,48 @@ async fn confirm_rebootstrap(
                 )
                 .is_err()
         );
-        admin.confirm_device_rebootstrap(operation, request, &auth, &receipt)?;
+        confirm_through_transport_sink(&admin, request, auth, receipt)?;
         admin.confirm_device_rebootstrap(operation, request, &auth, &receipt)?;
         assert!(admin.device_rebootstrap_requirement(request)?.is_none());
         Ok::<_, AdminError>(())
     })
     .await??;
     Ok(())
+}
+
+fn confirm_through_transport_sink(
+    admin: &Arc<PostgresAdminStore<Runtime>>,
+    request: aequora_store_postgres::admin_store::DeviceRebootstrapRequest,
+    auth: aequora_authority::executor::AuthContext,
+    receipt: aequora_protocol::SnapshotInstallationReceipt,
+) -> Result<(), AdminError> {
+    use aequora_authority::executor::{BoundSyncIdentity, SnapshotInstallationSink};
+    let sink = aequora_store_postgres::admin_store::PostgresInstallationSink::new(admin.clone());
+    let session = aequora_protocol::SessionMetadata {
+        session_id: aequora_types::SessionId::new(),
+        actor_id: auth.actor_id,
+        tenant_id: auth.tenant_id,
+        device_id: auth.device_id,
+        scope_id: request.scope,
+        partitions: Vec::new(),
+    };
+    let identity = BoundSyncIdentity {
+        auth,
+        binding_generation: request.binding_generation,
+    };
+    assert!(
+        sink.report_installation(
+            BoundSyncIdentity {
+                binding_generation: 0,
+                ..identity
+            },
+            &session,
+            receipt
+        )
+        .is_err()
+    );
+    sink.report_installation(identity, &session, receipt)?;
+    sink.report_installation(identity, &session, receipt)
 }
 
 pub(super) async fn verify_device_revocation(
@@ -861,6 +1135,84 @@ pub(super) async fn verify_selector_holds(
     )
     .await?;
     verify_time_range_hold(backend, admin, actor, reviewer, tenant, scope, now).await?;
+    verify_unclassified_holds(backend, authority).await?;
+    Ok(())
+}
+
+async fn verify_unclassified_holds(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_authority::governance::{DataSubjectRef, GovernedDataClass};
+    let (admin, actor, reviewer, now) = hold_admin_fixture(backend, authority)?;
+    for selector in [
+        HoldSelector::Subject(DataSubjectRef::Pseudonymous([19; 32])),
+        HoldSelector::DataClass(GovernedDataClass::AuthoritativeBusinessData),
+        HoldSelector::LegalMatter("case:".to_owned() + &"x".repeat(507)),
+        HoldSelector::Subject(DataSubjectRef::Custom(
+            "subject:".to_owned() + &"y".repeat(504),
+        )),
+    ] {
+        let tenant = TenantId::new();
+        let scope = SyncScopeId::new();
+        backend
+            .commit_operation(commit(authority, tenant, scope, 2)?)
+            .await?;
+        let snapshot = backend
+            .create_snapshot_in_timeline(
+                tenant,
+                scope,
+                &[],
+                authority.authority_id,
+                authority.epoch,
+            )
+            .await?;
+        let hold = LegalHoldId::new();
+        create_hold(
+            admin.clone(),
+            actor.clone(),
+            tenant,
+            hold,
+            selector.clone(),
+            now,
+        )
+        .await?;
+        assert_eq!(
+            backend.compact_journal(tenant, scope, Sequence(1)).await?,
+            0
+        );
+        reject_held_snapshot(
+            admin.clone(),
+            actor.clone(),
+            reviewer.clone(),
+            tenant,
+            snapshot.snapshot_id,
+            now,
+        )
+        .await?;
+        let copy = admin.clone();
+        tokio::task::spawn_blocking(move || {
+            assert!(
+                copy.legal_hold_selector_target(tenant, hold, &HoldSelector::Tenant, true)
+                    .is_err()
+            );
+        })
+        .await?;
+        release_hold(
+            admin.clone(),
+            actor.clone(),
+            reviewer.clone(),
+            tenant,
+            hold,
+            selector,
+            now,
+        )
+        .await?;
+        assert_eq!(
+            backend.compact_journal(tenant, scope, Sequence(1)).await?,
+            1
+        );
+    }
     Ok(())
 }
 
