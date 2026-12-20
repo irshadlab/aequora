@@ -62,7 +62,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 15: Cryptographic Integrity, Key Management, Signed Artifacts, and E2E Payload Protection](15-cryptographic-integrity-key-management-e2e.md)**  
   Zero-knowledge payload encryption, envelope encryption, asymmetric key rotation, and signed transaction envelopes. [Implementation evidence and remaining integrations](../docs/cryptographic-integrity-key-management-e2e-completion.md).
 - **[Part 16: Authority Failover, Timeline Epochs, Fork Detection, and Disaster Promotion](16-authority-failover-timeline-epochs-fork-detection.md)**  
-  Authoritative epoch transitions, split-brain fork prevention, automated promotion protocols, and quorum fencing.
+  Authoritative epoch transitions, split-brain fork prevention, automated promotion protocols, and quorum fencing. [Implementation evidence and remaining integrations](../docs/authority-failover-timeline-epochs-fork-detection-completion.md).
 
 ---
 
