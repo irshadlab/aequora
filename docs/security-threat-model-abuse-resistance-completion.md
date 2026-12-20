@@ -42,7 +42,7 @@ identity policy and live session management remain host integration.
 
 The sync identity bridge rejects verification-only devices. The PostgreSQL registered
 identity query combines current binding and tenant suspension checks for authenticated
-host credentials. Deployed credential verification and session enforcement remain open.
+host credentials. The recovery-enabled Axum router checks authenticated binding generation and tenant status through `SyncBindingAuthorizer` before admitting requests. Deployed credential verification and session enforcement remain open.
 
 ## Verification record
 
