@@ -517,6 +517,19 @@ drain with actual graceful TCP shutdown. `destroy_verified_key` verifies
 provider request and receipt identity; durable key admin execution and
 external key custody remain open.
 
+### Reviewed erasure, key and export execution
+
+Migrations 71–75 add historical subject coverage, snapshot export custody,
+external identity bindings, promotion host receipts and reviewed governance
+work. `reviewed_governance_target` stores exact staged work and normal
+independent approval enqueues a durable job. Domain erasure authorizes its
+exact classified command within Tx B and commits a completion receipt with
+the ledger. External work commits a provider attempt before I/O and verifies
+an exact provider receipt under the current job lease. Earlier provider attempts can be paged for lookup-only recovery. The HTTPS identity,
+broker and external-governance gateway adapters and Tokio worker host are
+available. Actual domain command handlers, current physical provider fencing,
+credential custody, external retention and production integration remain open.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
