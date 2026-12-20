@@ -883,6 +883,16 @@ pub trait ChangeJournal: Send + Sync {
         scope: SyncScopeId,
     ) -> Result<Sequence, StoreError>;
 
+    /// Installed snapshot boundary for a reviewed scope generation, when available.
+    async fn scope_recovery_floor(
+        &self,
+        _tenant: TenantId,
+        _device: aequora_types::DeviceId,
+        _scope: SyncScopeId,
+    ) -> Result<Option<Cursor>, StoreError> {
+        Ok(None)
+    }
+
     /// Whether a durable reviewed recovery fence requires a device to bootstrap.
     async fn device_rebootstrap_pending(
         &self,
