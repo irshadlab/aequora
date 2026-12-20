@@ -412,6 +412,18 @@ admin completion without calling the repair again. The repair leaves the cursor 
 a repair write, interrupted admin completion, and exact replay without an object read
 (`AEQ-INV-FEED002` and `AEQ-INV-FEED005`).
 
+## Fenced broker gateway and worker
+
+`HttpFencedBrokerGateway` implements the existing `FencedBrokerAdapter`
+over a bounded, nonredirecting HTTPS gateway. Publication responses must
+echo the exact attempt and acknowledge every event durably. A non-delivery
+proof must bind that attempt and a nonempty provider evidence ID.
+`run_fenced_ordered_broker_worker` stops on ambiguous delivery without
+advancing another position or implicitly retrying. The PostgreSQL feed
+regression exercises ambiguous dispatch via the worker. Actual broker-side
+permanent fencing, provider credentials and throughput evidence remain
+deployment qualification.
+
 ## Remaining / Left & Environment Gates
 
 PostgreSQL admin recovery verifies the original reviewed target using the committed snapshot,
