@@ -11,6 +11,10 @@ use reqwest::{Client, ClientBuilder, Response, StatusCode, Url, redirect};
 use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 
+pub mod broker_gateway;
+pub mod governance_gateway;
+pub mod identity_introspection;
+
 /// Primary synchronization media type.
 pub const POSTCARD_CONTENT_TYPE: &str = "application/vnd.aequora.postcard";
 
