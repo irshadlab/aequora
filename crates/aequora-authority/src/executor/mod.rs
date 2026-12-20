@@ -407,6 +407,36 @@ pub trait ScopeAuthorizer: Send + Sync {
     ) -> Result<(), ExecutionError>;
 }
 
+/// Identity produced by a credential verifier, including the exact device binding generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BoundSyncIdentity {
+    pub auth: AuthContext,
+    pub binding_generation: u64,
+}
+
+/// Rechecks authoritative tenant and device admission after credential verification.
+#[async_trait]
+pub trait SyncBindingAuthorizer: Send + Sync {
+    async fn binding_is_allowed(
+        &self,
+        identity: BoundSyncIdentity,
+    ) -> Result<bool, crate::admin::AdminError>;
+}
+
+/// Receives installation evidence after current scope authorization and credential verification.
+pub trait SnapshotInstallationSink: Send + Sync {
+    /// Called on a blocking execution boundary.
+    ///
+    /// # Errors
+    /// Rejects unavailable storage or invalid, stale or unauthorized evidence.
+    fn report_installation(
+        &self,
+        identity: BoundSyncIdentity,
+        session: &SessionMetadata,
+        receipt: aequora_protocol::SnapshotInstallationReceipt,
+    ) -> Result<(), crate::admin::AdminError>;
+}
+
 /// Pure adapter that upgrades one supported historical payload directly to the handler's
 /// current schema. Database migrations remain separate.
 pub trait PayloadMigrator: Send + Sync {
