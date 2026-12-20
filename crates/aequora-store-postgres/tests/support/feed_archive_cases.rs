@@ -813,7 +813,14 @@ async fn verify_ordered_retry(
     let broker = FencedBroker::default();
     assert_eq!(
         store
-            .publish_next_fenced_ordered_broker_outbox(tenant, consumer, destination, &broker)
+            .run_fenced_ordered_broker_worker(
+                tenant,
+                consumer,
+                destination,
+                &broker,
+                || std::future::ready(true),
+                |_| panic!("unexpected publication")
+            )
             .await,
         Err(FeedError::StoreUnavailable)
     );
