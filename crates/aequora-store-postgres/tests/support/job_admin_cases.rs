@@ -1086,3 +1086,358 @@ async fn verify_integrity_handler(
     );
     Ok(())
 }
+
+pub(super) async fn verify_reviewed_governance_work(
+    backend: &SqlxPostgresBackend,
+    jobs: &PostgresJobStore,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    verify_domain_erasure(backend, jobs, authority).await?;
+    verify_external_governance(backend, jobs, authority).await
+}
+
+async fn approve_governance(
+    admin: Arc<PostgresAdminStore<Runtime>>,
+    spec: aequora_store_postgres::admin_store::GovernanceWorkSpec,
+    tenant: TenantId,
+    now: u64,
+) -> TestResult<(AdminOperationId, JobId, AdminPrincipal)> {
+    use aequora_authority::admin::PlanReference;
+    use aequora_store_postgres::admin_store::GovernanceWork;
+    Ok(tokio::task::spawn_blocking(move || {
+        let mut actor = job_admin(tenant, now);
+        actor
+            .permissions
+            .extend([PermissionId::GovernanceExecute, PermissionId::CryptoDestroy]);
+        let mut reviewer = actor.clone();
+        reviewer.principal_id = "governance-reviewer".into();
+        let target = admin.reviewed_governance_target(&spec)?;
+        let command = if matches!(&spec.work, GovernanceWork::DestroyKey(_)) {
+            AdminCommand::DestroyKey { target }
+        } else {
+            AdminCommand::ExecuteGovernancePlan { target }
+        };
+        let service = AdminService::new(admin.clone(), admin.clone(), admin.clone());
+        let mut request = action(&actor, command);
+        let plan = service.plan(&actor, &request.command, now)?;
+        request.plan = Some(PlanReference {
+            plan_id: plan.plan_id,
+            action_digest: plan.action_digest,
+        });
+        let id = request.admin_operation_id;
+        assert_eq!(
+            service.submit(request, now)?.status,
+            AdminOperationStatus::AwaitingApproval
+        );
+        let accepted = service.approve(id, &reviewer, now)?;
+        assert_eq!(accepted.status, AdminOperationStatus::Executing);
+        Ok::<_, AdminError>((id, accepted.job_id.ok_or(AdminError::StoreContract)?, actor))
+    })
+    .await??)
+}
+
+async fn verify_domain_erasure(
+    backend: &SqlxPostgresBackend,
+    jobs: &PostgresJobStore,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_store_postgres::admin_store::GovernanceWorkReceipt;
+    let (mut commit, spec) = domain_erasure_fixture(backend, authority).await?;
+    let tenant = commit.tenant_id;
+    let admin = Arc::new(
+        PostgresAdminStore::new(
+            backend.pool().clone(),
+            authority,
+            Runtime(Handle::current()),
+        )
+        .with_job_registry(job_registry(1)?),
+    );
+    let stage_admin = admin.clone();
+    let stage_spec = spec.clone();
+    tokio::task::spawn_blocking(move || stage_admin.reviewed_governance_target(&stage_spec))
+        .await??;
+    assert!(backend.commit_operation(commit.clone()).await.is_err());
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let (operation, job, actor) =
+        approve_governance(admin.clone(), spec.clone(), tenant, now).await?;
+    commit.operation_lineage.caused_by = Some(LineageRef::Job(job));
+    assert!(backend.commit_operation(commit.clone()).await.is_err());
+    let mut request = claim_request(WorkerId::new(), 1)?;
+    request.supported_kinds = [spec.job_kind].into();
+    let claim = jobs.claim_ready(request).await?.remove(0);
+    assert_eq!(claim.job.job_id, job);
+    let lease = update(&claim);
+    let dispatch = admin.clone();
+    let checked =
+        tokio::task::spawn_blocking(move || dispatch.reviewed_governance_dispatch(lease)).await??;
+    assert_eq!(checked, spec);
+    let mut wrong = commit.clone();
+    wrong.command_digest = [7; 32];
+    assert!(backend.commit_operation(wrong).await.is_err());
+    assert!(matches!(
+        backend.commit_operation(commit.clone()).await?,
+        CommitOutcome::Applied(_)
+    ));
+    assert!(matches!(
+        backend.commit_operation(commit).await?,
+        CommitOutcome::Duplicate(_)
+    ));
+    let confirm = admin.clone();
+    tokio::task::spawn_blocking(move || {
+        confirm.confirm_reviewed_governance(lease, &GovernanceWorkReceipt::DomainErasure)
+    })
+    .await??;
+    jobs.finish(lease, JobRunOutcome::Completed { result: None })
+        .await?;
+    tokio::task::spawn_blocking(move || admin.recover_postgres_completion(operation, &actor, now))
+        .await??;
+    Ok(())
+}
+
+async fn domain_erasure_fixture(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+) -> TestResult<(
+    CommitOperation,
+    aequora_store_postgres::admin_store::GovernanceWorkSpec,
+)> {
+    use aequora_authority::governance::*;
+    use aequora_store_postgres::{
+        admin_store::{DomainErasureBinding, GovernanceWork, GovernanceWorkSpec},
+        governance::SubjectClassification,
+    };
+    let tenant = TenantId::new();
+    let scope = SyncScopeId::new();
+    let entity = EntityRef {
+        entity_type: EntityType::new(1)?,
+        entity_id: EntityId::new(),
+    };
+    let payload = vec![1, 2, 3];
+    let mut commit = CommitOperation {
+        authority: Some(authority),
+        operation_id: OperationId::new(),
+        event_id: EventId::new(),
+        operation_lineage: LineageContext::root(),
+        actor_id: ActorId::new(),
+        device_id: DeviceId::new(),
+        operation_kind: 1,
+        tenant_id: tenant,
+        scope_id: scope,
+        entity,
+        expected_version: None,
+        next_version: EntityVersion::INITIAL,
+        change_kind: ChangeKind::Upsert,
+        command_digest: *blake3::hash(&payload).as_bytes(),
+        payload,
+        timestamp: HybridTimestamp {
+            physical_ms: 1,
+            logical: 0,
+            node: NodeId::new(),
+        },
+    };
+    backend.commit_operation(commit.clone()).await?;
+    let graph = DataSubjectGraph {
+        subject: DataSubjectRef::Principal(commit.actor_id),
+        nodes: vec![SubjectGraphNode {
+            object: GovernedObjectRef::Entity(entity),
+            relation: GovernanceRelation::Owned,
+            retention_class: RetentionClassId::new(1)?,
+            fields: vec![],
+        }],
+    };
+    backend
+        .publish_subject_classification(
+            tenant,
+            &SubjectClassification {
+                generation: 1,
+                graph: graph.clone(),
+            },
+        )
+        .await?;
+    let plan = ErasurePlan::from_subject_graph(
+        SubjectErasureRequest {
+            request_id: ErasureRequestId::new(),
+            tenant_id: tenant,
+            policy_version: RetentionPolicyVersion::new(1)?,
+            correlation_id: commit.operation_lineage.correlation_id,
+            classification_generation: GovernancePolicyGeneration::new(1)?,
+        },
+        &graph,
+        vec![SubjectErasureDecision {
+            object: GovernedObjectRef::Entity(entity),
+            action: ErasureActionKind::DeleteEntity(entity),
+        }],
+        vec![],
+    )?;
+    let binding = DomainErasureBinding {
+        action_id: plan.actions[0].action_id,
+        plan,
+        classification_generation: 1,
+        entity,
+        expected_version: EntityVersion::INITIAL,
+        actor: commit.actor_id,
+        device: commit.device_id,
+        scope,
+        operation_kind: 1,
+        command_digest: *blake3::hash(b"delete").as_bytes(),
+    };
+    commit.operation_id = binding.operation_id();
+    commit.event_id = EventId::new();
+    commit.expected_version = Some(EntityVersion::INITIAL);
+    commit.next_version = EntityVersion::INITIAL.checked_next().ok_or("version")?;
+    commit.change_kind = ChangeKind::Tombstone;
+    commit.command_digest = binding.command_digest;
+    commit.payload = vec![];
+    let spec = GovernanceWorkSpec {
+        work: GovernanceWork::DomainErasure(binding),
+        job_kind: JobKind::new(3)?,
+        job_version: JobPayloadSchemaVersion::new(1)?,
+        retention_class: 1,
+    };
+    Ok((commit, spec))
+}
+
+async fn verify_external_governance(
+    backend: &SqlxPostgresBackend,
+    jobs: &PostgresJobStore,
+    authority: AuthorityCommitContext,
+) -> TestResult {
+    use aequora_authority::governance::*;
+    use aequora_store_postgres::admin_store::{GovernanceWorkReceipt, GovernanceWorkSpec};
+    let tenant = TenantId::new();
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    for (work, receipt) in external_governance_fixture(tenant, now)? {
+        let admin = Arc::new(
+            PostgresAdminStore::new(
+                backend.pool().clone(),
+                authority,
+                Runtime(Handle::current()),
+            )
+            .with_job_registry(job_registry(1)?),
+        );
+        let spec = GovernanceWorkSpec {
+            work,
+            job_kind: JobKind::new(2)?,
+            job_version: JobPayloadSchemaVersion::new(1)?,
+            retention_class: 1,
+        };
+        let (operation, job, actor) =
+            approve_governance(admin.clone(), spec.clone(), tenant, now).await?;
+        let mut request = claim_request(WorkerId::new(), 1)?;
+        request.supported_kinds = [spec.job_kind].into();
+        let claim = jobs.claim_ready(request).await?.remove(0);
+        assert_eq!(claim.job.job_id, job);
+        let lease = update(&claim);
+        let confirm = admin.clone();
+        tokio::task::spawn_blocking(move || {
+            assert_eq!(confirm.reviewed_governance_dispatch(lease)?, spec);
+            assert!(
+                confirm
+                    .confirm_reviewed_governance(lease, &GovernanceWorkReceipt::DomainErasure)
+                    .is_err()
+            );
+            let dispatch = confirm.reviewed_external_governance_dispatch(lease)?;
+            assert_eq!(
+                confirm.reviewed_external_governance_attempts(lease, None, 10)?,
+                vec![dispatch.clone()]
+            );
+            let original = ExternalGovernanceReceipt {
+                dispatch_digest: dispatch.digest().map_err(|_| AdminError::StoreContract)?,
+                evidence_digest: [9; 32],
+                result: receipt,
+            };
+            let wrong = GovernanceWorkReceipt::External(ExternalGovernanceReceipt {
+                dispatch_digest: [0; 32],
+                ..original.clone()
+            });
+            assert!(confirm.confirm_reviewed_governance(lease, &wrong).is_err());
+            let receipt = GovernanceWorkReceipt::External(original);
+            confirm.confirm_reviewed_governance(lease, &receipt)?;
+            confirm.confirm_reviewed_governance(lease, &receipt)
+        })
+        .await??;
+        jobs.finish(lease, JobRunOutcome::Completed { result: None })
+            .await?;
+        tokio::task::spawn_blocking(move || {
+            admin.recover_postgres_completion(operation, &actor, now)
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+fn external_governance_fixture(
+    tenant: TenantId,
+    now: u64,
+) -> TestResult<
+    [(
+        aequora_store_postgres::admin_store::GovernanceWork,
+        aequora_authority::governance::ExternalGovernanceResult,
+    ); 2],
+> {
+    use aequora_authority::governance::*;
+    use aequora_store_postgres::admin_store::GovernanceWork;
+    let key = KeyDestructionRequest {
+        tenant_id: tenant,
+        key_id: TenantKeyId::new(),
+        requested_at: CryptoTimestamp(i64::try_from(now)?),
+        authorization_digest: CanonicalDigest([1; 32]),
+        evidence: KeyDestructionEvidence {
+            required_ciphertext_references: 0,
+            usable_backup_copies: 0,
+            usable_recovery_wraps: 0,
+            plaintext_caches: 0,
+            intentional_erasure_authorized: false,
+        },
+    };
+    let surface = StorageSurfaceId::new(1)?;
+    let purge = PurgePlan {
+        purge_id: PurgeId::new(),
+        tenant_id: tenant,
+        policy_version: RetentionPolicyVersion::new(1)?,
+        correlation_id: CorrelationId::new(),
+        administrative_audit_event_id: uuid::Uuid::now_v7(),
+        dry_run: false,
+        requested_by: ActorId::new(),
+        approved_by: Some(ActorId::new()),
+        approval: ApprovalState::Approved,
+        required_surfaces: [surface].into(),
+        actions_digest: [2; 32],
+    };
+    let report = PurgeVerificationReport {
+        purge_id: purge.purge_id,
+        completed_at_unix_ms: now,
+        stores: vec![StoreVerification {
+            surface,
+            outcome: SurfaceOutcome::Verified,
+            remaining_items: 0,
+            digest: [3; 32],
+        }],
+        retained_exceptions: 0,
+    };
+    let key_receipt = KeyDestructionReceipt {
+        tenant_id: tenant,
+        key_id: key.key_id,
+        destroyed_at: key.requested_at,
+        authorization_digest: key.authorization_digest,
+        decision: key.verify()?,
+    };
+    Ok([
+        (
+            GovernanceWork::DestroyKey(key),
+            ExternalGovernanceResult::DestroyKey(key_receipt),
+        ),
+        (
+            GovernanceWork::ExternalRetention(purge),
+            ExternalGovernanceResult::Retention(report),
+        ),
+    ])
+}
