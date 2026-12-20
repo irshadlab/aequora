@@ -683,6 +683,7 @@ mod tests {
                 .await
                 .is_err()
         );
+        verify_exchange_scope(&transport, &session, wrong_scope).await;
         fixture.allowed.store(false, Ordering::SeqCst);
         assert!(
             transport
@@ -692,6 +693,66 @@ mod tests {
         );
         assert_eq!(fixture.receipts.load(Ordering::SeqCst), 1);
         server.abort();
+    }
+
+    async fn verify_exchange_scope(
+        transport: &HttpTransport,
+        session: &SessionMetadata,
+        wrong_scope: SessionMetadata,
+    ) {
+        let request = SyncRequest {
+            protocol: ProtocolVersion::V1,
+            request_id: RequestId::new(),
+            session: session.clone(),
+            cursor: None,
+            operations: vec![],
+            limits: ClientLimits::default(),
+            capabilities: vec![],
+        };
+        assert!(transport.exchange(request.clone()).await.is_ok());
+        let mut denied = request;
+        denied.session = wrong_scope;
+        assert!(transport.exchange(denied).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn lifecycle_shutdown_closes_listener_and_connections() {
+        let (router, lifecycle) = aequora_axum::router_with_lifecycle(
+            Arc::new(EchoService),
+            aequora_axum::AxumConfig::new(65536),
+            Arc::new(aequora_observability::NoopObserver),
+            Arc::new(aequora_axum::ReadinessFn::new(|| async { true })),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let address = listener
+            .local_addr()
+            .unwrap_or_else(|error| panic!("{error}"));
+        let serving = tokio::spawn(aequora_axum::serve_with_lifecycle(
+            listener,
+            router,
+            lifecycle.clone(),
+            std::future::pending(),
+        ));
+        let client = Client::new();
+        let url = format!("http://{address}/sync/v1/health");
+        assert_eq!(
+            client
+                .get(&url)
+                .send()
+                .await
+                .unwrap_or_else(|error| panic!("{error}"))
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let _ = lifecycle.begin_draining();
+        tokio::time::timeout(Duration::from_secs(3), serving)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"))
+            .unwrap_or_else(|error| panic!("{error}"))
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(client.get(&url).send().await.is_err());
     }
 
     #[tokio::test]
