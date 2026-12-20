@@ -57,6 +57,18 @@ credential replay, rejected expiry, revocation and rebinding.
 Host secure token issuance, distribution/rotation, external identity
 provider integration and production session qualification remain.
 
+## External identity introspection
+
+Migration 73 persists digest-only external provider identity bindings with
+monotonic policy generation and exact active device and tenant checks.
+`ExternalBoundCredentialVerifier` composes a trusted provider with the
+PostgreSQL resolver. `HttpIdentityIntrospector` uses a nonredirecting HTTPS
+token introspection endpoint and requires the expected issuer/audience,
+subject, provider-authenticated device binding and unexpired token. The
+recovery-enabled Axum router uses the same generation-aware admission.
+The `postgres_feed` suite verifies external binding publication, revocation, expired assertions and audience mismatch; the HTTP introspection unit tests reject invalid or incomplete claims. Concrete issuer credentials, secure provisioning and real session
+qualification remain deployment gates.
+
 ## Verification record
 
 Verified on 2026-08-29 from the final working tree:
