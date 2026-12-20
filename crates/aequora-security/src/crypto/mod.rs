@@ -38,6 +38,7 @@ pub use key::{
     KeyDestructionEvidence, KeyDestructionReceipt, KeyDestructionRequest, KeyIdentity,
     KeyLifecycleEvent, KeyLifecycleEventKind, KeyPurpose, KeyReference, KeyReferenceIndex,
     KeyStatus, PublicKeyBytes, RootKeyId, SignatureBytes, SigningKeyId, TenantKeyId,
+    destroy_verified_key,
 };
 pub use operation::{
     DeviceKeyRegistry, SignedOperation, sign_operation, verify_operation_signature,
