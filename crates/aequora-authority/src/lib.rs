@@ -12,6 +12,7 @@ pub mod governance;
 pub mod jobs;
 pub mod migration;
 pub mod performance;
+pub mod promotion_control;
 pub mod replay;
 pub mod side_effects;
 pub mod validator;
@@ -340,7 +341,7 @@ impl AuthorityTransitionManifest {
 }
 
 /// Result of a successful promotion state transition.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PromotionOutcome {
     pub state: AuthorityState,
     pub transition: AuthorityTransitionManifest,
