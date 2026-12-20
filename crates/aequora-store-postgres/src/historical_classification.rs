@@ -49,6 +49,20 @@ pub struct SnapshotClassificationBoundary {
     pub publication_root: [u8; 32],
 }
 
+/// A bounded scan advances by the last source artifact inspected, including covered artifacts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClassificationScan<T, Cursor> {
+    pub uncovered: Vec<T>,
+    pub last_scanned: Option<Cursor>,
+}
+
+/// A published historical snapshot may predate durable publication roots.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UncoveredSnapshot {
+    pub snapshot: SnapshotId,
+    pub publication_root: Option<[u8; 32]>,
+}
+
 fn selectors(subjects: &[DataSubjectRef]) -> Result<Vec<Vec<u8>>, StoreError> {
     if subjects.len() > 4096 {
         return Err(StoreError::permanent("subject coverage exceeds bound"));
@@ -89,6 +103,87 @@ async fn advance_revision(
 }
 
 impl SqlxPostgresBackend {
+    /// Locates uncovered retained journal artifacts in one scope, inspecting at most `limit`
+    /// source events. A cursor is only a scan position and never advances a consumer cursor.
+    ///
+    /// # Errors
+    /// Rejects invalid scan limits and corrupt source identifiers or digests.
+    pub async fn scan_journal_classification_gaps(
+        &self,
+        tenant: TenantId,
+        scope: SyncScopeId,
+        after: Sequence,
+        limit: u16,
+    ) -> Result<ClassificationScan<JournalClassificationBoundary, Sequence>, StoreError> {
+        if limit == 0 || limit > 512 {
+            return Err(StoreError::permanent("invalid classification scan limit"));
+        }
+        let rows: Vec<(i64, uuid::Uuid, Vec<u8>, bool)> = sqlx::query_as("SELECT e.sequence,e.event_id,sha256(e.payload),EXISTS(SELECT 1 FROM aequora_journal_subject_coverage c WHERE c.tenant_id=e.tenant_id AND c.scope_id=e.scope_id AND c.sequence=e.sequence AND c.event_id=e.event_id AND c.payload_sha256=sha256(e.payload) AND c.subjects_digest=aequora_subject_coverage_digest(c.subjects)) FROM aequora_sync_events e WHERE e.tenant_id=$1 AND e.scope_id=$2 AND e.sequence>$3 ORDER BY e.sequence LIMIT $4")
+            .bind(tenant.as_uuid()).bind(scope.as_uuid()).bind(to_i64(after.0,"classification cursor")?).bind(i64::from(limit)).fetch_all(self.pool()).await.map_err(postgres_error)?;
+        let mut result = ClassificationScan {
+            uncovered: Vec::new(),
+            last_scanned: None,
+        };
+        for (sequence, event, digest, covered) in rows {
+            let sequence = Sequence(
+                u64::try_from(sequence)
+                    .map_err(|_| StoreError::permanent("invalid classification sequence"))?,
+            );
+            result.last_scanned = Some(sequence);
+            if !covered {
+                result.uncovered.push(JournalClassificationBoundary {
+                    tenant,
+                    scope,
+                    sequence,
+                    event: EventId::from_uuid(event),
+                    payload_sha256: digest
+                        .try_into()
+                        .map_err(|_| StoreError::permanent("invalid journal payload digest"))?,
+                });
+            }
+        }
+        Ok(result)
+    }
+
+    /// Locates published snapshots lacking complete matching classification evidence. Missing
+    /// publication roots are surfaced explicitly; classification cannot certify their content.
+    ///
+    /// # Errors
+    /// Rejects invalid bounds and corrupt source roots.
+    pub async fn scan_snapshot_classification_gaps(
+        &self,
+        tenant: TenantId,
+        after: Option<SnapshotId>,
+        limit: u16,
+    ) -> Result<ClassificationScan<UncoveredSnapshot, SnapshotId>, StoreError> {
+        if limit == 0 || limit > 128 {
+            return Err(StoreError::permanent("invalid classification scan limit"));
+        }
+        let rows: Vec<(uuid::Uuid, Option<Vec<u8>>, bool)> = sqlx::query_as("SELECT s.snapshot_id,r.root,EXISTS(SELECT 1 FROM aequora_snapshot_subject_coverage c WHERE c.tenant_id=s.tenant_id AND c.snapshot_id=s.snapshot_id AND c.publication_root=r.root AND c.subjects_digest=aequora_subject_coverage_digest(c.subjects)) FROM aequora_snapshots s LEFT JOIN aequora_snapshot_publication_roots r USING(tenant_id,snapshot_id) WHERE s.tenant_id=$1 AND s.publication_status='published' AND ($2::uuid IS NULL OR s.snapshot_id>$2) ORDER BY s.snapshot_id LIMIT $3")
+            .bind(tenant.as_uuid()).bind(after.map(SnapshotId::as_uuid)).bind(i64::from(limit)).fetch_all(self.pool()).await.map_err(postgres_error)?;
+        let mut result = ClassificationScan {
+            uncovered: Vec::new(),
+            last_scanned: None,
+        };
+        for (id, root, covered) in rows {
+            let snapshot = SnapshotId::from_uuid(id);
+            result.last_scanned = Some(snapshot);
+            if !covered {
+                result.uncovered.push(UncoveredSnapshot {
+                    snapshot,
+                    publication_root: root
+                        .map(|digest| {
+                            digest.try_into().map_err(|_| {
+                                StoreError::permanent("invalid snapshot publication root")
+                            })
+                        })
+                        .transpose()?,
+                });
+            }
+        }
+        Ok(result)
+    }
+
     /// Records a trusted classifier's complete subject set for one retained journal event.
     /// The empty set asserts positively that the entire source artifact contains no subject.
     /// No classification is inferred. Exact replay is accepted; changed evidence is rejected.
