@@ -1183,6 +1183,14 @@ async fn verify_historical_subject_coverage(
     .bind(snapshot.snapshot_id.as_uuid())
     .fetch_one(backend.pool())
     .await?;
+    let gaps = backend
+        .scan_snapshot_classification_gaps(tenant, None, 128)
+        .await?;
+    assert!(
+        gaps.uncovered
+            .iter()
+            .any(|gap| gap.snapshot == snapshot.snapshot_id)
+    );
     backend
         .publish_snapshot_subject_coverage(
             SnapshotClassificationBoundary {
@@ -1193,6 +1201,15 @@ async fn verify_historical_subject_coverage(
             std::slice::from_ref(&subject),
         )
         .await?;
+    let gaps = backend
+        .scan_snapshot_classification_gaps(tenant, None, 128)
+        .await?;
+    assert!(
+        !gaps
+            .uncovered
+            .iter()
+            .any(|gap| gap.snapshot == snapshot.snapshot_id)
+    );
     reject_held_snapshot(
         admin.clone(),
         actor.clone(),
@@ -1336,6 +1353,11 @@ async fn verify_journal_subject_classification(
         event: first.event_id,
         payload_sha256: digest.try_into().map_err(|_| "digest")?,
     };
+    let gaps = backend
+        .scan_journal_classification_gaps(tenant, scope, Sequence(0), 1)
+        .await?;
+    assert_eq!(gaps.uncovered, vec![boundary]);
+    assert_eq!(gaps.last_scanned, Some(Sequence(1)));
     assert!(
         backend
             .publish_journal_subject_coverage(
@@ -1360,6 +1382,21 @@ async fn verify_journal_subject_classification(
             .await
             .is_err()
     );
+    let covered = backend
+        .scan_journal_classification_gaps(tenant, scope, Sequence(0), 1)
+        .await?;
+    assert_eq!(covered.uncovered, []);
+    assert_eq!(covered.last_scanned, Some(Sequence(1)));
+    let next = backend
+        .scan_journal_classification_gaps(
+            tenant,
+            scope,
+            covered.last_scanned.ok_or("missing cursor")?,
+            1,
+        )
+        .await?;
+    assert_eq!(next.uncovered.len(), 1);
+    assert_eq!(next.uncovered[0].event, second.event_id);
     let digest:Vec<u8>=sqlx::query_scalar("SELECT sha256(payload) FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND sequence=2").bind(tenant.as_uuid()).bind(scope.as_uuid()).fetch_one(backend.pool()).await?;
     backend
         .publish_journal_subject_coverage(
