@@ -530,6 +530,16 @@ broker and external-governance gateway adapters and Tokio worker host are
 available. Actual domain command handlers, current physical provider fencing,
 credential custody, external retention and production integration remain open.
 
+The reviewed governance executor now supports `RotateKey` and `RevokeKey`
+with independent review, exact signing-key transition metadata, distinct
+permissions and durable provider receipts. `recover_reviewed_domain_erasure`
+verifies committed Tx B evidence directly. `run_reviewed_external_governance`
+and `poll_reviewed_external_governance_once` reconcile lost replies through
+lookup-only provider calls and use the existing exact administrative completion
+verifier. The `postgres_jobs` live test covers rotation, revocation, retention,
+destruction, mapping validation and fenced recovery (`AEQ-INV-ADMIN001`–`ADMIN009`).
+Concrete domain handlers and encryption-key rewrapping remain. The portable promotion host does not yet implement `PromoteAuthority` and `ForcePromoteAuthority` within the normal admin service, and `CreateIncidentBundle` still needs durable custody execution and recovery verification. Provider qualification and deployed worker polling remain open.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
