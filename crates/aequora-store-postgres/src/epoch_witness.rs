@@ -2,8 +2,8 @@
 
 use crate::{SqlxPostgresBackend, authority_state_from_row, postgres_error, to_i64};
 use aequora_authority::{
-    AuthorityController, AuthorityError, AuthorityPromotionPlan, AuthorityRuntimeMode,
-    AuthorityState, ExternalEpochRegistry, InMemoryEpochRegistry, PromotionClass, PromotionOutcome,
+    AuthorityController, AuthorityError, AuthorityRuntimeMode, AuthorityState,
+    ExternalEpochRegistry, InMemoryEpochRegistry, PromotionClass, PromotionOutcome,
     RecoveryVerification,
 };
 use aequora_store::StoreError;
@@ -209,13 +209,10 @@ async fn reserve_epoch(
     Ok(next)
 }
 
-/// Host-approved promotion input. Replay requires the original operation ID, baseline and plan.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PromotionApproval {
-    pub operation_id: OperationId,
-    pub expected_witness_epoch: AuthorityEpoch,
-    pub plan: AuthorityPromotionPlan,
-}
+pub use aequora_authority::promotion_control::{
+    PhysicalFenceReceipt, PromotionApproval, TrafficSwitchReceipt,
+};
+use aequora_authority::promotion_control::{PromotionControlProvider, TrafficSwitchRequest};
 
 /// Approval accepted by the restore-only entry point.
 pub type RestorePromotionApproval = PromotionApproval;
@@ -737,36 +734,6 @@ impl ExternalEpochRegistry for EpochView {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn expired_or_failed_observations_cannot_reset_the_high_watermark() -> Result<(), StoreError> {
-        let mut state = Observation::default();
-        let next = AuthorityEpoch::new(2).unwrap_or_else(|error| panic!("{error}"));
-        let start = Instant::now();
-        let age = Duration::from_secs(60);
-        state.record(Ok(next), start, age)?;
-        assert_eq!(state.current(start, age), Some(next));
-        assert_eq!(state.current(start + age, age), None);
-        assert!(
-            state
-                .record(Err(StoreError::transient("offline")), start, age)
-                .is_err()
-        );
-        assert!(
-            state
-                .record(Ok(AuthorityEpoch::INITIAL), start, age)
-                .is_err()
-        );
-        assert_eq!(state.current(start, age), None);
-        state.record(Ok(next), start, age)?;
-        assert_eq!(state.current(start, age), Some(next));
-        Ok(())
-    }
-}
-
 pub(crate) const MIGRATION_0074: &str = r"
 CREATE TABLE aequora_promotion_host_receipts(
  operation_id uuid PRIMARY KEY,
@@ -775,22 +742,6 @@ CREATE TABLE aequora_promotion_host_receipts(
  traffic_receipt bytea CHECK(traffic_receipt IS NULL OR octet_length(traffic_receipt)<=2048)
 );
 ";
-
-/// Secret-free proof of permanent exclusion of the exact previous writer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PhysicalFenceReceipt {
-    pub operation_id: OperationId,
-    pub previous: AuthorityState,
-    pub evidence_digest: [u8; 32],
-}
-
-/// Secret-free proof of a monotonic traffic route to the exact activated authority.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TrafficSwitchReceipt {
-    pub operation_id: OperationId,
-    pub serving: AuthorityState,
-    pub evidence_digest: [u8; 32],
-}
 
 /// Deployment-specific control-plane calls. Implementations must be idempotent for
 /// the exact approval; delayed route updates must never overwrite a newer writer fence.
@@ -812,6 +763,54 @@ pub trait PromotionHost: Send + Sync {
         operation_id: OperationId,
         serving: AuthorityState,
     ) -> Result<TrafficSwitchReceipt, StoreError>;
+}
+
+/// Adapts a qualified portable control-plane provider to PostgreSQL promotion orchestration.
+pub struct ProviderPromotionHost<P>(pub P);
+
+#[async_trait::async_trait]
+impl<P: PromotionControlProvider> PromotionHost for ProviderPromotionHost<P> {
+    async fn fence_previous_writer(
+        &self,
+        approval: PromotionApproval,
+    ) -> Result<PhysicalFenceReceipt, StoreError> {
+        self.0
+            .fence_previous_writer(approval)
+            .await
+            .map_err(|error| StoreError::transient(error.to_string()))
+    }
+    async fn verify_candidate(
+        &self,
+        outcome: PromotionOutcome,
+    ) -> Result<RecoveryVerification, StoreError> {
+        let receipt = self
+            .0
+            .verify_candidate(outcome)
+            .await
+            .map_err(|error| StoreError::transient(error.to_string()))?;
+        if receipt.candidate != outcome
+            || receipt.evidence_digest == [0; 32]
+            || !receipt.verification.is_complete()
+        {
+            return Err(StoreError::permanent(
+                "promotion candidate receipt did not prove recovery",
+            ));
+        }
+        Ok(receipt.verification)
+    }
+    async fn switch_traffic(
+        &self,
+        operation_id: OperationId,
+        serving: AuthorityState,
+    ) -> Result<TrafficSwitchReceipt, StoreError> {
+        self.0
+            .switch_traffic(TrafficSwitchRequest {
+                operation_id,
+                serving,
+            })
+            .await
+            .map_err(|error| StoreError::transient(error.to_string()))
+    }
 }
 
 /// Orchestrates physical fencing, witnessed candidate preparation, verified activation
@@ -939,4 +938,34 @@ async fn persist_physical_fence(
         return Err(StoreError::permanent("physical fence receipt conflicts"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_or_failed_observations_cannot_reset_the_high_watermark() -> Result<(), StoreError> {
+        let mut state = Observation::default();
+        let next = AuthorityEpoch::new(2).unwrap_or_else(|error| panic!("{error}"));
+        let start = Instant::now();
+        let age = Duration::from_secs(60);
+        state.record(Ok(next), start, age)?;
+        assert_eq!(state.current(start, age), Some(next));
+        assert_eq!(state.current(start + age, age), None);
+        assert!(
+            state
+                .record(Err(StoreError::transient("offline")), start, age)
+                .is_err()
+        );
+        assert!(
+            state
+                .record(Ok(AuthorityEpoch::INITIAL), start, age)
+                .is_err()
+        );
+        assert_eq!(state.current(start, age), None);
+        state.record(Ok(next), start, age)?;
+        assert_eq!(state.current(start, age), Some(next));
+        Ok(())
+    }
 }
