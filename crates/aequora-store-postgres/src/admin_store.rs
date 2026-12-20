@@ -62,7 +62,7 @@ pub use snapshot_build::SnapshotBuildRequest;
 pub(crate) use snapshot_expiry::MIGRATION_0056;
 mod tenant;
 pub(crate) use policy::{MIGRATION_0009, MIGRATION_0051};
-pub(crate) use snapshot::{MIGRATION_0055, record_snapshot_root};
+pub(crate) use snapshot::{MIGRATION_0055, record_snapshot_root, snapshot_root};
 pub use tenant::TenantAccessMode;
 pub(crate) use tenant::{MIGRATION_0054, current_tenant_access};
 
