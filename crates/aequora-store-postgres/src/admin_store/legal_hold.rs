@@ -83,7 +83,7 @@ pub(super) fn supports(command: &AdminCommand) -> bool {
     )
 }
 
-async fn lock_tenant(
+pub(crate) async fn lock_tenant(
     tx: &mut Transaction<'_, Postgres>,
     tenant: TenantId,
 ) -> Result<i64, sqlx::Error> {
@@ -111,7 +111,7 @@ pub(crate) async fn journal_hold_limit(
         .await
         .map_err(crate::postgres_error)?;
     let (active, tenant_wide): (bool, bool) = sqlx::query_as(
-        "SELECT COUNT(*)>0,COALESCE(bool_or(selector_kind IN ('tenant','subject','class','matter')),FALSE)
+        "SELECT COUNT(*)>0,COALESCE(bool_or(selector_kind IN ('tenant','class','matter')),FALSE)
          FROM aequora_admin_legal_holds WHERE tenant_id=$1 AND release_operation IS NULL",
     )
     .bind(tenant.as_uuid())
@@ -129,7 +129,10 @@ pub(crate) async fn journal_hold_limit(
          SELECT head.sequence,(SELECT MIN(e.sequence) FROM aequora_sync_events e WHERE e.tenant_id=$1 AND e.scope_id=$2 AND e.sequence<=head.sequence
            AND EXISTS(SELECT 1 FROM aequora_admin_legal_holds h WHERE h.tenant_id=e.tenant_id AND h.release_operation IS NULL AND
              ((h.selector_kind='entity' AND h.entity_type=e.entity_type AND h.entity_id=e.entity_id)
-              OR (h.selector_kind='time' AND (e.received_at_unix_ms IS NULL OR e.received_at_unix_ms BETWEEN h.from_ms AND h.through_ms)))))
+              OR (h.selector_kind='time' AND (e.received_at_unix_ms IS NULL OR e.received_at_unix_ms BETWEEN h.from_ms AND h.through_ms))
+              OR (h.selector_kind='subject' AND NOT EXISTS(SELECT 1 FROM aequora_journal_subject_coverage c
+                WHERE c.tenant_id=e.tenant_id AND c.scope_id=e.scope_id AND c.sequence=e.sequence AND c.event_id=e.event_id
+                  AND c.payload_sha256=sha256(e.payload) AND c.subjects_digest=aequora_subject_coverage_digest(c.subjects) AND NOT(h.selector_payload=ANY(c.subjects)))))))
          FROM head")
         .bind(tenant.as_uuid()).bind(scope.as_uuid()).fetch_one(&mut **tx).await.map_err(crate::postgres_error)?;
     Ok(Some(first_held.map_or(head, |sequence| {
@@ -147,10 +150,25 @@ pub(crate) async fn snapshot_hold_blocks(
     lock_tenant(tx, tenant)
         .await
         .map_err(crate::postgres_error)?;
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_admin_legal_holds h WHERE h.tenant_id=$1 AND h.release_operation IS NULL
-        AND (h.selector_kind IN ('tenant','time','subject','class','matter') OR EXISTS(SELECT 1 FROM aequora_snapshot_entities e
+    let blocked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_admin_legal_holds h WHERE h.tenant_id=$1 AND h.release_operation IS NULL
+        AND (h.selector_kind IN ('tenant','time','class','matter')
+          OR (h.selector_kind='subject' AND NOT EXISTS(SELECT 1 FROM aequora_snapshot_subject_coverage c
+             JOIN aequora_snapshot_publication_roots r USING(tenant_id,snapshot_id)
+             WHERE c.tenant_id=h.tenant_id AND c.snapshot_id=$2 AND c.publication_root=r.root AND c.subjects_digest=aequora_subject_coverage_digest(c.subjects) AND NOT(h.selector_payload=ANY(c.subjects))))
+          OR EXISTS(SELECT 1 FROM aequora_snapshot_entities e
             WHERE e.tenant_id=h.tenant_id AND e.snapshot_id=$2 AND e.entity_type=h.entity_type AND e.entity_id=h.entity_id)))")
-        .bind(tenant.as_uuid()).bind(snapshot.as_uuid()).fetch_one(&mut **tx).await.map_err(crate::postgres_error)
+        .bind(tenant.as_uuid()).bind(snapshot.as_uuid()).fetch_one(&mut **tx).await.map_err(crate::postgres_error)?;
+    if blocked {
+        return Ok(true);
+    }
+    // If the decision relied on complete subject coverage, verify the current
+    // immutable publication contents before permitting a destructive transition.
+    let root:Option<Vec<u8>>=sqlx::query_scalar("SELECT publication_root FROM aequora_snapshot_subject_coverage c WHERE c.tenant_id=$1 AND c.snapshot_id=$2 AND EXISTS(SELECT 1 FROM aequora_admin_legal_holds h WHERE h.tenant_id=c.tenant_id AND h.release_operation IS NULL AND h.selector_kind='subject')")
+        .bind(tenant.as_uuid()).bind(snapshot.as_uuid()).fetch_optional(&mut **tx).await.map_err(crate::postgres_error)?;
+    match root {
+        Some(root) => Ok(root.as_slice() != super::snapshot_root(tx, tenant, snapshot).await?),
+        None => Ok(false),
+    }
 }
 
 /// Returns the governance revision and whether an audit export containing the listed entities
