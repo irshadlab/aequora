@@ -114,22 +114,7 @@ pub enum RegistryError {
     CanonicalEncoding,
 }
 
-/// Key destruction or rotation safety failure.
-#[derive(Clone, Debug, Error, Eq, PartialEq)]
-pub enum KeyLifecycleError {
-    #[error("required ciphertext still depends on this key")]
-    RequiredCiphertextRemains,
-    #[error("a usable recovery or backup key copy remains")]
-    UsableKeyCopyRemains,
-    #[error("a plaintext cache remains")]
-    PlaintextCacheRemains,
-    #[error("key status transition is invalid")]
-    InvalidTransition,
-    #[error("key destruction authorization evidence is missing")]
-    AuthorizationEvidenceMissing,
-    #[error("key destruction receipt does not match authorized request")]
-    ReceiptMismatch,
-}
+pub use crate::key_lifecycle::KeyLifecycleError;
 
 /// Invalid use of an opaque client-managed payload.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
