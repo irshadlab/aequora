@@ -33,7 +33,7 @@ CREATE TABLE aequora_admin_snapshot_receipts (
 type Header = (Uuid, i64, Option<Uuid>, Option<i64>);
 type Entry = (i64, i32, Uuid, i64, Vec<u8>, bool);
 
-async fn snapshot_root(
+pub(crate) async fn snapshot_root(
     tx: &mut Transaction<'_, Postgres>,
     tenant: TenantId,
     snapshot: SnapshotId,
