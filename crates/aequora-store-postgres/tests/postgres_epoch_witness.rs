@@ -360,15 +360,16 @@ async fn verify_other_promotion_classes(
 struct SimulatedPromotionHost {
     invalid_fence: bool,
     invalid_switch: bool,
+    invalid_candidate: bool,
 }
 #[async_trait::async_trait]
-impl aequora_store_postgres::epoch_witness::PromotionHost for SimulatedPromotionHost {
+impl aequora_authority::promotion_control::PromotionControlProvider for SimulatedPromotionHost {
     async fn fence_previous_writer(
         &self,
         approval: PromotionApproval,
     ) -> Result<
         aequora_store_postgres::epoch_witness::PhysicalFenceReceipt,
-        aequora_store::StoreError,
+        aequora_authority::promotion_control::PromotionControlError,
     > {
         Ok(
             aequora_store_postgres::epoch_witness::PhysicalFenceReceipt {
@@ -380,22 +381,34 @@ impl aequora_store_postgres::epoch_witness::PromotionHost for SimulatedPromotion
     }
     async fn verify_candidate(
         &self,
-        _: aequora_authority::PromotionOutcome,
-    ) -> Result<RecoveryVerification, aequora_store::StoreError> {
-        Ok(recovery_verification())
+        candidate: aequora_authority::PromotionOutcome,
+    ) -> Result<
+        aequora_authority::promotion_control::CandidateVerificationReceipt,
+        aequora_authority::promotion_control::PromotionControlError,
+    > {
+        Ok(
+            aequora_authority::promotion_control::CandidateVerificationReceipt {
+                candidate,
+                verification: recovery_verification(),
+                evidence_digest: if self.invalid_candidate {
+                    [0; 32]
+                } else {
+                    [5; 32]
+                },
+            },
+        )
     }
     async fn switch_traffic(
         &self,
-        operation_id: OperationId,
-        serving: AuthorityState,
+        request: aequora_authority::promotion_control::TrafficSwitchRequest,
     ) -> Result<
         aequora_store_postgres::epoch_witness::TrafficSwitchReceipt,
-        aequora_store::StoreError,
+        aequora_authority::promotion_control::PromotionControlError,
     > {
         Ok(
             aequora_store_postgres::epoch_witness::TrafficSwitchReceipt {
-                operation_id,
-                serving,
+                operation_id: request.operation_id,
+                serving: request.serving,
                 evidence_digest: if self.invalid_switch {
                     [0; 32]
                 } else {
@@ -411,17 +424,18 @@ async fn verify_host_orchestration(
     approval: PromotionApproval,
     activated_at: u64,
 ) -> Result<AuthorityState, Box<dyn std::error::Error>> {
-    use aequora_store_postgres::epoch_witness::orchestrate_promotion;
+    use aequora_store_postgres::epoch_witness::{ProviderPromotionHost, orchestrate_promotion};
     assert!(
         orchestrate_promotion(
             backend,
             pool,
             approval,
             activated_at,
-            &SimulatedPromotionHost {
+            &ProviderPromotionHost(SimulatedPromotionHost {
                 invalid_fence: true,
-                invalid_switch: false
-            }
+                invalid_switch: false,
+                invalid_candidate: false
+            })
         )
         .await
         .is_err()
@@ -432,18 +446,35 @@ async fn verify_host_orchestration(
             pool,
             approval,
             activated_at,
-            &SimulatedPromotionHost {
+            &ProviderPromotionHost(SimulatedPromotionHost {
                 invalid_fence: false,
-                invalid_switch: true
-            }
+                invalid_switch: false,
+                invalid_candidate: true
+            })
         )
         .await
         .is_err()
     );
-    let host = SimulatedPromotionHost {
+    assert!(
+        orchestrate_promotion(
+            backend,
+            pool,
+            approval,
+            activated_at,
+            &ProviderPromotionHost(SimulatedPromotionHost {
+                invalid_fence: false,
+                invalid_switch: true,
+                invalid_candidate: false
+            })
+        )
+        .await
+        .is_err()
+    );
+    let host = ProviderPromotionHost(SimulatedPromotionHost {
         invalid_fence: false,
         invalid_switch: false,
-    };
+        invalid_candidate: false,
+    });
     let state = orchestrate_promotion(backend, pool, approval, activated_at, &host).await?;
     assert_eq!(
         orchestrate_promotion(backend, pool, approval, activated_at, &host).await?,
