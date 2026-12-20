@@ -25,7 +25,7 @@ macro_rules! digest_type {
     };
 }
 
-digest_type!(CanonicalDigest, "AEQUORA:CANONICAL:v1");
+pub use crate::key_lifecycle::{CanonicalDigest, domain_digest};
 digest_type!(SnapshotDigest, "AEQUORA:SNAPSHOT:v1");
 digest_type!(OperationDigest, "AEQUORA:SIGNED-OP:v1");
 digest_type!(AuditDigest, "AEQUORA:AUDIT-CHECKPOINT:v1");
@@ -34,18 +34,6 @@ digest_type!(ArtifactDigest, "AEQUORA:ARTIFACT-CONTENT:v1");
 digest_type!(RegistryDigest, "AEQUORA:KEY-REGISTRY:v1");
 digest_type!(CiphertextDigest, "AEQUORA:CIPHERTEXT:v1");
 digest_type!(PlaintextDigest, "AEQUORA:PLAINTEXT:v1");
-
-/// Computes an unambiguous BLAKE3 digest with length-framed domain separation.
-#[must_use]
-pub fn domain_digest(domain: &str, bytes: &[u8]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"AEQUORA:DOMAIN-DIGEST:v1\0");
-    hasher.update(&(domain.len() as u64).to_le_bytes());
-    hasher.update(domain.as_bytes());
-    hasher.update(&(bytes.len() as u64).to_le_bytes());
-    hasher.update(bytes);
-    *hasher.finalize().as_bytes()
-}
 
 impl From<ArtifactDigest> for CanonicalDigest {
     fn from(value: ArtifactDigest) -> Self {
