@@ -127,6 +127,8 @@ pub enum KeyLifecycleError {
     InvalidTransition,
     #[error("key destruction authorization evidence is missing")]
     AuthorizationEvidenceMissing,
+    #[error("key destruction receipt does not match authorized request")]
+    ReceiptMismatch,
 }
 
 /// Invalid use of an opaque client-managed payload.
