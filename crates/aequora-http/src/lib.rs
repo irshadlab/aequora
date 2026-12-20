@@ -112,6 +112,7 @@ pub struct HttpTransport {
     client: Client,
     exchange_url: Url,
     bootstrap_url: Url,
+    installation_url: Option<Url>,
     headers: Arc<dyn RequestHeaders>,
     config: HttpTransportConfig,
     observer: Arc<dyn Observer>,
@@ -160,10 +161,20 @@ impl HttpTransport {
             client,
             exchange_url,
             bootstrap_url,
+            installation_url: None,
             headers: Arc::new(headers),
             config,
             observer: Arc::new(NoopObserver),
         })
+    }
+
+    /// Opts into authenticated receipt delivery to the recovery-enabled server.
+    #[must_use]
+    pub fn with_installation_receipts(mut self) -> Self {
+        let mut url = self.bootstrap_url.clone();
+        url.set_path("/sync/v1/snapshot-installed");
+        self.installation_url = Some(url);
+        self
     }
 
     /// Attaches payload-free exact wire-byte instrumentation.
@@ -300,6 +311,45 @@ impl SyncTransport for HttpTransport {
             options,
         )
         .await
+    }
+    async fn snapshot_installed(
+        &self,
+        session: &aequora_protocol::SessionMetadata,
+        receipt: aequora_protocol::SnapshotInstallationReceipt,
+    ) -> Result<(), TransportError> {
+        let Some(url) = &self.installation_url else {
+            return Ok(());
+        };
+        let body = aequora_codec::to_json(&aequora_protocol::SnapshotInstallationReport {
+            session: session.clone(),
+            receipt,
+        })
+        .map_err(permanent)?;
+        let mut headers = self.headers.headers()?;
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let result = self
+            .client
+            .post(url.clone())
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
+        if result.status() == reqwest::StatusCode::NO_CONTENT {
+            return Ok(());
+        }
+        let code = result
+            .headers()
+            .get(OPERATIONAL_ERROR_CODE_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(OperationalErrorCode::parse);
+        let retry = result
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(Duration::from_secs);
+        Err(status_error(result.status(), code, retry))
     }
 }
 
@@ -480,6 +530,168 @@ mod tests {
             ),
             Err(HttpTransportConfigError::Limits)
         ));
+    }
+
+    struct RecoveryFixture {
+        identity: aequora_authority::executor::BoundSyncIdentity,
+        scope: SyncScopeId,
+        allowed: std::sync::atomic::AtomicBool,
+        receipts: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl aequora_axum::BoundHttpAuthenticator for RecoveryFixture {
+        async fn authenticate_bound(
+            &self,
+            credential: &aequora_axum::PresentedCredential,
+        ) -> Result<
+            aequora_authority::executor::BoundSyncIdentity,
+            aequora_axum::AuthenticationFailure,
+        > {
+            if credential.expose_for_authentication() == "valid-test-token" {
+                Ok(self.identity)
+            } else {
+                Err(aequora_axum::AuthenticationFailure::Invalid)
+            }
+        }
+    }
+
+    #[async_trait]
+    impl aequora_authority::executor::SyncBindingAuthorizer for RecoveryFixture {
+        async fn binding_is_allowed(
+            &self,
+            identity: aequora_authority::executor::BoundSyncIdentity,
+        ) -> Result<bool, aequora_authority::admin::AdminError> {
+            Ok(identity == self.identity && self.allowed.load(std::sync::atomic::Ordering::SeqCst))
+        }
+    }
+
+    #[async_trait]
+    impl aequora_authority::executor::ScopeAuthorizer for RecoveryFixture {
+        async fn authorize_scope(
+            &self,
+            _: &AuthContext,
+            session: &SessionMetadata,
+        ) -> Result<(), aequora_authority::executor::ExecutionError> {
+            if session.scope_id == self.scope {
+                Ok(())
+            } else {
+                Err(aequora_authority::executor::ExecutionError::unauthorized(
+                    "scope denied",
+                ))
+            }
+        }
+    }
+
+    impl aequora_authority::executor::SnapshotInstallationSink for RecoveryFixture {
+        fn report_installation(
+            &self,
+            identity: aequora_authority::executor::BoundSyncIdentity,
+            _: &SessionMetadata,
+            _: aequora_protocol::SnapshotInstallationReceipt,
+        ) -> Result<(), aequora_authority::admin::AdminError> {
+            assert_eq!(identity, self.identity);
+            self.receipts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn authenticated_recovery_receipts_enforce_identity_scope_and_binding() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let auth = AuthContext {
+            actor_id: ActorId::new(),
+            tenant_id: TenantId::new(),
+            device_id: DeviceId::new(),
+        };
+        let scope = SyncScopeId::new();
+        let fixture = Arc::new(RecoveryFixture {
+            identity: aequora_authority::executor::BoundSyncIdentity {
+                auth,
+                binding_generation: 7,
+            },
+            scope,
+            allowed: AtomicBool::new(true),
+            receipts: AtomicUsize::new(0),
+        });
+        let (app, _) = aequora_axum::router_with_recovery(
+            Arc::new(EchoService),
+            aequora_axum::AxumConfig::new(65536),
+            Arc::new(aequora_observability::NoopObserver),
+            Arc::new(aequora_axum::ReadinessFn::new(|| async { true })),
+            aequora_axum::RecoveryHttpService {
+                credentials: fixture.clone(),
+                bindings: fixture.clone(),
+                scopes: fixture.clone(),
+                installations: fixture.clone(),
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let url = Url::parse(&format!(
+            "http://{}/",
+            listener.local_addr().unwrap_or_else(|e| panic!("{e}"))
+        ))
+        .unwrap_or_else(|e| panic!("{e}"));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer valid-test-token"),
+        );
+        let transport = HttpTransport::new(
+            Client::builder(),
+            &url,
+            StaticRequestHeaders::new(headers),
+            HttpTransportConfig::default(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+        .with_installation_receipts();
+        let session = SessionMetadata {
+            session_id: SessionId::new(),
+            actor_id: auth.actor_id,
+            tenant_id: auth.tenant_id,
+            device_id: auth.device_id,
+            scope_id: scope,
+            partitions: Vec::new(),
+        };
+        let receipt = aequora_protocol::SnapshotInstallationReceipt {
+            snapshot_id: aequora_types::SnapshotId::new(),
+            cursor: Cursor::new(
+                aequora_types::AuthorityId::new(),
+                aequora_types::AuthorityEpoch::INITIAL,
+                scope,
+                Sequence(7),
+            ),
+        };
+        transport
+            .snapshot_installed(&session, receipt)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut wrong = session.clone();
+        wrong.device_id = DeviceId::new();
+        assert!(transport.snapshot_installed(&wrong, receipt).await.is_err());
+        let mut wrong_scope = session.clone();
+        wrong_scope.scope_id = SyncScopeId::new();
+        let mut other = receipt;
+        other.cursor.scope = wrong_scope.scope_id;
+        assert!(
+            transport
+                .snapshot_installed(&wrong_scope, other)
+                .await
+                .is_err()
+        );
+        fixture.allowed.store(false, Ordering::SeqCst);
+        assert!(
+            transport
+                .snapshot_installed(&session, receipt)
+                .await
+                .is_err()
+        );
+        assert_eq!(fixture.receipts.load(Ordering::SeqCst), 1);
+        server.abort();
     }
 
     #[tokio::test]
