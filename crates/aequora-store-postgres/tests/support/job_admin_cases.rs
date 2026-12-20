@@ -266,6 +266,7 @@ pub(super) async fn verify_snapshot_build_job(
             .await
             .is_err()
     );
+    verify_snapshot_handler(backend, authority, &claim).await?;
     let snapshot = backend
         .run_scheduled_snapshot(authority, update(&claim), &[])
         .await?;
@@ -487,6 +488,7 @@ pub(super) async fn verify_integrity_scan_job(
     let (operation, job) = schedule_scan(admin.clone(), actor.clone(), request, now).await?;
     let claim = jobs.claim_ready(claim_request).await?.remove(0);
     assert_eq!(claim.job.job_id, job);
+    verify_integrity_handler(backend, authority, &claim).await?;
     let result = backend
         .run_scheduled_integrity_scan(authority, update(&claim))
         .await?;
@@ -1017,4 +1019,70 @@ impl AdminCommandExecutor for InterruptAfterCommit {
         self.0.execute(action)?;
         std::panic::panic_any(Committed)
     }
+}
+
+struct EmptyPartitions;
+
+#[async_trait::async_trait]
+impl aequora_store_postgres::maintenance_workers::SnapshotPartitionResolver for EmptyPartitions {
+    async fn partitions(
+        &self,
+        _: &aequora_store_postgres::admin_store::SnapshotBuildRequest,
+    ) -> Result<Vec<aequora_protocol::Partition>, aequora_store::StoreError> {
+        Ok(vec![])
+    }
+}
+
+fn handler_context(
+    claim: &aequora_authority::jobs::ClaimedJob,
+) -> aequora_authority::jobs::JobHandlerContext {
+    aequora_authority::jobs::JobHandlerContext {
+        job_id: claim.job.job_id,
+        tenant_id: claim.job.tenant_id,
+        attempt: claim.job.attempt_count,
+        fence: claim.lease.fencing_token,
+        correlation_id: claim.job.lineage.correlation_id,
+        caused_by: claim.job.lineage.caused_by,
+        cancellation_requested: false,
+    }
+}
+
+async fn verify_snapshot_handler(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    claim: &aequora_authority::jobs::ClaimedJob,
+) -> TestResult {
+    use aequora_authority::jobs::JobHandler;
+    let handler = aequora_store_postgres::maintenance_workers::SnapshotBuildHandler {
+        backend: Arc::new(backend.clone()),
+        authority,
+        worker_id: claim.lease.worker_id,
+        partitions: Arc::new(EmptyPartitions),
+    };
+    assert_eq!(
+        handler
+            .run(&handler_context(claim), &claim.job.payload, None)
+            .await?,
+        JobRunOutcome::Completed { result: None }
+    );
+    Ok(())
+}
+async fn verify_integrity_handler(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    claim: &aequora_authority::jobs::ClaimedJob,
+) -> TestResult {
+    use aequora_authority::jobs::JobHandler;
+    let handler = aequora_store_postgres::maintenance_workers::IntegrityScanHandler {
+        backend: Arc::new(backend.clone()),
+        authority,
+        worker_id: claim.lease.worker_id,
+    };
+    assert_eq!(
+        handler
+            .run(&handler_context(claim), &claim.job.payload, None)
+            .await?,
+        JobRunOutcome::Completed { result: None }
+    );
+    Ok(())
 }
