@@ -1,0 +1,172 @@
+//! Explicit complete subject coverage for immutable historical artifacts.
+use crate::{
+    SqlxPostgresBackend,
+    admin_store::{lock_tenant, snapshot_root},
+    postgres_error, to_i64,
+};
+use aequora_authority::governance::{DataSubjectGraph, DataSubjectRef, HoldSelector};
+use aequora_store::StoreError;
+use aequora_types::{EventId, Sequence, SnapshotId, SyncScopeId, TenantId};
+use sqlx::{Postgres, Transaction};
+
+pub(crate) const MIGRATION_0071: &str = r"
+CREATE FUNCTION aequora_subject_coverage_digest(subjects bytea[]) RETURNS bytea
+LANGUAGE SQL IMMUTABLE STRICT AS $$
+ SELECT sha256(convert_to(COALESCE(string_agg(encode(item,'hex'),',' ORDER BY ord),''),'UTF8'))
+ FROM unnest(subjects) WITH ORDINALITY AS items(item,ord)
+$$;
+CREATE TABLE aequora_journal_subject_coverage(
+ tenant_id uuid NOT NULL,scope_id uuid NOT NULL,sequence bigint NOT NULL CHECK(sequence>0),
+ event_id uuid NOT NULL,payload_sha256 bytea NOT NULL CHECK(octet_length(payload_sha256)=32),
+ subjects bytea[] NOT NULL CHECK(cardinality(subjects)<=4096 AND array_position(subjects,NULL) IS NULL),
+ subjects_digest bytea NOT NULL CHECK(octet_length(subjects_digest)=32),
+ PRIMARY KEY(tenant_id,scope_id,sequence)
+);
+CREATE TABLE aequora_snapshot_subject_coverage(
+ tenant_id uuid NOT NULL,snapshot_id uuid NOT NULL,
+ publication_root bytea NOT NULL CHECK(octet_length(publication_root)=32),
+ subjects bytea[] NOT NULL CHECK(cardinality(subjects)<=4096 AND array_position(subjects,NULL) IS NULL),
+ subjects_digest bytea NOT NULL CHECK(octet_length(subjects_digest)=32),
+ PRIMARY KEY(tenant_id,snapshot_id)
+);
+";
+
+/// Exact immutable journal artifact the trusted classifier inspected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JournalClassificationBoundary {
+    pub tenant: TenantId,
+    pub scope: SyncScopeId,
+    pub sequence: Sequence,
+    pub event: EventId,
+    pub payload_sha256: [u8; 32],
+}
+
+/// Exact published snapshot root the trusted classifier inspected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnapshotClassificationBoundary {
+    pub tenant: TenantId,
+    pub snapshot: SnapshotId,
+    pub publication_root: [u8; 32],
+}
+
+fn selectors(subjects: &[DataSubjectRef]) -> Result<Vec<Vec<u8>>, StoreError> {
+    if subjects.len() > 4096 {
+        return Err(StoreError::permanent("subject coverage exceeds bound"));
+    }
+    let mut result = Vec::with_capacity(subjects.len());
+    for subject in subjects {
+        DataSubjectGraph {
+            subject: subject.clone(),
+            nodes: Vec::new(),
+        }
+        .verify()
+        .map_err(|_| StoreError::permanent("invalid coverage subject"))?;
+        result.push(
+            postcard::to_allocvec(&HoldSelector::Subject(subject.clone()))
+                .map_err(|_| StoreError::permanent("invalid subject selector encoding"))?,
+        );
+    }
+    result.sort_unstable();
+    result.dedup();
+    Ok(result)
+}
+
+async fn advance_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    revision: i64,
+) -> Result<(), StoreError> {
+    let next = revision
+        .checked_add(1)
+        .ok_or_else(|| StoreError::permanent("governance revision exhausted"))?;
+    sqlx::query("UPDATE aequora_governance_tenant_fences SET revision=$2 WHERE tenant_id=$1")
+        .bind(tenant.as_uuid())
+        .bind(next)
+        .execute(&mut **tx)
+        .await
+        .map_err(postgres_error)?;
+    Ok(())
+}
+
+impl SqlxPostgresBackend {
+    /// Records a trusted classifier's complete subject set for one retained journal event.
+    /// The empty set asserts positively that the entire source artifact contains no subject.
+    /// No classification is inferred. Exact replay is accepted; changed evidence is rejected.
+    ///
+    /// # Errors
+    /// Rejects missing, changed or conflicting historical evidence and invalid selectors.
+    pub async fn publish_journal_subject_coverage(
+        &self,
+        boundary: JournalClassificationBoundary,
+        subjects: &[DataSubjectRef],
+    ) -> Result<(), StoreError> {
+        let subjects = selectors(subjects)?;
+        let mut tx = self.pool().begin().await.map_err(postgres_error)?;
+        let revision = lock_tenant(&mut tx, boundary.tenant)
+            .await
+            .map_err(postgres_error)?;
+        let seq = to_i64(boundary.sequence.0, "coverage sequence")?;
+        let present:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND sequence=$3 AND event_id=$4 AND sha256(payload)=$5)")
+            .bind(boundary.tenant.as_uuid()).bind(boundary.scope.as_uuid()).bind(seq).bind(boundary.event.as_uuid()).bind(boundary.payload_sha256.as_slice()).fetch_one(&mut *tx).await.map_err(postgres_error)?;
+        if !present {
+            return Err(StoreError::permanent(
+                "journal coverage source boundary mismatch",
+            ));
+        }
+        let inserted=sqlx::query("INSERT INTO aequora_journal_subject_coverage VALUES($1,$2,$3,$4,$5,$6,aequora_subject_coverage_digest($6)) ON CONFLICT DO NOTHING")
+            .bind(boundary.tenant.as_uuid()).bind(boundary.scope.as_uuid()).bind(seq).bind(boundary.event.as_uuid()).bind(boundary.payload_sha256.as_slice()).bind(&subjects).execute(&mut *tx).await.map_err(postgres_error)?;
+        if inserted.rows_affected() == 1 {
+            advance_revision(&mut tx, boundary.tenant, revision).await?;
+        } else {
+            let exact:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_journal_subject_coverage WHERE tenant_id=$1 AND scope_id=$2 AND sequence=$3 AND event_id=$4 AND payload_sha256=$5 AND subjects=$6 AND subjects_digest=aequora_subject_coverage_digest(subjects))")
+                .bind(boundary.tenant.as_uuid()).bind(boundary.scope.as_uuid()).bind(seq).bind(boundary.event.as_uuid()).bind(boundary.payload_sha256.as_slice()).bind(&subjects).fetch_one(&mut *tx).await.map_err(postgres_error)?;
+            if !exact {
+                return Err(StoreError::permanent(
+                    "immutable journal coverage conflicts",
+                ));
+            }
+        }
+        tx.commit().await.map_err(postgres_error)
+    }
+
+    /// Records a trusted complete subject set for one exact published and verified snapshot.
+    ///
+    /// # Errors
+    /// Rejects missing publication evidence, root changes and conflicting coverage.
+    pub async fn publish_snapshot_subject_coverage(
+        &self,
+        boundary: SnapshotClassificationBoundary,
+        subjects: &[DataSubjectRef],
+    ) -> Result<(), StoreError> {
+        let subjects = selectors(subjects)?;
+        let mut tx = self.pool().begin().await.map_err(postgres_error)?;
+        let revision = lock_tenant(&mut tx, boundary.tenant)
+            .await
+            .map_err(postgres_error)?;
+        // Same lock order as snapshot expiry: governance fence, then snapshot header.
+        let present:Option<i32>=sqlx::query_scalar("SELECT 1 FROM aequora_snapshots s JOIN aequora_snapshot_publication_roots r USING(tenant_id,snapshot_id) WHERE s.tenant_id=$1 AND s.snapshot_id=$2 AND s.publication_status='published' AND r.root=$3 FOR SHARE OF s")
+            .bind(boundary.tenant.as_uuid()).bind(boundary.snapshot.as_uuid()).bind(boundary.publication_root.as_slice()).fetch_optional(&mut *tx).await.map_err(postgres_error)?;
+        if present.is_none()
+            || snapshot_root(&mut tx, boundary.tenant, boundary.snapshot).await?
+                != boundary.publication_root
+        {
+            return Err(StoreError::permanent(
+                "snapshot coverage source root mismatch",
+            ));
+        }
+        let inserted=sqlx::query("INSERT INTO aequora_snapshot_subject_coverage VALUES($1,$2,$3,$4,aequora_subject_coverage_digest($4)) ON CONFLICT DO NOTHING")
+            .bind(boundary.tenant.as_uuid()).bind(boundary.snapshot.as_uuid()).bind(boundary.publication_root.as_slice()).bind(&subjects).execute(&mut *tx).await.map_err(postgres_error)?;
+        if inserted.rows_affected() == 1 {
+            advance_revision(&mut tx, boundary.tenant, revision).await?;
+        } else {
+            let exact:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_snapshot_subject_coverage WHERE tenant_id=$1 AND snapshot_id=$2 AND publication_root=$3 AND subjects=$4 AND subjects_digest=aequora_subject_coverage_digest(subjects))")
+                .bind(boundary.tenant.as_uuid()).bind(boundary.snapshot.as_uuid()).bind(boundary.publication_root.as_slice()).bind(&subjects).fetch_one(&mut *tx).await.map_err(postgres_error)?;
+            if !exact {
+                return Err(StoreError::permanent(
+                    "immutable snapshot coverage conflicts",
+                ));
+            }
+        }
+        tx.commit().await.map_err(postgres_error)
+    }
+}
