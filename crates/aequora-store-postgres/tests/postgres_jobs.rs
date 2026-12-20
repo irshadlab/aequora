@@ -76,6 +76,10 @@ async fn native_job_store_preserves_atomicity_dependencies_and_leases() -> TestR
     job_admin_cases::verify_tenant_claims(&backend, &store, context).await?;
     job_admin_cases::verify_snapshot_build_job(&backend, &store, context).await?;
     job_admin_cases::verify_integrity_scan_job(&backend, &store, context).await?;
+    Box::pin(job_admin_cases::verify_reviewed_governance_work(
+        &backend, &store, context,
+    ))
+    .await?;
     job_admin_cases::verify_region_job_drain(&backend, &store, context).await?;
     verify_transactions_and_dependencies(&backend, &store, context.epoch).await?;
     verify_claim_and_reclaim(&backend, &store, context.epoch).await?;
