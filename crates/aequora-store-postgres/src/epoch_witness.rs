@@ -766,3 +766,177 @@ mod tests {
         Ok(())
     }
 }
+
+pub(crate) const MIGRATION_0074: &str = r"
+CREATE TABLE aequora_promotion_host_receipts(
+ operation_id uuid PRIMARY KEY,
+ approval_digest bytea NOT NULL CHECK(octet_length(approval_digest)=32),
+ fence_receipt bytea NOT NULL CHECK(octet_length(fence_receipt)<=2048),
+ traffic_receipt bytea CHECK(traffic_receipt IS NULL OR octet_length(traffic_receipt)<=2048)
+);
+";
+
+/// Secret-free proof of permanent exclusion of the exact previous writer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PhysicalFenceReceipt {
+    pub operation_id: OperationId,
+    pub previous: AuthorityState,
+    pub evidence_digest: [u8; 32],
+}
+
+/// Secret-free proof of a monotonic traffic route to the exact activated authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TrafficSwitchReceipt {
+    pub operation_id: OperationId,
+    pub serving: AuthorityState,
+    pub evidence_digest: [u8; 32],
+}
+
+/// Deployment-specific control-plane calls. Implementations must be idempotent for
+/// the exact approval; delayed route updates must never overwrite a newer writer fence.
+#[async_trait::async_trait]
+pub trait PromotionHost: Send + Sync {
+    /// Performs or revalidates actual physical fencing, including delayed writes.
+    async fn fence_previous_writer(
+        &self,
+        approval: PromotionApproval,
+    ) -> Result<PhysicalFenceReceipt, StoreError>;
+    /// Verifies the prepared candidate and all required recovery invariants.
+    async fn verify_candidate(
+        &self,
+        outcome: PromotionOutcome,
+    ) -> Result<RecoveryVerification, StoreError>;
+    /// Atomically installs or revalidates routing for this monotonic authority fence.
+    async fn switch_traffic(
+        &self,
+        operation_id: OperationId,
+        serving: AuthorityState,
+    ) -> Result<TrafficSwitchReceipt, StoreError>;
+}
+
+/// Orchestrates physical fencing, witnessed candidate preparation, verified activation
+/// and a monotonic traffic switch. Host receipts are exact, durable and replay-bound.
+/// The same approval and activation timestamp must be supplied on retry.
+///
+/// # Errors
+/// Rejects missing physical proof, stale reservations, failed recovery checks and
+/// mismatched external traffic receipts without claiming completed switchover.
+pub async fn orchestrate_promotion(
+    backend: &SqlxPostgresBackend,
+    witness: &PgPool,
+    approval: PromotionApproval,
+    activated_at_unix_ms: u64,
+    host: &dyn PromotionHost,
+) -> Result<AuthorityState, StoreError> {
+    if !approval.plan.request.manually_approved
+        || !approval.plan.request.evidence.old_primary_externally_fenced
+        || approval.operation_id.as_uuid().is_nil()
+        || activated_at_unix_ms < approval.plan.request.created_at_unix_ms
+    {
+        return Err(StoreError::permanent(
+            "invalid promotion orchestration approval",
+        ));
+    }
+    approval
+        .plan
+        .evaluate()
+        .map_err(|error| StoreError::permanent(error.to_string()))?;
+    let approval_bytes = postcard::to_allocvec(&(
+        approval.operation_id,
+        approval.expected_witness_epoch,
+        approval.plan,
+        activated_at_unix_ms,
+    ))
+    .map_err(|_| StoreError::permanent("promotion approval encoding failed"))?;
+    let digest = blake3::hash(&approval_bytes);
+    let existing: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT approval_digest FROM aequora_promotion_host_receipts WHERE operation_id=$1",
+    )
+    .bind(approval.operation_id.as_uuid())
+    .fetch_optional(backend.pool())
+    .await
+    .map_err(postgres_error)?;
+    if existing
+        .as_deref()
+        .is_some_and(|existing| existing != digest.as_bytes())
+    {
+        return Err(StoreError::permanent(
+            "promotion orchestration approval changed",
+        ));
+    }
+    let candidate = backend.load_authority_state().await?;
+    let transition = AuthorityTransitionId::from_uuid(approval.operation_id.as_uuid());
+    if candidate != Some(approval.plan.current)
+        && !candidate.is_some_and(|state| {
+            state.authority_id == approval.plan.current.authority_id
+                && state.transition_id == transition
+        })
+    {
+        return Err(StoreError::leadership_lost(
+            "promotion orchestration candidate stale",
+        ));
+    }
+    let fence = host.fence_previous_writer(approval).await?;
+    if fence.operation_id != approval.operation_id
+        || fence.previous != approval.plan.current
+        || fence.evidence_digest == [0; 32]
+    {
+        return Err(StoreError::permanent("physical fence evidence mismatch"));
+    }
+    persist_physical_fence(backend, approval.operation_id, *digest.as_bytes(), fence).await?;
+    let outcome = prepare_promotion(backend, witness, approval).await?;
+    let verification = host.verify_candidate(outcome).await?;
+    let serving = activate_promotion(
+        backend,
+        witness,
+        outcome,
+        verification,
+        activated_at_unix_ms,
+    )
+    .await?;
+    let mut guard = witness.begin().await.map_err(postgres_error)?;
+    require_current_promotion(&mut guard, outcome).await?;
+    if backend.load_authority_state().await? != Some(serving) {
+        return Err(StoreError::leadership_lost(
+            "traffic switch candidate no longer current",
+        ));
+    }
+    let receipt = host.switch_traffic(approval.operation_id, serving).await?;
+    if receipt.operation_id != approval.operation_id
+        || receipt.serving != serving
+        || receipt.evidence_digest == [0; 32]
+    {
+        return Err(StoreError::permanent("traffic switch evidence mismatch"));
+    }
+    if backend.load_authority_state().await? != Some(serving) {
+        return Err(StoreError::leadership_lost(
+            "traffic switch candidate changed",
+        ));
+    }
+    let encoded = postcard::to_allocvec(&receipt)
+        .map_err(|_| StoreError::permanent("traffic receipt encoding failed"))?;
+    let stored=sqlx::query("UPDATE aequora_promotion_host_receipts SET traffic_receipt=$3 WHERE operation_id=$1 AND approval_digest=$2 AND (traffic_receipt IS NULL OR traffic_receipt=$3)")
+        .bind(approval.operation_id.as_uuid()).bind(digest.as_bytes().as_slice()).bind(encoded).execute(backend.pool()).await.map_err(postgres_error)?;
+    if stored.rows_affected() != 1 {
+        return Err(StoreError::permanent("traffic switch receipt conflicts"));
+    }
+    guard.commit().await.map_err(postgres_error)?;
+    Ok(serving)
+}
+
+async fn persist_physical_fence(
+    backend: &SqlxPostgresBackend,
+    operation_id: OperationId,
+    digest: [u8; 32],
+    fence: PhysicalFenceReceipt,
+) -> Result<(), StoreError> {
+    let encoded = postcard::to_allocvec(&fence)
+        .map_err(|_| StoreError::permanent("physical fence encoding failed"))?;
+    let stored=sqlx::query("INSERT INTO aequora_promotion_host_receipts(operation_id,approval_digest,fence_receipt) VALUES($1,$2,$3)
+        ON CONFLICT(operation_id) DO UPDATE SET fence_receipt=EXCLUDED.fence_receipt WHERE aequora_promotion_host_receipts.approval_digest=EXCLUDED.approval_digest AND aequora_promotion_host_receipts.fence_receipt=EXCLUDED.fence_receipt")
+        .bind(operation_id.as_uuid()).bind(digest.as_slice()).bind(encoded).execute(backend.pool()).await.map_err(postgres_error)?;
+    if stored.rows_affected() != 1 {
+        return Err(StoreError::permanent("physical fence receipt conflicts"));
+    }
+    Ok(())
+}
