@@ -214,6 +214,12 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         if matches!(command, AdminCommand::DrainRegion { .. }) {
             return self.region_drain_safety_snapshot(command);
         }
+        if super::reviewed_governance::supports(command) {
+            return self.reviewed_governance_safety(command);
+        }
+        if super::snapshot_export_custody::supports(command) {
+            return self.snapshot_export_custody_safety(command);
+        }
         if matches!(command, AdminCommand::CreateExport { .. }) {
             return self.audit_export_safety_snapshot(command);
         }
@@ -284,6 +290,12 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         }
         if matches!(action.command, AdminCommand::DrainRegion { .. }) {
             return self.execute_region_drain(action);
+        }
+        if super::reviewed_governance::supports(&action.command) {
+            return self.execute_reviewed_governance(action);
+        }
+        if super::snapshot_export_custody::supports(&action.command) {
+            return self.execute_snapshot_export_custody(action);
         }
         if matches!(action.command, AdminCommand::CreateExport { .. }) {
             return self.execute_audit_export(action);
