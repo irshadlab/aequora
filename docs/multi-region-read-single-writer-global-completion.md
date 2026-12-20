@@ -40,7 +40,7 @@ analytics, and large datasets that are not locally replicated.
 
 ## Durable regional drain
 
-Migration 65 adds the [Part 24 regional drain executor](operational-control-plane-admin-api-completion.md#reviewed-regional-drain-admission), with generation-bound topology, exact receipts and region-pinned and host-bound worker-region job admission fencing. The regional router and replica guard enforce monotonic drain policies across health refresh. The writer cannot be drained through this replica-admission operation. `aequora_axum::RegionalHttpDrain` accepts a trusted monotonic observation for the listener timeline and closes admission when its region is drained. The host must deliver observations and initiate physical listener/connection shutdown.
+Migration 65 adds the [Part 24 regional drain executor](operational-control-plane-admin-api-completion.md#reviewed-regional-drain-admission), with generation-bound topology, exact receipts and region-pinned and host-bound worker-region job admission fencing. The regional router and replica guard enforce monotonic drain policies across health refresh. The writer cannot be drained through this replica-admission operation. `aequora_axum::RegionalHttpDrain` accepts a trusted monotonic observation for the listener timeline and closes admission when its region is drained. `serve_with_lifecycle` integrates that admission state with Axum graceful TCP shutdown, waits for connections and admitted blocking work, and also accepts a host shutdown signal. The host must deliver trusted observations and run the serving entry point. The real loopback HTTP lifecycle test verifies listener closure; production topology and drain qualification remain.
 
 ## Deployment responsibilities
 
