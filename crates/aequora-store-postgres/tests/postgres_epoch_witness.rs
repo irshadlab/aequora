@@ -329,14 +329,7 @@ async fn verify_other_promotion_classes(
         .await
         .is_err()
     );
-    let current = activate_promotion(
-        backend,
-        pool,
-        outcome,
-        recovery_verification(),
-        activated_at,
-    )
-    .await?;
+    let current = verify_host_orchestration(backend, pool, approval, activated_at).await?;
     assert_eq!(
         activate_promotion(
             backend,
@@ -362,6 +355,103 @@ async fn verify_other_promotion_classes(
         .is_err()
     );
     Ok(())
+}
+
+struct SimulatedPromotionHost {
+    invalid_fence: bool,
+    invalid_switch: bool,
+}
+#[async_trait::async_trait]
+impl aequora_store_postgres::epoch_witness::PromotionHost for SimulatedPromotionHost {
+    async fn fence_previous_writer(
+        &self,
+        approval: PromotionApproval,
+    ) -> Result<
+        aequora_store_postgres::epoch_witness::PhysicalFenceReceipt,
+        aequora_store::StoreError,
+    > {
+        Ok(
+            aequora_store_postgres::epoch_witness::PhysicalFenceReceipt {
+                operation_id: approval.operation_id,
+                previous: approval.plan.current,
+                evidence_digest: if self.invalid_fence { [0; 32] } else { [3; 32] },
+            },
+        )
+    }
+    async fn verify_candidate(
+        &self,
+        _: aequora_authority::PromotionOutcome,
+    ) -> Result<RecoveryVerification, aequora_store::StoreError> {
+        Ok(recovery_verification())
+    }
+    async fn switch_traffic(
+        &self,
+        operation_id: OperationId,
+        serving: AuthorityState,
+    ) -> Result<
+        aequora_store_postgres::epoch_witness::TrafficSwitchReceipt,
+        aequora_store::StoreError,
+    > {
+        Ok(
+            aequora_store_postgres::epoch_witness::TrafficSwitchReceipt {
+                operation_id,
+                serving,
+                evidence_digest: if self.invalid_switch {
+                    [0; 32]
+                } else {
+                    [4; 32]
+                },
+            },
+        )
+    }
+}
+async fn verify_host_orchestration(
+    backend: &SqlxPostgresBackend,
+    pool: &sqlx::PgPool,
+    approval: PromotionApproval,
+    activated_at: u64,
+) -> Result<AuthorityState, Box<dyn std::error::Error>> {
+    use aequora_store_postgres::epoch_witness::orchestrate_promotion;
+    assert!(
+        orchestrate_promotion(
+            backend,
+            pool,
+            approval,
+            activated_at,
+            &SimulatedPromotionHost {
+                invalid_fence: true,
+                invalid_switch: false
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        orchestrate_promotion(
+            backend,
+            pool,
+            approval,
+            activated_at,
+            &SimulatedPromotionHost {
+                invalid_fence: false,
+                invalid_switch: true
+            }
+        )
+        .await
+        .is_err()
+    );
+    let host = SimulatedPromotionHost {
+        invalid_fence: false,
+        invalid_switch: false,
+    };
+    let state = orchestrate_promotion(backend, pool, approval, activated_at, &host).await?;
+    assert_eq!(
+        orchestrate_promotion(backend, pool, approval, activated_at, &host).await?,
+        state
+    );
+    let proof:bool=sqlx::query_scalar("SELECT traffic_receipt IS NOT NULL FROM aequora_promotion_host_receipts WHERE operation_id=$1").bind(approval.operation_id.as_uuid()).fetch_one(backend.pool()).await?;
+    assert!(proof);
+    Ok(state)
 }
 
 async fn verify_same_epoch_reservation_survives_candidate_failure(
