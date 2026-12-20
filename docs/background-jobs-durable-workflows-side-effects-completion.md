@@ -124,6 +124,16 @@ polling remain required.
 
 Migration 65 adds durable region-pinned and host-bound worker claim exclusion through the reviewed regional drain operation. Existing leases keep their original fencing. See [Part 24](operational-control-plane-admin-api-completion.md#reviewed-regional-drain-admission).
 
+## Runtime worker host
+
+`aequora_axum::worker_runtime::TokioJobWorkerHost` implements the existing
+local worker runtime hooks with shared bounded class capacity, monotonic
+timers, wall-clock observations and an explicit shutdown channel. Migration
+75 registers reviewed governance work with the existing durable job store
+and requires external-idempotency descriptors for irreversible provider work.
+Domain erasure receipts are atomic with Tx B. The `postgres_jobs` suite exercises review, claim, receipt and completion, and the Axum worker runtime test checks shared capacity and shutdown. Deployment still composes
+workers, provider credentials, tenant discovery and application commands.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
