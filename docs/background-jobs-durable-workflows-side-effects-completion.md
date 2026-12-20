@@ -134,6 +134,16 @@ and requires external-idempotency descriptors for irreversible provider work.
 Domain erasure receipts are atomic with Tx B. The `postgres_jobs` suite exercises review, claim, receipt and completion, and the Axum worker runtime test checks shared capacity and shutdown. Deployment still composes
 workers, provider credentials, tenant discovery and application commands.
 
+`register_reviewed_governance_jobs` registers dedicated local erasure and
+external provider kinds atomically. `poll_reviewed_external_governance_once`
+claims one dedicated external job, persists its first attempt before I/O,
+verifies receipts under the current lease, and schedules lookup-only recovery
+through the registered retry policy after an ambiguous reply. Confirmed durable
+receipts complete without another provider call. The live `postgres_jobs` test
+exercises a lost reply across two distinct leased attempts and the durable
+completion verifier (`AEQ-INV-JOB001`–`JOB009`). Host process registration,
+provider credentials and polling cadence remain deployment-specific.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
