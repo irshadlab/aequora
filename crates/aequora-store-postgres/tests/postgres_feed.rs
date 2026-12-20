@@ -181,6 +181,10 @@ async fn verify_admin_fences(
     authority: AuthorityCommitContext,
 ) -> TestResult {
     Box::pin(feed_emergency_fence_cases::verify(backend, authority)).await?;
+    Box::pin(feed_emergency_fence_cases::verify_scope_generation(
+        backend, authority,
+    ))
+    .await?;
     Box::pin(feed_emergency_fence_cases::verify_device_rebootstrap(
         backend, authority,
     ))
