@@ -3,6 +3,7 @@
 //! The backend contract is deliberately transaction-oriented. A `SQLx` implementation can
 //! satisfy it without exposing `sqlx::Transaction` to the rest of Aequora.
 
+pub mod access_registry;
 pub mod admin_store;
 pub mod audit;
 pub mod capabilities;
@@ -17,6 +18,7 @@ pub mod job_store;
 pub mod jobs;
 pub mod journal;
 pub mod ledger;
+pub mod maintenance_workers;
 pub mod migration;
 pub mod neon;
 pub mod observability;
@@ -26,6 +28,7 @@ pub mod schedule_store;
 pub mod scope;
 pub mod side_effect_store;
 pub mod snapshot;
+pub mod snapshot_export;
 pub mod tx;
 pub mod version;
 pub mod workflow_store;
@@ -901,6 +904,16 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         version: 68,
         name: "admin_classified_legal_holds",
         sql: admin_store::MIGRATION_0068,
+    },
+    PostgresMigration {
+        version: 69,
+        name: "opaque_credentials_and_scope_grants",
+        sql: access_registry::MIGRATION_0069,
+    },
+    PostgresMigration {
+        version: 70,
+        name: "subject_classification_history",
+        sql: governance::MIGRATION_0070,
     },
 ];
 
