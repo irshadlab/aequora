@@ -6,6 +6,8 @@ mod feed_archive_cases;
 mod feed_broker_cases;
 #[path = "support/feed_emergency_fence_cases.rs"]
 mod feed_emergency_fence_cases;
+#[path = "support/feed_host_integration_cases.rs"]
+mod feed_host_integration_cases;
 #[path = "support/feed_ordered_cases.rs"]
 mod feed_ordered_cases;
 #[path = "support/feed_partition_cases.rs"]
@@ -172,6 +174,7 @@ async fn postgres_feed_commits_canonical_effect_and_offset_together() -> TestRes
     Box::pin(feed_scope_group_cases::verify(&backend, authority)).await?;
     Box::pin(feed_ordered_cases::verify(&backend, authority)).await?;
     Box::pin(verify_admin_fences(&backend, authority)).await?;
+    Box::pin(feed_host_integration_cases::verify(&backend, authority)).await?;
     Box::pin(feed_broker_cases::verify(&backend, authority)).await?;
     Ok(())
 }
