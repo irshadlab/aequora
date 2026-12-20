@@ -36,8 +36,17 @@ and time-range holds preserve snapshots conservatively. Migration 63 provides
 a bounded, expiring audit metadata export with restricted audited access.
 Migration 64 adds independently approved removal of an expired export copy,
 subject to the same tenant and selector hold fence. Its digest and completion
-receipt survive logical removal. Subject/data-class/legal-matter classification,
-domain erasure, registered external surfaces and physical deletion remain open.
+receipt survive logical removal. Migration 68 persists exact subject, data-class and legal-matter selectors under
+the same tenant governance revision and reviewed release contract. Their
+canonical selector payload is checked against the original action receipt,
+including after interrupted execution. Without complete application
+classification, each selector conservatively retains all potentially affected
+tenant journal prefixes, snapshots and audit-export copies. The live
+`postgres_feed` suite verifies creation, exact release and interruption
+recovery, hold-aware compaction and expiry, and the full bounded custom
+selector text range. Precise subject/classification and legal-matter
+membership, domain erasure, registered external surfaces and physical deletion
+remain open.
 
 ## Host and adapter responsibilities
 
