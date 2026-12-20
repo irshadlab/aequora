@@ -14,6 +14,7 @@ use thiserror::Error;
 pub mod broker_gateway;
 pub mod governance_gateway;
 pub mod identity_introspection;
+pub mod promotion_gateway;
 
 /// Primary synchronization media type.
 pub const POSTCARD_CONTENT_TYPE: &str = "application/vnd.aequora.postcard";
