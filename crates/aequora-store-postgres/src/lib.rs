@@ -892,6 +892,16 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "admin_device_rebootstrap",
         sql: admin_store::MIGRATION_0066,
     },
+    PostgresMigration {
+        version: 67,
+        name: "admin_scope_generation",
+        sql: admin_store::MIGRATION_0067,
+    },
+    PostgresMigration {
+        version: 68,
+        name: "admin_classified_legal_holds",
+        sql: admin_store::MIGRATION_0068,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
@@ -1135,6 +1145,23 @@ impl PostgresPoolConfig {
 impl Default for PostgresPoolConfig {
     fn default() -> Self {
         Self::new(10)
+    }
+}
+
+#[async_trait]
+impl aequora_authority::executor::SyncBindingAuthorizer for SqlxPostgresBackend {
+    async fn binding_is_allowed(
+        &self,
+        identity: aequora_authority::executor::BoundSyncIdentity,
+    ) -> Result<bool, aequora_authority::admin::AdminError> {
+        self.registered_sync_identity_is_allowed(
+            identity.auth.tenant_id,
+            identity.auth.device_id,
+            identity.auth.actor_id,
+            identity.binding_generation,
+        )
+        .await
+        .map_err(|_| aequora_authority::admin::AdminError::StoreUnavailable)
     }
 }
 
@@ -2946,6 +2973,14 @@ pub trait PostgresBackend: Send + Sync {
         tenant: TenantId,
         scope: SyncScopeId,
     ) -> Result<Sequence, StoreError>;
+    async fn scope_recovery_floor(
+        &self,
+        _tenant: TenantId,
+        _device: DeviceId,
+        _scope: SyncScopeId,
+    ) -> Result<Option<Cursor>, StoreError> {
+        Ok(None)
+    }
     async fn device_rebootstrap_pending(
         &self,
         _tenant: TenantId,
@@ -3458,6 +3493,15 @@ impl PostgresBackend for SqlxPostgresBackend {
         }
     }
 
+    async fn scope_recovery_floor(
+        &self,
+        tenant: TenantId,
+        device: DeviceId,
+        scope: SyncScopeId,
+    ) -> Result<Option<Cursor>, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(postgres_error)?;
+        admin_store::recovery_floor(&mut tx, tenant, device, scope).await
+    }
     async fn device_rebootstrap_pending(
         &self,
         tenant: TenantId,
@@ -4370,6 +4414,16 @@ impl<B: PostgresBackend> OperationLedger for PostgresStore<B> {
 
 #[async_trait]
 impl<B: PostgresBackend> ChangeJournal for PostgresStore<B> {
+    async fn scope_recovery_floor(
+        &self,
+        tenant: TenantId,
+        device: DeviceId,
+        scope: SyncScopeId,
+    ) -> Result<Option<Cursor>, StoreError> {
+        self.backend
+            .scope_recovery_floor(tenant, device, scope)
+            .await
+    }
     async fn device_rebootstrap_pending(
         &self,
         tenant: TenantId,
