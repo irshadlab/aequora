@@ -58,7 +58,7 @@ PostgreSQL migration 66 and Stoolap revision 10 add a reviewed device-scope
 recovery fence and exact local snapshot installation receipt. Paged and
 streaming bootstrap invoke the authenticated host receipt hook only after
 the final-page transaction. The [Part 24 report](operational-control-plane-admin-api-completion.md#reviewed-device-scope-rebootstrap)
-records the admission and recovery contracts.
+records the admission and recovery contracts. The opt-in authenticated HTTP receipt endpoint and PostgreSQL installation sink deliver that evidence after scope and binding authorization. Hosts register the credential verifier, scope authorizer and sink.
 
 ## Host and deployment responsibilities
 
