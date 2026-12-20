@@ -7,7 +7,7 @@ use super::{
 };
 use aequora_authority::{
     admin::{AdminAction, AdminCommand, AdminTarget, ExecutionResult, SafetySnapshot},
-    governance::{HoldSelector, LegalHoldId},
+    governance::{DataSubjectRef, HoldSelector, LegalHoldId},
 };
 use aequora_store::StoreError;
 use aequora_types::{EntityId, EntityRef, EntityType, SnapshotId, SyncScopeId, TenantId};
@@ -61,6 +61,21 @@ ALTER TABLE aequora_sync_events ADD COLUMN received_at_unix_ms bigint CHECK(rece
 ALTER TABLE aequora_sync_events ALTER COLUMN received_at_unix_ms SET DEFAULT (floor(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint);
 ";
 
+/// Persist distinct selectors; without complete domain classification, retain all
+/// potentially affected tenant artifacts until an independently reviewed release.
+pub(crate) const MIGRATION_0068: &str = r"
+ALTER TABLE aequora_admin_legal_holds ADD COLUMN selector_payload bytea;
+ALTER TABLE aequora_admin_legal_holds DROP CONSTRAINT aequora_legal_hold_selector;
+ALTER TABLE aequora_admin_legal_holds ADD CONSTRAINT aequora_legal_hold_selector CHECK (
+    (selector_payload IS NULL AND (
+        (selector_kind='tenant' AND entity_type IS NULL AND entity_id IS NULL AND from_ms IS NULL AND through_ms IS NULL)
+        OR (selector_kind='entity' AND entity_type IS NOT NULL AND entity_type BETWEEN 1 AND 65535 AND entity_id IS NOT NULL AND from_ms IS NULL AND through_ms IS NULL)
+        OR (selector_kind='time' AND entity_type IS NULL AND entity_id IS NULL AND from_ms IS NOT NULL AND from_ms>=0 AND through_ms IS NOT NULL AND through_ms>=from_ms)))
+    OR (selector_kind IN ('subject','class','matter') AND selector_payload IS NOT NULL
+        AND octet_length(selector_payload) BETWEEN 1 AND 520 AND entity_type IS NULL AND entity_id IS NULL AND from_ms IS NULL AND through_ms IS NULL)
+);
+";
+
 pub(super) fn supports(command: &AdminCommand) -> bool {
     matches!(
         command,
@@ -96,7 +111,7 @@ pub(crate) async fn journal_hold_limit(
         .await
         .map_err(crate::postgres_error)?;
     let (active, tenant_wide): (bool, bool) = sqlx::query_as(
-        "SELECT COUNT(*)>0,COALESCE(bool_or(selector_kind='tenant'),FALSE)
+        "SELECT COUNT(*)>0,COALESCE(bool_or(selector_kind IN ('tenant','subject','class','matter')),FALSE)
          FROM aequora_admin_legal_holds WHERE tenant_id=$1 AND release_operation IS NULL",
     )
     .bind(tenant.as_uuid())
@@ -133,7 +148,7 @@ pub(crate) async fn snapshot_hold_blocks(
         .await
         .map_err(crate::postgres_error)?;
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_admin_legal_holds h WHERE h.tenant_id=$1 AND h.release_operation IS NULL
-        AND (h.selector_kind IN ('tenant','time') OR EXISTS(SELECT 1 FROM aequora_snapshot_entities e
+        AND (h.selector_kind IN ('tenant','time','subject','class','matter') OR EXISTS(SELECT 1 FROM aequora_snapshot_entities e
             WHERE e.tenant_id=h.tenant_id AND e.snapshot_id=$2 AND e.entity_type=h.entity_type AND e.entity_id=h.entity_id)))")
         .bind(tenant.as_uuid()).bind(snapshot.as_uuid()).fetch_one(&mut **tx).await.map_err(crate::postgres_error)
 }
@@ -157,19 +172,20 @@ pub(crate) async fn export_hold_guard(
         .map(|entity| entity.entity_id.as_uuid())
         .collect();
     let blocked=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_admin_legal_holds h WHERE h.tenant_id=$1 AND h.release_operation IS NULL
-        AND (h.selector_kind IN ('tenant','time') OR EXISTS(SELECT 1 FROM UNNEST($2::integer[],$3::uuid[]) AS e(entity_type,entity_id)
+        AND (h.selector_kind IN ('tenant','time','subject','class','matter') OR EXISTS(SELECT 1 FROM UNNEST($2::integer[],$3::uuid[]) AS e(entity_type,entity_id)
             WHERE e.entity_type=h.entity_type AND e.entity_id=h.entity_id)))")
         .bind(tenant.as_uuid()).bind(types).bind(ids).fetch_one(&mut **tx).await.map_err(crate::postgres_error)?;
     Ok((revision, blocked))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct SelectorColumns {
     kind: &'static str,
     entity_type: Option<i32>,
     entity_id: Option<Uuid>,
     from: Option<i64>,
     through: Option<i64>,
+    payload: Option<Vec<u8>>,
 }
 
 fn selector_columns(selector: &HoldSelector) -> Result<SelectorColumns, AdminError> {
@@ -179,6 +195,7 @@ fn selector_columns(selector: &HoldSelector) -> Result<SelectorColumns, AdminErr
         entity_id: None,
         from: None,
         through: None,
+        payload: None,
     };
     match selector {
         HoldSelector::Tenant => {}
@@ -199,7 +216,30 @@ fn selector_columns(selector: &HoldSelector) -> Result<SelectorColumns, AdminErr
             columns.through =
                 Some(i64::try_from(*through_unix_ms).map_err(|_| AdminError::InvalidTarget)?);
         }
+        HoldSelector::Subject(subject) => {
+            let valid = match subject {
+                DataSubjectRef::Principal(actor) => !actor.as_uuid().is_nil(),
+                DataSubjectRef::Entity(entity) => !entity.entity_id.as_uuid().is_nil(),
+                DataSubjectRef::Pseudonymous(digest) => *digest != [0; 32],
+                DataSubjectRef::Custom(value) => !value.trim().is_empty() && value.len() <= 512,
+            };
+            if !valid {
+                return Err(AdminError::InvalidTarget);
+            }
+            columns.kind = "subject";
+        }
+        HoldSelector::DataClass(_) => columns.kind = "class",
+        HoldSelector::LegalMatter(value) if !value.trim().is_empty() && value.len() <= 512 => {
+            columns.kind = "matter";
+        }
         _ => return Err(AdminError::InvalidTarget),
+    }
+    if matches!(columns.kind, "subject" | "class" | "matter") {
+        let bytes = postcard::to_allocvec(selector).map_err(|_| AdminError::CanonicalEncoding)?;
+        if bytes.len() > 520 {
+            return Err(AdminError::InvalidTarget);
+        }
+        columns.payload = Some(bytes);
     }
     Ok(columns)
 }
@@ -210,7 +250,7 @@ fn target_for(
     revision: i64,
     selector: &HoldSelector,
 ) -> Result<AdminTarget, AdminError> {
-    selector_columns(selector)?;
+    let columns = selector_columns(selector)?;
     let (kind, id) = match selector {
         HoldSelector::Tenant => (
             "postgres-tenant-legal-hold",
@@ -235,13 +275,34 @@ fn target_for(
                 hold.as_uuid()
             ),
         ),
-        _ => return Err(AdminError::InvalidTarget),
+        HoldSelector::Subject(DataSubjectRef::Custom(value)) => (
+            "postgres-subject-legal-hold",
+            format!("{}:{revision}:text:{value}", hold.as_uuid()),
+        ),
+        HoldSelector::LegalMatter(value) => (
+            "postgres-matter-legal-hold",
+            format!("{}:{revision}:{value}", hold.as_uuid()),
+        ),
+        HoldSelector::Subject(_) | HoldSelector::DataClass(_) => (
+            if columns.kind == "subject" {
+                "postgres-subject-legal-hold"
+            } else {
+                "postgres-class-legal-hold"
+            },
+            format!(
+                "{}:{revision}:{}",
+                hold.as_uuid(),
+                hex::encode(columns.payload.ok_or(AdminError::InvalidTarget)?)
+            ),
+        ),
     };
-    Ok(AdminTarget {
+    let target = AdminTarget {
         kind: kind.into(),
         tenant_id: Some(tenant),
         id,
-    })
+    };
+    target.validate()?;
+    Ok(target)
 }
 
 fn command_parts(
@@ -273,6 +334,36 @@ fn command_parts(
             from_unix_ms: field()?.parse().map_err(|_| AdminError::InvalidTarget)?,
             through_unix_ms: field()?.parse().map_err(|_| AdminError::InvalidTarget)?,
         },
+        "postgres-matter-legal-hold" => {
+            let value = target
+                .id
+                .splitn(3, ':')
+                .nth(2)
+                .ok_or(AdminError::InvalidTarget)?;
+            HoldSelector::LegalMatter(value.into())
+        }
+        "postgres-subject-legal-hold"
+            if target
+                .id
+                .splitn(3, ':')
+                .nth(2)
+                .is_some_and(|value| value.starts_with("text:")) =>
+        {
+            let value = target
+                .id
+                .splitn(3, ':')
+                .nth(2)
+                .and_then(|value| value.strip_prefix("text:"))
+                .ok_or(AdminError::InvalidTarget)?;
+            HoldSelector::Subject(DataSubjectRef::Custom(value.into()))
+        }
+        "postgres-subject-legal-hold" | "postgres-class-legal-hold" => {
+            let bytes = hex::decode(field()?).map_err(|_| AdminError::InvalidTarget)?;
+            if bytes.len() > 520 {
+                return Err(AdminError::InvalidTarget);
+            }
+            postcard::from_bytes(&bytes).map_err(|_| AdminError::InvalidTarget)?
+        }
         _ => return Err(AdminError::InvalidTarget),
     };
     if hold.as_uuid().is_nil()
@@ -294,9 +385,9 @@ async fn require_hold_state(
     let columns = selector_columns(selector)?;
     let state:Option<(bool,bool)>=sqlx::query_as("SELECT release_operation IS NOT NULL,
         selector_kind=$3 AND entity_type IS NOT DISTINCT FROM $4 AND entity_id IS NOT DISTINCT FROM $5
-        AND from_ms IS NOT DISTINCT FROM $6 AND through_ms IS NOT DISTINCT FROM $7
+        AND from_ms IS NOT DISTINCT FROM $6 AND through_ms IS NOT DISTINCT FROM $7 AND selector_payload IS NOT DISTINCT FROM $8
         FROM aequora_admin_legal_holds WHERE tenant_id=$1 AND hold_id=$2")
-        .bind(tenant.as_uuid()).bind(hold.as_uuid()).bind(columns.kind).bind(columns.entity_type).bind(columns.entity_id).bind(columns.from).bind(columns.through)
+        .bind(tenant.as_uuid()).bind(hold.as_uuid()).bind(columns.kind).bind(columns.entity_type).bind(columns.entity_id).bind(columns.from).bind(columns.through).bind(columns.payload)
         .fetch_optional(&mut **tx).await.map_err(db_error)?;
     if (release && state != Some((false, true))) || (!release && state.is_some()) {
         return Err(AdminError::PlanStale);
@@ -317,8 +408,8 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         self.legal_hold_selector_target(tenant, hold, &HoldSelector::Tenant, release)
     }
 
-    /// Loads a reviewed tenant, entity or authoritative ingestion time-range hold target.
-    /// Unsupported selectors require application classification and are rejected.
+    /// Loads a reviewed legal-hold target. Unclassified subject, class and matter
+    /// selectors conservatively retain all potentially affected tenant artifacts.
     /// # Errors
     /// Rejects unknown selectors, stale or mismatched hold identity, or unavailable storage.
     pub fn legal_hold_selector_target(
@@ -392,8 +483,8 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
                     .bind(tenant.as_uuid()).bind(hold.as_uuid()).bind(id.as_uuid()).bind(now).bind(&action.actor.principal_id)
                     .execute(&mut *tx).await.map_err(db_error)?;
             } else {
-                sqlx::query("INSERT INTO aequora_admin_legal_holds(tenant_id,hold_id,create_operation,created_at_ms,created_by,selector_kind,entity_type,entity_id,from_ms,through_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-                    .bind(tenant.as_uuid()).bind(hold.as_uuid()).bind(id.as_uuid()).bind(now).bind(&action.actor.principal_id).bind(columns.kind).bind(columns.entity_type).bind(columns.entity_id).bind(columns.from).bind(columns.through)
+                sqlx::query("INSERT INTO aequora_admin_legal_holds(tenant_id,hold_id,create_operation,created_at_ms,created_by,selector_kind,entity_type,entity_id,from_ms,through_ms,selector_payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+                    .bind(tenant.as_uuid()).bind(hold.as_uuid()).bind(id.as_uuid()).bind(now).bind(&action.actor.principal_id).bind(columns.kind).bind(columns.entity_type).bind(columns.entity_id).bind(columns.from).bind(columns.through).bind(columns.payload)
                     .execute(&mut *tx).await.map_err(db_error)?;
             }
             let next=revision.checked_add(1).ok_or(AdminError::GenerationExhausted)?;
@@ -432,8 +523,8 @@ async fn receipt_matches(
          WHERE r.operation_id=$1 AND r.action_digest=$2 AND r.tenant_id=$3 AND r.hold_id=$4
          AND r.source_revision=$5 AND r.released=$6
          AND h.selector_kind=$7 AND h.entity_type IS NOT DISTINCT FROM $8 AND h.entity_id IS NOT DISTINCT FROM $9
-         AND h.from_ms IS NOT DISTINCT FROM $10 AND h.through_ms IS NOT DISTINCT FROM $11
+         AND h.from_ms IS NOT DISTINCT FROM $10 AND h.through_ms IS NOT DISTINCT FROM $11 AND h.selector_payload IS NOT DISTINCT FROM $12
          AND CASE WHEN r.released THEN h.release_operation=r.operation_id ELSE h.create_operation=r.operation_id END)")
         .bind(record.action.admin_operation_id.as_uuid()).bind(record.payload_digest.as_slice()).bind(tenant.as_uuid())
-        .bind(hold.as_uuid()).bind(revision).bind(release).bind(columns.kind).bind(columns.entity_type).bind(columns.entity_id).bind(columns.from).bind(columns.through).fetch_one(&mut **tx).await.map_err(db_error)
+        .bind(hold.as_uuid()).bind(revision).bind(release).bind(columns.kind).bind(columns.entity_type).bind(columns.entity_id).bind(columns.from).bind(columns.through).bind(columns.payload).fetch_one(&mut **tx).await.map_err(db_error)
 }
