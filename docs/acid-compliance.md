@@ -96,7 +96,7 @@ journal, ledger and audit evidence in the same transaction. Existing duplicate
 ledger replay precedes the new authorization gate, so later hold and lease changes
 do not erase an already committed result. `postgres_jobs` exercises unapproved,
 unclaimed, changed-payload, committed and duplicate attempts. External provider
-dispatch and receipt transactions grant no Tx A, Tx B or Tx C cursor authority.
+dispatch and receipt transactions grant no Tx A, Tx B or Tx C cursor authority. The reviewed command-envelope builder checks the exact payload digest and binds the job causation; active-job recovery verifies the committed receipt without applying the command again. A local logical PostgreSQL backup and restore matched the journal, operation ledger, audit log, jobs and reviewed governance evidence row digests. Production PITR remains an environment gate.
 
 ## Failure and recovery evidence
 
