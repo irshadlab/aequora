@@ -49,8 +49,11 @@ PostgreSQL migration 66 and Stoolap migration 10 implement
 [reviewed rebootstrap fencing and installation receipts](operational-control-plane-admin-api-completion.md#reviewed-device-scope-rebootstrap).
 The normal server exchange directs the affected device and scope through
 bootstrap, and new Tx B writes remain fenced until authenticated installation
-evidence clears the requirement. Scope generation transitions, membership
-projection and receipt transport remain open.
+evidence clears the requirement. Migration 67 adds [reviewed scope-generation recovery barriers](operational-control-plane-admin-api-completion.md#reviewed-scope-generation-recovery-barrier).
+A generation bump requires verified installation independently for each
+active device binding and establishes an installation cursor floor. The server
+and Tx B enforce that barrier. Membership projection, versioned application
+scope semantics remain open. The opt-in authenticated HTTP receipt endpoint and PostgreSQL installation sink are implemented; host registration and real credential verification remain.
 
 ## Deliberate host responsibilities
 
