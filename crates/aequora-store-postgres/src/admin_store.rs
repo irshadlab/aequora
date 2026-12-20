@@ -15,8 +15,18 @@ use sqlx::{PgPool, Postgres, Transaction};
 use std::{future::Future, sync::Arc};
 
 mod audit_export;
+mod reviewed_governance;
+mod snapshot_export_custody;
 pub use audit_export::{AuditExportArtifact, AuditExportRequest};
 pub(crate) use audit_export::{MIGRATION_0063, MIGRATION_0064};
+pub use reviewed_governance::{
+    DomainErasureBinding, GovernanceWork, GovernanceWorkReceipt, GovernanceWorkSpec,
+};
+pub(crate) use reviewed_governance::{
+    MIGRATION_0075, authorize_domain_erasure_commit, record_domain_erasure_commit,
+};
+pub(crate) use snapshot_export_custody::MIGRATION_0072;
+pub use snapshot_export_custody::{SnapshotExportContract, SnapshotExportCustodyRequest};
 mod compatibility;
 pub(crate) use compatibility::MIGRATION_0061;
 pub use compatibility::PublishedCompatibilityPolicy;
@@ -43,7 +53,8 @@ pub(crate) use maintenance::{
 };
 mod legal_hold;
 pub(crate) use legal_hold::{
-    MIGRATION_0060, MIGRATION_0062, MIGRATION_0068, journal_hold_limit, snapshot_hold_blocks,
+    MIGRATION_0060, MIGRATION_0062, MIGRATION_0068, journal_hold_limit, lock_tenant,
+    snapshot_hold_blocks,
 };
 mod integrity_repair;
 pub(crate) use integrity_repair::MIGRATION_0059;
@@ -118,6 +129,7 @@ pub struct PostgresAdminStore<R> {
     authority: AuthorityCommitContext,
     runtime: R,
     job_registry: Option<Arc<aequora_authority::jobs::JobRegistry>>,
+    snapshot_export_contract: Option<Arc<SnapshotExportContract>>,
 }
 
 impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
@@ -128,6 +140,7 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
             authority,
             runtime,
             job_registry: None,
+            snapshot_export_contract: None,
         }
     }
 
@@ -138,6 +151,13 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         registry: Arc<aequora_authority::jobs::JobRegistry>,
     ) -> Self {
         self.job_registry = Some(registry);
+        self
+    }
+
+    /// Registers the host's trusted canonical snapshot mapping and bounded export policy.
+    #[must_use]
+    pub fn with_snapshot_export_contract(mut self, contract: Arc<SnapshotExportContract>) -> Self {
+        self.snapshot_export_contract = Some(contract);
         self
     }
 
@@ -256,6 +276,12 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
                     self.verifies_rebootstrap_completion(record)
                 }
                 AdminCommand::DrainRegion { .. } => self.verifies_region_drain_completion(record),
+                command if reviewed_governance::supports(command) => {
+                    self.verifies_reviewed_governance_completion(record)
+                }
+                command if snapshot_export_custody::supports(command) => {
+                    self.verifies_snapshot_export_custody(record)
+                }
                 AdminCommand::CreateExport { .. } => self.verifies_audit_export_completion(record),
                 command if audit_export::supports_purge(command) => {
                     self.verifies_export_purge_completion(record)
