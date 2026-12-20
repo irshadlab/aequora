@@ -1,0 +1,126 @@
+//! HTTPS gateway for qualified, physically fenced external retention and key custody providers.
+use crate::{RequestHeaders, read_bounded};
+use aequora_authority::governance::{
+    ExternalGovernanceDispatch, ExternalGovernanceProvider, ExternalGovernanceReceipt,
+    GovernanceError,
+};
+use async_trait::async_trait;
+use http::{HeaderValue, header::CONTENT_TYPE};
+use reqwest::{Client, ClientBuilder, Url, redirect};
+use std::sync::Arc;
+
+/// The provider must authenticate the caller and enforce the exact live fence
+/// at the irreversible effect boundary. This adapter never retries ambiguous effects.
+pub struct HttpGovernanceGateway {
+    client: Client,
+    execute_endpoint: Url,
+    lookup_endpoint: Url,
+    headers: Arc<dyn RequestHeaders>,
+    limits: (usize, usize),
+}
+impl HttpGovernanceGateway {
+    /// Configures a trusted HTTPS provider endpoint with explicit request/response bounds.
+    ///
+    /// # Errors
+    /// Rejects invalid endpoint or client configuration.
+    pub fn new(
+        client: ClientBuilder,
+        endpoint: &Url,
+        headers: Arc<dyn RequestHeaders>,
+        limits: (usize, usize),
+    ) -> Result<Self, GovernanceError> {
+        if endpoint.scheme() != "https"
+            || endpoint.host_str().is_none()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.fragment().is_some()
+            || limits.0 == 0
+            || limits.1 == 0
+        {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        let client = client
+            .redirect(redirect::Policy::none())
+            .build()
+            .map_err(|_| GovernanceError::ExternalEffectUnverified)?;
+        let execute_endpoint = endpoint
+            .join("/governance/v1/execute-fenced")
+            .map_err(|_| GovernanceError::InvalidPurgePlan)?;
+        let lookup_endpoint = endpoint
+            .join("/governance/v1/lookup-fenced")
+            .map_err(|_| GovernanceError::InvalidPurgePlan)?;
+        Ok(Self {
+            client,
+            execute_endpoint,
+            lookup_endpoint,
+            headers,
+            limits,
+        })
+    }
+}
+impl HttpGovernanceGateway {
+    async fn post<Reply: serde::de::DeserializeOwned>(
+        &self,
+        endpoint: &Url,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<Reply, GovernanceError> {
+        dispatch.digest()?;
+        let body =
+            aequora_codec::to_json(dispatch).map_err(|_| GovernanceError::InvalidPurgePlan)?;
+        if body.len() > self.limits.0 {
+            return Err(GovernanceError::LimitExceeded);
+        }
+        let mut headers = self
+            .headers
+            .headers()
+            .map_err(|_| GovernanceError::ExternalEffectUnverified)?;
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let response = self
+            .client
+            .post(endpoint.clone())
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| GovernanceError::ExternalEffectUnverified)?;
+        if !response.status().is_success()
+            || response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                != Some("application/json")
+        {
+            return Err(GovernanceError::ExternalEffectUnverified);
+        }
+        let bytes = read_bounded(response, self.limits.1)
+            .await
+            .map_err(|_| GovernanceError::ExternalEffectUnverified)?;
+        aequora_codec::from_json(
+            std::str::from_utf8(&bytes).map_err(|_| GovernanceError::ExternalEffectUnverified)?,
+        )
+        .map_err(|_| GovernanceError::ExternalEffectUnverified)
+    }
+}
+#[async_trait]
+impl ExternalGovernanceProvider for HttpGovernanceGateway {
+    async fn lookup_fenced(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<Option<ExternalGovernanceReceipt>, GovernanceError> {
+        let receipt: Option<ExternalGovernanceReceipt> =
+            self.post(&self.lookup_endpoint, dispatch).await?;
+        if let Some(receipt) = &receipt {
+            receipt.verify_against(dispatch)?;
+        }
+        Ok(receipt)
+    }
+    async fn execute_fenced(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<ExternalGovernanceReceipt, GovernanceError> {
+        let receipt: ExternalGovernanceReceipt =
+            self.post(&self.execute_endpoint, dispatch).await?;
+        receipt.verify_against(dispatch)?;
+        Ok(receipt)
+    }
+}
