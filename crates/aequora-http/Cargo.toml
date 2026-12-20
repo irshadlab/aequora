@@ -8,6 +8,7 @@ description.workspace = true
 repository.workspace = true
 
 [dependencies]
+aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
 aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
 aequora-codec = { version = "0.1.1", path = "../aequora-codec", features = ["zstd", "json"] }
 aequora-observability = { version = "0.1.1", path = "../aequora-observability" }
@@ -20,7 +21,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 aequora-axum = { version = "0.1.1", path = "../aequora-axum" }
-aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
 aequora-server = { version = "0.1.1", path = "../aequora-server" }
 aequora-types = { version = "0.1.1", path = "../aequora-types" }
 axum.workspace = true
