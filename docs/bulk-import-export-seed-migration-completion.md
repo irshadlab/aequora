@@ -40,6 +40,22 @@ The public `aequora-testkit::migration::FaultInjectingImportSink` and `migration
 exercise rollback after staged data but before checkpoint, commit followed by response loss,
 idempotent retry, exact source checksum/identity reuse, and durable duplicate-safe quarantine.
 
+## Bounded PostgreSQL snapshot export
+
+`SqlxPostgresBackend::export_published_snapshot` accepts an exact tenant,
+snapshot and cursor boundary through `SnapshotExportRequest`. One repeatable
+read holds the published snapshot header, checks its persisted publication
+root and bounds record count and payload size before reading. A trusted
+`SnapshotRecordMapper` maps every snapshot entity, including tombstones, to
+one canonical record. The resulting `CanonicalExport` is schema-verified,
+chunk-hashed and checked against the encoded artifact limit. The
+`postgres_feed` suite verifies exact replay, tenant isolation, size limits
+and rejection after publication data corruption. Existing
+`AEQ-INV-IMP001`–`AEQ-INV-IMP006` canonical artifact contracts apply.
+
+Host authorization, domain mappings, audited export-copy custody and retention,
+other source/sink adapters and production throughput remain open.
+
 ## Host and deployment responsibilities
 
 A real migration still requires the host to:
