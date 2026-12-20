@@ -1106,16 +1106,20 @@ async fn approve_governance(
     use aequora_store_postgres::admin_store::GovernanceWork;
     Ok(tokio::task::spawn_blocking(move || {
         let mut actor = job_admin(tenant, now);
-        actor
-            .permissions
-            .extend([PermissionId::GovernanceExecute, PermissionId::CryptoDestroy]);
+        actor.permissions.extend([
+            PermissionId::GovernanceExecute,
+            PermissionId::CryptoDestroy,
+            PermissionId::CryptoRotate,
+            PermissionId::CryptoRevoke,
+        ]);
         let mut reviewer = actor.clone();
         reviewer.principal_id = "governance-reviewer".into();
         let target = admin.reviewed_governance_target(&spec)?;
-        let command = if matches!(&spec.work, GovernanceWork::DestroyKey(_)) {
-            AdminCommand::DestroyKey { target }
-        } else {
-            AdminCommand::ExecuteGovernancePlan { target }
+        let command = match &spec.work {
+            GovernanceWork::DestroyKey(_) => AdminCommand::DestroyKey { target },
+            GovernanceWork::RotateSigningKey(_) => AdminCommand::RotateKey { target },
+            GovernanceWork::RevokeSigningKey(_) => AdminCommand::RevokeKey { target },
+            _ => AdminCommand::ExecuteGovernancePlan { target },
         };
         let service = AdminService::new(admin.clone(), admin.clone(), admin.clone());
         let mut request = action(&actor, command);
@@ -1175,6 +1179,32 @@ async fn verify_domain_erasure(
     let checked =
         tokio::task::spawn_blocking(move || dispatch.reviewed_governance_dispatch(lease)).await??;
     assert_eq!(checked, spec);
+    let aequora_store_postgres::admin_store::GovernanceWork::DomainErasure(binding) = &spec.work
+    else {
+        return Err("expected domain binding".into());
+    };
+    let mapped = binding.mapped_operation(
+        job,
+        b"delete".to_vec(),
+        aequora_types::ProtocolVersion(1),
+        aequora_types::SchemaVersion(1),
+        commit.timestamp,
+    )?;
+    assert_eq!(mapped.operation_id, commit.operation_id);
+    assert_eq!(mapped.metadata.lineage, commit.operation_lineage);
+    assert_eq!(mapped.base_version, commit.expected_version);
+    assert!(
+        binding
+            .mapped_operation(
+                job,
+                b"other".to_vec(),
+                aequora_types::ProtocolVersion(1),
+                aequora_types::SchemaVersion(1),
+                commit.timestamp
+            )
+            .is_err()
+    );
+    assert!(!admin.recover_reviewed_domain_erasure(lease).await?);
     let mut wrong = commit.clone();
     wrong.command_digest = [7; 32];
     assert!(backend.commit_operation(wrong).await.is_err());
@@ -1186,6 +1216,7 @@ async fn verify_domain_erasure(
         backend.commit_operation(commit).await?,
         CommitOutcome::Duplicate(_)
     ));
+    assert!(admin.recover_reviewed_domain_erasure(lease).await?);
     let confirm = admin.clone();
     tokio::task::spawn_blocking(move || {
         confirm.confirm_reviewed_governance(lease, &GovernanceWorkReceipt::DomainErasure)
@@ -1294,11 +1325,47 @@ async fn domain_erasure_fixture(
     commit.payload = vec![];
     let spec = GovernanceWorkSpec {
         work: GovernanceWork::DomainErasure(binding),
-        job_kind: JobKind::new(3)?,
+        job_kind: JobKind::new(4)?,
         job_version: JobPayloadSchemaVersion::new(1)?,
         retention_class: 1,
     };
     Ok((commit, spec))
+}
+
+struct LostGovernanceReply {
+    result: aequora_authority::governance::ExternalGovernanceResult,
+    executions: std::sync::atomic::AtomicUsize,
+    lookups: std::sync::atomic::AtomicUsize,
+}
+#[async_trait::async_trait]
+impl aequora_authority::governance::ExternalGovernanceProvider for LostGovernanceReply {
+    async fn execute_fenced(
+        &self,
+        _: &aequora_authority::governance::ExternalGovernanceDispatch,
+    ) -> Result<
+        aequora_authority::governance::ExternalGovernanceReceipt,
+        aequora_authority::governance::GovernanceError,
+    > {
+        self.executions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(aequora_authority::governance::GovernanceError::ExternalEffectUnverified)
+    }
+    async fn lookup_fenced(
+        &self,
+        dispatch: &aequora_authority::governance::ExternalGovernanceDispatch,
+    ) -> Result<
+        Option<aequora_authority::governance::ExternalGovernanceReceipt>,
+        aequora_authority::governance::GovernanceError,
+    > {
+        use aequora_authority::governance::ExternalGovernanceReceipt;
+        self.lookups
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Some(ExternalGovernanceReceipt {
+            dispatch_digest: dispatch.digest()?,
+            evidence_digest: [9; 32],
+            result: self.result.clone(),
+        }))
+    }
 }
 
 async fn verify_external_governance(
@@ -1306,15 +1373,17 @@ async fn verify_external_governance(
     jobs: &PostgresJobStore,
     authority: AuthorityCommitContext,
 ) -> TestResult {
-    use aequora_authority::governance::*;
-    use aequora_store_postgres::admin_store::{GovernanceWorkReceipt, GovernanceWorkSpec};
+    use aequora_store_postgres::admin_store::GovernanceWorkSpec;
     let tenant = TenantId::new();
     let now = u64::try_from(
         SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)?
             .as_millis(),
     )?;
-    for (work, receipt) in external_governance_fixture(tenant, now)? {
+    for (index, (work, receipt)) in external_governance_fixture(tenant, now)?
+        .into_iter()
+        .enumerate()
+    {
         let admin = Arc::new(
             PostgresAdminStore::new(
                 backend.pool().clone(),
@@ -1325,7 +1394,7 @@ async fn verify_external_governance(
         );
         let spec = GovernanceWorkSpec {
             work,
-            job_kind: JobKind::new(2)?,
+            job_kind: JobKind::new(5)?,
             job_version: JobPayloadSchemaVersion::new(1)?,
             retention_class: 1,
         };
@@ -1333,44 +1402,130 @@ async fn verify_external_governance(
             approve_governance(admin.clone(), spec.clone(), tenant, now).await?;
         let mut request = claim_request(WorkerId::new(), 1)?;
         request.supported_kinds = [spec.job_kind].into();
-        let claim = jobs.claim_ready(request).await?.remove(0);
-        assert_eq!(claim.job.job_id, job);
-        let lease = update(&claim);
-        let confirm = admin.clone();
-        tokio::task::spawn_blocking(move || {
-            assert_eq!(confirm.reviewed_governance_dispatch(lease)?, spec);
-            assert!(
-                confirm
-                    .confirm_reviewed_governance(lease, &GovernanceWorkReceipt::DomainErasure)
-                    .is_err()
-            );
-            let dispatch = confirm.reviewed_external_governance_dispatch(lease)?;
-            assert_eq!(
-                confirm.reviewed_external_governance_attempts(lease, None, 10)?,
-                vec![dispatch.clone()]
-            );
-            let original = ExternalGovernanceReceipt {
-                dispatch_digest: dispatch.digest().map_err(|_| AdminError::StoreContract)?,
-                evidence_digest: [9; 32],
-                result: receipt,
-            };
-            let wrong = GovernanceWorkReceipt::External(ExternalGovernanceReceipt {
-                dispatch_digest: [0; 32],
-                ..original.clone()
-            });
-            assert!(confirm.confirm_reviewed_governance(lease, &wrong).is_err());
-            let receipt = GovernanceWorkReceipt::External(original);
-            confirm.confirm_reviewed_governance(lease, &receipt)?;
-            confirm.confirm_reviewed_governance(lease, &receipt)
-        })
-        .await??;
-        jobs.finish(lease, JobRunOutcome::Completed { result: None })
-            .await?;
+        let provider = LostGovernanceReply {
+            result: receipt,
+            executions: std::sync::atomic::AtomicUsize::new(0),
+            lookups: std::sync::atomic::AtomicUsize::new(0),
+        };
+        if index == 0 {
+            verify_governance_polling(&admin, jobs, request, &provider).await?;
+        } else {
+            verify_governance_attempt(&admin, jobs, request, job, spec, provider).await?;
+        }
         tokio::task::spawn_blocking(move || {
             admin.recover_postgres_completion(operation, &actor, now)
         })
         .await??;
     }
+    Ok(())
+}
+
+async fn verify_governance_polling(
+    admin: &PostgresAdminStore<Runtime>,
+    jobs: &PostgresJobStore,
+    request: ClaimRequest,
+    provider: &LostGovernanceReply,
+) -> TestResult {
+    use aequora_store_postgres::admin_store::ExternalGovernanceProgress;
+    assert_eq!(
+        admin
+            .poll_reviewed_external_governance_once(jobs, request.clone(), provider)
+            .await?,
+        Some(ExternalGovernanceProgress::AwaitingReceipt)
+    );
+    // Wait for the registered bounded retry delay, then only lookup the old attempt.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(
+        admin
+            .poll_reviewed_external_governance_once(jobs, request, provider)
+            .await?,
+        Some(ExternalGovernanceProgress::Verified)
+    );
+    assert_eq!(
+        provider
+            .executions
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        provider.lookups.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    Ok(())
+}
+
+async fn verify_governance_attempt(
+    admin: &Arc<PostgresAdminStore<Runtime>>,
+    jobs: &PostgresJobStore,
+    request: ClaimRequest,
+    job: JobId,
+    spec: aequora_store_postgres::admin_store::GovernanceWorkSpec,
+    provider: LostGovernanceReply,
+) -> TestResult {
+    use aequora_authority::governance::ExternalGovernanceReceipt;
+    use aequora_store_postgres::admin_store::{ExternalGovernanceProgress, GovernanceWorkReceipt};
+    let claim = jobs.claim_ready(request).await?.remove(0);
+    assert_eq!(claim.job.job_id, job);
+    let lease = update(&claim);
+    let confirm = admin.clone();
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(confirm.reviewed_governance_dispatch(lease)?, spec);
+        assert!(
+            confirm
+                .confirm_reviewed_governance(lease, &GovernanceWorkReceipt::DomainErasure)
+                .is_err()
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    assert_eq!(
+        admin
+            .run_reviewed_external_governance(lease, &provider)
+            .await?,
+        ExternalGovernanceProgress::AwaitingReceipt
+    );
+    assert_eq!(
+        admin
+            .run_reviewed_external_governance(lease, &provider)
+            .await?,
+        ExternalGovernanceProgress::Verified
+    );
+    assert_eq!(
+        admin
+            .run_reviewed_external_governance(lease, &provider)
+            .await?,
+        ExternalGovernanceProgress::Verified
+    );
+    assert_eq!(
+        provider
+            .executions
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        provider.lookups.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    let confirm = admin.clone();
+    tokio::task::spawn_blocking(move || {
+        let dispatch = confirm
+            .reviewed_external_governance_attempts(lease, None, 10)?
+            .remove(0);
+        let original = ExternalGovernanceReceipt {
+            dispatch_digest: dispatch.digest().map_err(|_| AdminError::StoreContract)?,
+            evidence_digest: [9; 32],
+            result: provider.result,
+        };
+        let wrong = GovernanceWorkReceipt::External(ExternalGovernanceReceipt {
+            dispatch_digest: [0; 32],
+            ..original.clone()
+        });
+        assert!(confirm.confirm_reviewed_governance(lease, &wrong).is_err());
+        confirm.confirm_reviewed_governance(lease, &GovernanceWorkReceipt::External(original))
+    })
+    .await??;
+    jobs.finish(lease, JobRunOutcome::Completed { result: None })
+        .await?;
     Ok(())
 }
 
@@ -1381,7 +1536,7 @@ fn external_governance_fixture(
     [(
         aequora_store_postgres::admin_store::GovernanceWork,
         aequora_authority::governance::ExternalGovernanceResult,
-    ); 2],
+    ); 4],
 > {
     use aequora_authority::governance::*;
     use aequora_store_postgres::admin_store::GovernanceWork;
@@ -1430,7 +1585,45 @@ fn external_governance_fixture(
         authorization_digest: key.authorization_digest,
         decision: key.verify()?,
     };
+    let rotation = SigningKeyTransition {
+        tenant_id: tenant,
+        previous_key: uuid::Uuid::now_v7(),
+        successor_key: uuid::Uuid::now_v7(),
+        expected_registry_digest: [4; 32],
+        requested_at_unix_ms: now,
+        revocation: None,
+    };
+    let revocation = SigningKeyTransition {
+        previous_key: rotation.successor_key,
+        successor_key: uuid::Uuid::now_v7(),
+        expected_registry_digest: [5; 32],
+        revocation: Some(SigningKeyRevocation {
+            reason_code: 1,
+            compromise_time_unix_ms: Some(now),
+        }),
+        ..rotation
+    };
+    let rotation_receipt = SigningKeyTransitionReceipt {
+        transition: rotation,
+        published_registry_digest: [5; 32],
+        predecessor_metadata_digest: [6; 32],
+        successor_public_key_digest: [7; 32],
+        completed_at_unix_ms: now,
+    };
+    let revocation_receipt = SigningKeyTransitionReceipt {
+        transition: revocation,
+        published_registry_digest: [8; 32],
+        ..rotation_receipt
+    };
     Ok([
+        (
+            GovernanceWork::RotateSigningKey(rotation),
+            ExternalGovernanceResult::RotateSigningKey(Box::new(rotation_receipt)),
+        ),
+        (
+            GovernanceWork::RevokeSigningKey(revocation),
+            ExternalGovernanceResult::RevokeSigningKey(Box::new(revocation_receipt)),
+        ),
         (
             GovernanceWork::DestroyKey(key),
             ExternalGovernanceResult::DestroyKey(key_receipt),
