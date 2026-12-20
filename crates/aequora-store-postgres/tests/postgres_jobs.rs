@@ -387,8 +387,24 @@ fn job_registry(version: u16) -> TestResult<Arc<JobRegistry>> {
     registry.register(JobDescriptor {
         kind: JobKind::new(2)?,
         requires_external_idempotency: true,
-        ..descriptor
+        ..descriptor.clone()
     })?;
+    aequora_store_postgres::admin_store::register_reviewed_governance_jobs(
+        &mut registry,
+        JobDescriptor {
+            kind: JobKind::new(4)?,
+            ..descriptor.clone()
+        },
+        JobDescriptor {
+            kind: JobKind::new(5)?,
+            requires_external_idempotency: true,
+            retry_policy: RetryPolicy {
+                retryable_errors: [ErrorClass::ProviderTransient].into(),
+                ..descriptor.retry_policy.clone()
+            },
+            ..descriptor
+        },
+    )?;
     Ok(Arc::new(registry))
 }
 
