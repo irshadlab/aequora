@@ -90,6 +90,19 @@ that fail after witness reservation and checks exact retry, competing same-epoch
 rejection, full verification before activation, and rejection of stale writer tokens. The
 existing CI PostgreSQL job supplies the witness and candidate database URLs.
 
+## Host promotion orchestration
+
+Migration 74 and `epoch_witness::orchestrate_promotion` bind the exact
+approval and activation timestamp to a physical fence receipt, witnessed
+candidate preparation, recovery verification, activation and a monotonic
+traffic-switch receipt. Changed approvals and wrong proof identities fail.
+Switchover holds the current witness reservation and rechecks the candidate
+before and after host routing. `PromotionHost` requires idempotent physical
+fencing and a route update conditional on its monotonic authority fence,
+including delayed requests. The simulated host in
+`postgres_epoch_witness` exercises failure and replay; real infrastructure
+fencing, traffic routing and PITR drills remain external.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host owns approval authentication, physical fencing,
