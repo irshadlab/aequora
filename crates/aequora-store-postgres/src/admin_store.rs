@@ -20,8 +20,13 @@ pub(crate) use audit_export::{MIGRATION_0063, MIGRATION_0064};
 mod compatibility;
 pub(crate) use compatibility::MIGRATION_0061;
 pub use compatibility::PublishedCompatibilityPolicy;
+mod scope_generation;
+pub use scope_generation::ScopeGenerationRequirement;
+pub(crate) use scope_generation::{MIGRATION_0067, recovery_floor};
 mod rebootstrap;
-pub use rebootstrap::{DeviceRebootstrapRequest, DeviceRebootstrapRequirement};
+pub use rebootstrap::{
+    DeviceRebootstrapRequest, DeviceRebootstrapRequirement, PostgresInstallationSink,
+};
 pub(crate) use rebootstrap::{MIGRATION_0066, rebootstrap_pending};
 mod region_drain;
 pub(crate) use region_drain::MIGRATION_0065;
@@ -38,7 +43,7 @@ pub(crate) use maintenance::{
 };
 mod legal_hold;
 pub(crate) use legal_hold::{
-    MIGRATION_0060, MIGRATION_0062, journal_hold_limit, snapshot_hold_blocks,
+    MIGRATION_0060, MIGRATION_0062, MIGRATION_0068, journal_hold_limit, snapshot_hold_blocks,
 };
 mod integrity_repair;
 pub(crate) use integrity_repair::MIGRATION_0059;
@@ -243,6 +248,9 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
                 AdminCommand::RepairIntegrity { .. } => self.verifies_repair_completion(record),
                 AdminCommand::UpdateCompatibility { .. } => {
                     self.verifies_compatibility_completion(record)
+                }
+                AdminCommand::BumpScopeGeneration { .. } => {
+                    self.verifies_scope_generation_completion(record)
                 }
                 AdminCommand::ForceRebootstrap { .. } => {
                     self.verifies_rebootstrap_completion(record)
