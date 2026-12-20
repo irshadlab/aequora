@@ -2,7 +2,10 @@
 
 pub mod admission;
 
-use aequora_authority::executor::AuthContext;
+use aequora_authority::executor::{
+    AuthContext, BoundSyncIdentity, ScopeAuthorizer, SnapshotInstallationSink,
+    SyncBindingAuthorizer,
+};
 use aequora_codec::{
     CodecError, Compression, DecodeLimits, EncodeOptions, HEADER_LEN, MessageKind, inspect_header,
 };
@@ -98,6 +101,42 @@ pub trait HttpAuthenticator: Send + Sync {
     ) -> Result<AuthContext, AuthenticationFailure>;
 }
 
+/// Verifies an opaque credential and its signed or otherwise authenticated binding generation.
+#[async_trait]
+pub trait BoundHttpAuthenticator: Send + Sync {
+    async fn authenticate_bound(
+        &self,
+        credential: &PresentedCredential,
+    ) -> Result<BoundSyncIdentity, AuthenticationFailure>;
+}
+
+/// Recovery-enabled authentication uses the same authoritative binding gate for every route.
+#[derive(Clone)]
+pub struct RecoveryHttpService {
+    pub credentials: Arc<dyn BoundHttpAuthenticator>,
+    pub bindings: Arc<dyn SyncBindingAuthorizer>,
+    pub scopes: Arc<dyn ScopeAuthorizer>,
+    pub installations: Arc<dyn SnapshotInstallationSink>,
+}
+impl RecoveryHttpService {
+    async fn authenticate(
+        &self,
+        credential: &PresentedCredential,
+    ) -> Result<BoundSyncIdentity, AuthenticationFailure> {
+        let identity = self.credentials.authenticate_bound(credential).await?;
+        if identity.binding_generation == 0
+            || !self
+                .bindings
+                .binding_is_allowed(identity)
+                .await
+                .map_err(|_| AuthenticationFailure::Unavailable)?
+        {
+            return Err(AuthenticationFailure::Revoked);
+        }
+        Ok(identity)
+    }
+}
+
 /// Canonical transport context passed to thin route orchestration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RequestContext {
@@ -115,6 +154,7 @@ struct AppState {
     readiness: Arc<dyn ReadinessProbe>,
     lifecycle: ServerLifecycle,
     authenticator: Option<Arc<dyn HttpAuthenticator>>,
+    recovery: Option<RecoveryHttpService>,
 }
 
 #[derive(Debug)]
@@ -171,6 +211,66 @@ impl Clock for AdmissionClock {
 #[derive(Clone)]
 pub struct ServerLifecycle {
     inner: Arc<LifecycleInner>,
+}
+
+/// Applies a trusted regional drain observation to actual HTTP admission.
+pub struct RegionalHttpDrain {
+    lifecycle: ServerLifecycle,
+    authority: aequora_types::AuthorityId,
+    epoch: aequora_types::AuthorityEpoch,
+    region: aequora_types::RegionId,
+    observed: Mutex<Option<aequora_protocol::region::RegionalDrainPolicy>>,
+}
+
+impl RegionalHttpDrain {
+    #[must_use]
+    pub fn new(
+        lifecycle: ServerLifecycle,
+        authority: aequora_types::AuthorityId,
+        epoch: aequora_types::AuthorityEpoch,
+        region: aequora_types::RegionId,
+    ) -> Self {
+        Self {
+            lifecycle,
+            authority,
+            epoch,
+            region,
+            observed: Mutex::new(None),
+        }
+    }
+
+    /// Rejects stale, regressing or cross-timeline observations. An accepted
+    /// drain is irreversible for this listener, including on a later polling error.
+    ///
+    /// # Errors
+    /// Returns a regional error for an invalid or inconsistent observation.
+    pub fn apply(
+        &self,
+        policy: aequora_protocol::region::RegionalDrainPolicy,
+    ) -> Result<bool, aequora_protocol::region::RegionError> {
+        use aequora_protocol::region::RegionError;
+        let mut observed = self
+            .observed
+            .lock()
+            .map_err(|_| RegionError::ReplicaUnavailable)?;
+        if policy.authority_id != self.authority
+            || policy.authority_epoch != self.epoch
+            || policy.generation == 0
+            || observed.as_ref().is_some_and(|old| {
+                policy.generation < old.generation
+                    || !old.regions.is_subset(&policy.regions)
+                    || (policy.generation == old.generation && policy.regions != old.regions)
+            })
+        {
+            return Err(RegionError::ReplicaUnavailable);
+        }
+        let drain = policy.regions.contains(&self.region);
+        if drain {
+            let _ = self.lifecycle.begin_draining();
+        }
+        *observed = Some(policy);
+        Ok(drain)
+    }
 }
 
 /// Result of waiting for admitted synchronization work during graceful shutdown.
@@ -628,7 +728,7 @@ pub fn router_with_lifecycle(
     observer: Arc<dyn Observer>,
     readiness_probe: Arc<dyn ReadinessProbe>,
 ) -> (Router, ServerLifecycle) {
-    build_router(service, config, observer, readiness_probe, None)
+    build_router(service, config, observer, readiness_probe, None, None)
 }
 
 /// Builds a production authentication boundary and returns its graceful-drain handle.
@@ -648,6 +748,25 @@ pub fn router_with_authenticator(
         observer,
         readiness_probe,
         Some(authenticator),
+        None,
+    )
+}
+
+/// Enables the authenticated snapshot receipt endpoint and generation-aware credentials.
+pub fn router_with_recovery(
+    service: Arc<dyn ExchangeService>,
+    config: AxumConfig,
+    observer: Arc<dyn Observer>,
+    readiness_probe: Arc<dyn ReadinessProbe>,
+    recovery: RecoveryHttpService,
+) -> (Router, ServerLifecycle) {
+    build_router(
+        service,
+        config,
+        observer,
+        readiness_probe,
+        None,
+        Some(recovery),
     )
 }
 
@@ -657,8 +776,10 @@ fn build_router(
     observer: Arc<dyn Observer>,
     readiness_probe: Arc<dyn ReadinessProbe>,
     authenticator: Option<Arc<dyn HttpAuthenticator>>,
+    recovery: Option<RecoveryHttpService>,
 ) -> (Router, ServerLifecycle) {
     let lifecycle = ServerLifecycle::new(config, observer.clone());
+    let recovery_enabled = recovery.is_some();
     let state = AppState {
         service,
         config,
@@ -666,6 +787,7 @@ fn build_router(
         readiness: readiness_probe,
         lifecycle: lifecycle.clone(),
         authenticator,
+        recovery,
     };
     let router = Router::new()
         .route("/sync/v1/exchange", post(exchange))
@@ -674,9 +796,115 @@ fn build_router(
         .route("/sync/v1/health/live", get(liveness))
         .route("/sync/v1/ready", get(readiness))
         .route("/sync/v1/health/ready", get(readiness))
-        .layer(DefaultBodyLimit::max(config.max_body_bytes))
-        .with_state(state);
+        .layer(DefaultBodyLimit::max(config.max_body_bytes));
+    let router = if recovery_enabled {
+        router.route("/sync/v1/snapshot-installed", post(snapshot_installed))
+    } else {
+        router
+    };
+    let router = router.with_state(state);
     (router, lifecycle)
+}
+
+async fn snapshot_installed(
+    State(state): State<AppState>,
+    RequestIdentity(request_id): RequestIdentity,
+    Authentication(auth): Authentication,
+    admission: Admission,
+    request: Request,
+) -> Result<Response, HttpError> {
+    let error = |error: HttpError| error.with_request_id(request_id);
+    let recovery = state
+        .recovery
+        .as_ref()
+        .ok_or_else(|| error(HttpError::AuthenticationRejected))?;
+    let identity = request
+        .extensions()
+        .get::<BoundSyncIdentity>()
+        .copied()
+        .ok_or_else(|| error(HttpError::AuthenticationRejected))?;
+    if request
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        != Some("application/json")
+    {
+        return Err(error(HttpError::UnsupportedMediaType));
+    }
+    let body = timeout(
+        state.config.body_read_timeout,
+        axum::body::to_bytes(
+            request.into_body(),
+            state.config.max_body_bytes.min(64 * 1024),
+        ),
+    )
+    .await
+    .map_err(|_| {
+        error(HttpError::BodyReadTimedOut(
+            state.config.retry_after_seconds,
+        ))
+    })?
+    .map_err(|_| error(HttpError::BodyTooLarge))?;
+    let report: aequora_protocol::SnapshotInstallationReport =
+        aequora_codec::from_json(std::str::from_utf8(&body).map_err(|_| {
+            error(HttpError::BadRequest(
+                "invalid snapshot installation report",
+            ))
+        })?)
+        .map_err(|_| {
+            error(HttpError::BadRequest(
+                "invalid snapshot installation report",
+            ))
+        })?;
+    if report.session.tenant_id != auth.tenant_id
+        || report.session.actor_id != auth.actor_id
+        || report.session.device_id != auth.device_id
+        || report.receipt.cursor.scope != report.session.scope_id
+    {
+        return Err(error(HttpError::AuthenticationRejected));
+    }
+    timeout(state.config.request_timeout, async {
+        recovery
+            .scopes
+            .authorize_scope(&auth, &report.session)
+            .await
+            .map_err(|_| error(HttpError::AuthenticationRejected))?;
+        let installations = recovery.installations.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = admission;
+            installations.report_installation(identity, &report.session, report.receipt)
+        })
+        .await
+        .map_err(|_| {
+            error(HttpError::AuthenticationUnavailable(
+                state.config.retry_after_seconds,
+            ))
+        })?
+        .map_err(|failure| {
+            if matches!(
+                failure,
+                aequora_authority::admin::AdminError::StoreUnavailable
+            ) {
+                error(HttpError::AuthenticationUnavailable(
+                    state.config.retry_after_seconds,
+                ))
+            } else {
+                error(HttpError::BadRequest(
+                    "snapshot installation evidence rejected",
+                ))
+            }
+        })?;
+        Ok::<_, HttpError>(())
+    })
+    .await
+    .map_err(|_| {
+        error(HttpError::DeadlineExceeded(
+            state.config.retry_after_seconds,
+        ))
+    })??;
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    apply_public_response_headers(&mut response, request_id);
+    Ok(response)
 }
 
 async fn liveness(RequestIdentity(request_id): RequestIdentity) -> Response {
@@ -753,14 +981,14 @@ impl FromRequestParts<AppState> for Authentication {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let request_id = request_identity(parts, state.config);
-        if let Some(auth) = parts.extensions.get::<AuthContext>().copied() {
-            return Ok(Self(auth));
+        if state.authenticator.is_none() && state.recovery.is_none() {
+            return parts
+                .extensions
+                .get::<AuthContext>()
+                .copied()
+                .map(Self)
+                .ok_or_else(|| HttpError::MissingAuthentication.with_request_id(request_id));
         }
-        let authenticator = state
-            .authenticator
-            .as_ref()
-            .ok_or(HttpError::MissingAuthentication)
-            .map_err(|error| error.with_request_id(request_id))?;
         let value = parts
             .headers
             .get(AUTHORIZATION)
@@ -770,10 +998,20 @@ impl FromRequestParts<AppState> for Authentication {
             .ok_or(HttpError::MissingAuthentication)
             .map_err(|error| error.with_request_id(request_id))?;
         let credential = PresentedCredential::new(value);
-        let auth = timeout(
-            state.config.authentication_timeout,
-            authenticator.authenticate(&credential),
-        )
+        let auth = timeout(state.config.authentication_timeout, async {
+            if let Some(recovery) = &state.recovery {
+                let identity = recovery.authenticate(&credential).await?;
+                parts.extensions.insert(identity);
+                Ok(identity.auth)
+            } else {
+                state
+                    .authenticator
+                    .as_ref()
+                    .ok_or(AuthenticationFailure::Invalid)?
+                    .authenticate(&credential)
+                    .await
+            }
+        })
         .await
         .map_err(|_| {
             HttpError::AuthenticationUnavailable(state.config.retry_after_seconds)
@@ -1392,6 +1630,36 @@ impl IntoResponse for HttpError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_drain_observation_closes_listener_admission_monotonically() {
+        use aequora_protocol::region::RegionalDrainPolicy;
+        use aequora_types::{AuthorityEpoch, AuthorityId, RegionId};
+        let lifecycle = ServerLifecycle::new(AxumConfig::new(1024), Arc::new(NoopObserver));
+        let authority = AuthorityId::new();
+        let region = RegionId::new(4);
+        let controller = RegionalHttpDrain::new(
+            lifecycle.clone(),
+            authority,
+            AuthorityEpoch::INITIAL,
+            region,
+        );
+        let mut policy = RegionalDrainPolicy {
+            authority_id: authority,
+            authority_epoch: AuthorityEpoch::INITIAL,
+            generation: 1,
+            regions: [RegionId::new(5)].into_iter().collect(),
+        };
+        assert_eq!(controller.apply(policy.clone()), Ok(false));
+        assert!(!lifecycle.is_draining());
+        policy.generation = 2;
+        policy.regions.insert(region);
+        assert_eq!(controller.apply(policy.clone()), Ok(true));
+        assert!(lifecycle.is_draining());
+        policy.regions.remove(&region);
+        assert!(controller.apply(policy).is_err());
+        assert!(lifecycle.is_draining());
+    }
 
     #[test]
     fn operational_failures_expose_stable_codes_without_payloads() {
