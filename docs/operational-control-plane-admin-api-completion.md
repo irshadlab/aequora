@@ -447,9 +447,59 @@ duplicate preservation, old-snapshot and wrong-device rejection, and exact
 confirmation replay. Stoolap tests cover partial/failed installation and
 historical receipt recovery across restart.
 
-Concrete credential/scope authorization and the transport endpoint for receipt
-delivery are host integration work. The existing wire message IDs remain
-unchanged. Scope generation changes and dynamic membership projection remain open.
+The opt-in authenticated HTTP endpoint and PostgreSQL installation sink are available. Concrete credential validation and application scope authorization remain host integration work. The existing wire message IDs remain
+unchanged. Dynamic membership projection remains application-owned.
+
+### Reviewed scope-generation recovery barrier
+
+PostgreSQL migration 67 implements `BumpScopeGeneration` through
+`PostgresAdminStore::scope_generation_target` and the independently approved
+admin execution path. Each immutable generation binds the reviewed action,
+authority timeline and minimum committed scope head under the shared authority
+admission fence. Tx B rejects fresh writes for each device binding until its
+installation is verified, preserving exact OperationId replay. The normal
+server exchange requests resync while the barrier is pending.
+`scope_generation_requirement` and `confirm_scope_generation` validate the
+authenticated device, current active binding, generation, snapshot publication,
+freshness, authority and cursor. Confirmation persists the exact installation
+receipt and digest. `ChangeJournal::scope_recovery_floor` supplies the
+per-device minimum cursor to the server, which rejects a cursor behind the
+verified installation. The existing V1 wire and journal sequence remain intact.
+An authority transition requires a fresh reviewed generation where prior
+evidence cannot qualify. Other scopes are unaffected.
+
+The live `postgres_feed` suite exercises interrupted admin completion and
+receipt recovery, duplicate replay, unknown and second device isolation,
+stale snapshot and wrong authentication rejection, exact confirmation replay,
+corrupted receipt rejection and successive generation fencing. The existing
+`scope_contracts` and admin gates cover scope and execution invariants
+(`AEQ-INV-ADMIN001`–`AEQ-INV-ADMIN009`). Hosts still supply authoritative membership projection and register the authenticated recovery transport.
+
+### Authenticated recovery transport and runtime admission
+
+`aequora_axum::router_with_recovery` enables the bounded
+`/sync/v1/snapshot-installed` JSON endpoint using the existing optional codec
+and a generation-bearing `BoundSyncIdentity`. Its credential verifier is
+followed by `SyncBindingAuthorizer`, implemented by `SqlxPostgresBackend`
+using the current registered tenant/device/actor binding. It checks the exact
+authenticated scope through `ScopeAuthorizer`, passes the receipt to
+`PostgresInstallationSink` on the blocking executor and retains the listener
+admission permit until that work completes. The sink reuses the existing
+device and scope-generation recovery confirmations. `HttpTransport::with_installation_receipts`
+opts into this endpoint; the stable framed message registry is unchanged.
+
+Migration 68 supports exact subject, class and matter legal-hold creation,
+reviewed release and receipt recovery, conservatively retaining affected tenant
+artifacts pending authoritative classification. `RegionalHttpDrain::apply`
+closes listener admission after a trusted monotonic regional drain observation.
+`PostgresFeedStore::run_scheduled_partition_cutovers` drives the existing
+database-time due queue with host-provided cadence and shutdown.
+
+Executable evidence includes `postgres_feed`, the HTTP
+`authenticated_recovery_receipts_enforce_identity_scope_and_binding` test and
+`regional_drain_observation_closes_listener_admission_monotonically`.
+Concrete credential validation, membership projection, external retention,
+deployed polling and connection shutdown remain integration work.
 
 ## Remaining / Left & Environment Gates
 
