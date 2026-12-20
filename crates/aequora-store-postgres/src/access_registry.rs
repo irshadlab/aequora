@@ -275,3 +275,92 @@ impl ScopeAuthorizer for SqlxPostgresBackend {
         }
     }
 }
+
+pub(crate) const MIGRATION_0073: &str = r"
+CREATE TABLE aequora_external_identity_bindings(
+ digest bytea PRIMARY KEY CHECK(octet_length(digest)=32),
+ tenant_id uuid NOT NULL,actor_id uuid NOT NULL,device_id uuid NOT NULL,
+ binding_generation bigint NOT NULL CHECK(binding_generation>0),
+ policy_generation bigint NOT NULL CHECK(policy_generation>0),allowed boolean NOT NULL
+);
+";
+
+impl SqlxPostgresBackend {
+    /// Installs or revokes an exact binding to an authenticated external provider identity.
+    /// The trusted host owns provisioning; stale and changed same-generation replay fail.
+    ///
+    /// # Errors
+    /// Rejects invalid provider identity, generation, inactive bindings and conflicts.
+    pub async fn publish_external_identity_binding(
+        &self,
+        key: &aequora_authority::executor::ExternalIdentityKey,
+        identity: BoundSyncIdentity,
+        policy_generation: u64,
+        allowed: bool,
+    ) -> Result<(), StoreError> {
+        let digest = key
+            .digest()
+            .map_err(|_| StoreError::permanent("invalid external identity"))?;
+        if policy_generation == 0 || identity.binding_generation == 0 {
+            return Err(StoreError::permanent("invalid external binding generation"));
+        }
+        let auth = identity.auth;
+        if allowed
+            && !self
+                .registered_sync_identity_is_allowed(
+                    auth.tenant_id,
+                    auth.device_id,
+                    auth.actor_id,
+                    identity.binding_generation,
+                )
+                .await?
+        {
+            return Err(StoreError::permanent("external device binding inactive"));
+        }
+        let result=sqlx::query("INSERT INTO aequora_external_identity_bindings VALUES($1,$2,$3,$4,$5,$6,$7)
+          ON CONFLICT(digest) DO UPDATE SET tenant_id=EXCLUDED.tenant_id,actor_id=EXCLUDED.actor_id,device_id=EXCLUDED.device_id,binding_generation=EXCLUDED.binding_generation,policy_generation=EXCLUDED.policy_generation,allowed=EXCLUDED.allowed
+          WHERE aequora_external_identity_bindings.policy_generation<EXCLUDED.policy_generation
+            OR (aequora_external_identity_bindings.policy_generation=EXCLUDED.policy_generation AND aequora_external_identity_bindings.tenant_id=EXCLUDED.tenant_id AND aequora_external_identity_bindings.actor_id=EXCLUDED.actor_id AND aequora_external_identity_bindings.device_id=EXCLUDED.device_id AND aequora_external_identity_bindings.binding_generation=EXCLUDED.binding_generation AND aequora_external_identity_bindings.allowed=EXCLUDED.allowed)")
+          .bind(digest.as_slice()).bind(auth.tenant_id.as_uuid()).bind(auth.actor_id.as_uuid()).bind(auth.device_id.as_uuid()).bind(to_i64(identity.binding_generation,"external binding")?).bind(to_i64(policy_generation,"external policy")?).bind(allowed).execute(self.pool()).await.map_err(postgres_error)?;
+        if result.rows_affected() != 1 {
+            return Err(StoreError::permanent(
+                "external identity binding stale or conflicting",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl aequora_authority::executor::ExternalIdentityResolver for SqlxPostgresBackend {
+    async fn resolve_external_identity(
+        &self,
+        assertion: &aequora_authority::executor::ExternalIdentityAssertion,
+    ) -> Result<BoundSyncIdentity, BoundCredentialError> {
+        let digest = assertion.key.digest()?;
+        let expiration_ms = i64::try_from(assertion.expires_at_unix_ms)
+            .map_err(|_| BoundCredentialError::Invalid)?;
+        let row:Option<(Uuid,Uuid,Uuid,i64,bool,bool)>=sqlx::query_as("SELECT b.tenant_id,b.actor_id,b.device_id,b.binding_generation,
+          NOT b.allowed OR NOT EXISTS(SELECT 1 FROM aequora_devices d WHERE d.tenant_id=b.tenant_id AND d.actor_id=b.actor_id AND d.device_id=b.device_id AND d.binding_generation=b.binding_generation AND d.status='active')
+             OR EXISTS(SELECT 1 FROM aequora_admin_tenant_access t WHERE t.tenant_id=b.tenant_id AND t.mode='suspended'),
+          $2<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint FROM aequora_external_identity_bindings b WHERE digest=$1")
+            .bind(digest.as_slice()).bind(expiration_ms).fetch_optional(self.pool()).await.map_err(|_|BoundCredentialError::Unavailable)?;
+        let (tenant, actor, device, generation, revoked, expired) =
+            row.ok_or(BoundCredentialError::Invalid)?;
+        if revoked {
+            return Err(BoundCredentialError::Revoked);
+        }
+        if expired {
+            return Err(BoundCredentialError::Expired);
+        }
+        Ok(BoundSyncIdentity {
+            auth: AuthContext {
+                tenant_id: TenantId::from_uuid(tenant),
+                actor_id: ActorId::from_uuid(actor),
+                device_id: DeviceId::from_uuid(device),
+            },
+            binding_generation: u64::try_from(generation)
+                .map_err(|_| BoundCredentialError::Unavailable)?,
+        })
+    }
+}
