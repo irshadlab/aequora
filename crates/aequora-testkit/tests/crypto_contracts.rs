@@ -45,3 +45,74 @@ async fn encrypted_artifact_provider_contract_rejects_cross_tenant_swap_and_key_
         Err(EncryptionError::KeyNotActive)
     );
 }
+
+#[tokio::test]
+async fn key_destruction_requires_safe_request_and_exact_provider_receipt() {
+    use aequora_security::crypto::{
+        CanonicalDigest, CryptoKeyStore, CryptoTimestamp, KeyDestructionEvidence,
+        KeyDestructionReceipt, KeyDestructionRequest, KeyLifecycleError, destroy_verified_key,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Provider {
+        calls: AtomicUsize,
+        wrong: bool,
+    }
+    #[async_trait::async_trait]
+    impl CryptoKeyStore for Provider {
+        async fn destroy_for_erasure(
+            &self,
+            request: KeyDestructionRequest,
+        ) -> Result<KeyDestructionReceipt, KeyLifecycleError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(KeyDestructionReceipt {
+                tenant_id: if self.wrong {
+                    TenantId::new()
+                } else {
+                    request.tenant_id
+                },
+                key_id: request.key_id,
+                destroyed_at: request.requested_at,
+                authorization_digest: request.authorization_digest,
+                decision: request.verify()?,
+            })
+        }
+    }
+    let provider = Provider {
+        calls: AtomicUsize::new(0),
+        wrong: false,
+    };
+    let request = KeyDestructionRequest {
+        tenant_id: TenantId::new(),
+        key_id: TenantKeyId::new(),
+        requested_at: CryptoTimestamp(10),
+        authorization_digest: CanonicalDigest([8; 32]),
+        evidence: KeyDestructionEvidence {
+            required_ciphertext_references: 0,
+            usable_backup_copies: 0,
+            usable_recovery_wraps: 0,
+            plaintext_caches: 0,
+            intentional_erasure_authorized: false,
+        },
+    };
+    let unsafe_request = KeyDestructionRequest {
+        evidence: KeyDestructionEvidence {
+            usable_recovery_wraps: 1,
+            ..request.evidence
+        },
+        ..request
+    };
+    assert_eq!(
+        destroy_verified_key(&provider, unsafe_request).await,
+        Err(KeyLifecycleError::UsableKeyCopyRemains)
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert!(destroy_verified_key(&provider, request).await.is_ok());
+    let wrong = Provider {
+        calls: AtomicUsize::new(0),
+        wrong: true,
+    };
+    assert_eq!(
+        destroy_verified_key(&wrong, request).await,
+        Err(KeyLifecycleError::ReceiptMismatch)
+    );
+}
