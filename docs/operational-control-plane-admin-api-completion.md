@@ -501,6 +501,22 @@ Executable evidence includes `postgres_feed`, the HTTP
 Concrete credential validation, membership projection, external retention,
 deployed polling and connection shutdown remain integration work.
 
+### PostgreSQL access and classified maintenance integration
+
+Migration 69 implements digest-only opaque bearer credentials and atomic
+scope-membership projection replacement. Migration 70 provides monotonic
+subject classification with exact graph digests. The database-neutral
+`ErasurePlan::from_subject_graph` validates explicit per-object actions;
+application Tx B effects, historical artifact coverage and erasure completion
+verification remain open. `export_published_snapshot` creates a bounded
+canonical artifact from a verified snapshot; the host authorizes access
+and registers export-copy custody. `register_maintenance_jobs`,
+`SnapshotBuildHandler` and `IntegrityScanHandler` compose existing
+lease-fenced workers. `serve_with_lifecycle` integrates regional HTTP
+drain with actual graceful TCP shutdown. `destroy_verified_key` verifies
+provider request and receipt identity; durable key admin execution and
+external key custody remain open.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
