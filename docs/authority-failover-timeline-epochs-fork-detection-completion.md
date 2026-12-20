@@ -103,6 +103,20 @@ including delayed requests. The simulated host in
 `postgres_epoch_witness` exercises failure and replay; real infrastructure
 fencing, traffic routing and PITR drills remain external.
 
+`aequora_authority::promotion_control::PromotionControlProvider` defines portable
+serialized approval and proof contracts. The PostgreSQL `ProviderPromotionHost`
+adapter accepts only the exact candidate with complete recovery verification,
+and `aequora_http::promotion_gateway::HttpPromotionGateway` supplies bounded
+HTTPS routes for fencing, candidate verification and traffic switching. The
+existing `PromotionApproval`, `PhysicalFenceReceipt` and `TrafficSwitchReceipt`
+remain available through the PostgreSQL namespace. The live
+`postgres_epoch_witness` suite verifies invalid fence, candidate and switch
+proofs and exact replay through the adapter. A local logical PostgreSQL backup
+and restore of the governance runtime also matched row counts and digests for
+eight checked tables. Production control-plane endpoints must authenticate the
+approval, physically exclude old writes and make routing monotonic. Hosted
+PITR, physical failover and independent witness custody remain environment gates.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host owns approval authentication, physical fencing,
