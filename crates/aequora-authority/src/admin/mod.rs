@@ -1078,6 +1078,10 @@ pub const fn requires_plan(command: &AdminCommand) -> bool {
 #[must_use]
 pub const fn requires_approval(command: &AdminCommand) -> bool {
     matches!(command.risk(), RiskClass::Destructive | RiskClass::Override)
+        || matches!(
+            command,
+            AdminCommand::RotateKey { .. } | AdminCommand::RevokeKey { .. }
+        )
 }
 
 #[derive(Default)]
