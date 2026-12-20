@@ -228,3 +228,5 @@ SQLx dependencies to versions that compile at that baseline.
 artifact jobs with read-only repository permissions and per-job timeouts.
 
 PostgreSQL migrations 69–70 add digest-only credentials, exact scope membership projections and versioned subject classification. Verified canonical snapshot export, classified erasure planning, verified key destruction dispatch, fenced maintenance job handlers and graceful TCP shutdown are available. Domain mutation and custody adapters, deployed worker composition, broker/provider integration, production fencing and switchover qualification remain open.
+
+Migrations 71–75 add exact historical subject coverage, audited snapshot export custody and reviewed purge, external identity bindings, promotion host receipts and lease-fenced reviewed governance jobs. Domain erasure receipts commit within Tx B. The HTTPS provider gateways and Tokio worker host are available; physical provider fencing, custody, application command mappings, deployment scheduling and production qualification remain open.
