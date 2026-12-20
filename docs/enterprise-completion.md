@@ -122,3 +122,5 @@ cargo xtask check database-neutrality
 
 Live PostgreSQL/Neon, backup/restore, TLS, capacity, staging, canary, rolling-upgrade, rollback,
 chaos, and soak gates are additional and require the actual target environment.
+
+PostgreSQL migrations 69–70 add digest-only credentials, exact scope membership projections and versioned subject classification. Verified canonical snapshot export, classified erasure planning, verified key destruction dispatch, fenced maintenance job handlers and graceful TCP shutdown are available. Domain mutation and custody adapters, deployed worker composition, broker/provider integration, production fencing and switchover qualification remain open.
