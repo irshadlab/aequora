@@ -41,6 +41,35 @@ impl PostgresFeedStore {
         self.arm_repartition_drain_inner(plan, true).await
     }
 
+    /// Runs a bounded database-time cutover polling loop until the host requests shutdown.
+    /// A poll already in progress completes before shutdown; its reviewed plan and existing
+    /// durable reservation govern any later retry. The callback receives each outcome.
+    ///
+    /// # Errors
+    /// Returns a store-level polling failure so the host can restart the loop with backoff.
+    pub async fn run_scheduled_partition_cutovers<Wait>(
+        &self,
+        retry_after_ms: NonZeroU64,
+        projection: &dyn PostgresFeedPartitionCutover,
+        mut wait_to_poll: impl FnMut() -> Wait + Send,
+        mut observe: impl FnMut(ScheduledPartitionCutoverPoll) + Send,
+    ) -> Result<(), FeedError>
+    where
+        Wait: std::future::Future<Output = bool> + Send,
+    {
+        // The host supplies a cancellation-aware, nonzero cadence. Returning false
+        // before the first or any subsequent poll stops the worker.
+        while wait_to_poll().await {
+            if let Some(result) = self
+                .poll_next_scheduled_partition_cutover(retry_after_ms, projection)
+                .await?
+            {
+                observe(result);
+            }
+        }
+        Ok(())
+    }
+
     /// Reserves and polls one due cutover. A host supplies cadence and routes the projection
     /// callback using its reviewed plan. No source cursor is advanced by this scheduler.
     ///
