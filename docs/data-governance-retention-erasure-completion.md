@@ -48,6 +48,40 @@ selector text range. Precise subject/classification and legal-matter
 membership, domain erasure, registered external surfaces and physical deletion
 remain open.
 
+## Versioned subject classification and erasure planning
+
+PostgreSQL migration 70 implements `SqlxPostgresBackend::publish_subject_classification`
+and `subject_classification`. A trusted classifier submits an explicit
+`SubjectClassification` graph with a monotonic generation. The tenant/subject
+head and immutable graph history bind the exact canonical bytes and digest.
+Changed replay, stale generations, missing or corrupt evidence fail closed; a
+different tenant cannot read the subject graph. This records application-owned
+classification without inferring ownership from foreign keys. Historical
+journal, snapshot and export classification completeness still needs verified
+coverage before narrowing the conservative migration 68 retention fences.
+
+`ErasurePlan::from_subject_graph` requires an exact `SubjectErasureRequest`
+and one decision per classified object. Deterministic action IDs bind the
+request, policy, classification generation, object and action. Shared and
+referenced objects cannot be hard-deleted by the planner, and field
+pseudonymization must use classified fields. Required domain effects still
+need reviewed application commands through Tx B and surface-specific
+verification. The `postgres_feed` suite verifies monotonic classification
+and isolation; `governance_contracts` verifies complete decisions,
+deterministic planning and shared-data protection under
+`AEQ-INV-GOV001`–`AEQ-INV-GOV009`.
+
+## External retention verification
+
+`GovernanceRegistry` now preserves the existing surface on duplicate
+registration and checks governed-copy kind against the declared data class.
+`PurgeVerificationReport::state_for_approved_plan` checks the exact approved
+purge identity and inclusion of all registered required surfaces before
+evaluating completion. Duplicate receipts, unregistered surfaces and empty
+required coverage cannot establish completion. `governance_contracts`
+exercises these cases. Physical external retention adapters and independent
+provider evidence remain open.
+
 ## Host and adapter responsibilities
 
 Applications own legal durations, classification/subject relations, hold authorization,
