@@ -28,3 +28,9 @@ air-gapped hardware, flamegraph, heap, and release-capacity runs remain environm
 They cannot truthfully be manufactured by a repository-only test. Their results fit the implemented
 manifest and result schemas and may be attached to Part 30 certification only after execution in a
 controlled environment.
+
+The December 20, 2026 continuation passed `cargo xtask check benchmarking` and
+`cargo xtask check performance` after the reviewed governance and promotion
+changes. Fresh PostgreSQL integration tests and the real Stoolap HTTP pairing
+also passed. These are functional and workload-contract checks. Production
+throughput, saturation and soak measurements remain open for the intended deployment.
