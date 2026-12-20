@@ -95,6 +95,7 @@ async fn verify_access(backend: &SqlxPostgresBackend) -> TestResult {
         binding_generation: 2,
         ..identity
     };
+    verify_external_identity(backend, identity, now).await?;
     let second = "dc".repeat(32);
     let digest2 = opaque_credential_digest(&second).ok_or("test credential")?;
     backend
@@ -112,6 +113,75 @@ async fn verify_access(backend: &SqlxPostgresBackend) -> TestResult {
     assert!(
         backend
             .register_opaque_credential(digest2, identity, now + 60_000)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+async fn verify_external_identity(
+    backend: &SqlxPostgresBackend,
+    identity: BoundSyncIdentity,
+    now: u64,
+) -> TestResult {
+    use aequora_authority::executor::{
+        ExternalIdentityAssertion, ExternalIdentityKey, ExternalIdentityResolver,
+    };
+    let key = ExternalIdentityKey {
+        issuer: "https://issuer.example".into(),
+        subject: "subject".into(),
+        audience: "aequora".into(),
+        binding: "device-session".into(),
+    };
+    let assertion = ExternalIdentityAssertion {
+        key: key.clone(),
+        expires_at_unix_ms: now + 60_000,
+    };
+    assert_eq!(
+        backend.resolve_external_identity(&assertion).await,
+        Err(BoundCredentialError::Invalid)
+    );
+    backend
+        .publish_external_identity_binding(&key, identity, 1, true)
+        .await?;
+    backend
+        .publish_external_identity_binding(&key, identity, 1, true)
+        .await?;
+    assert_eq!(
+        backend.resolve_external_identity(&assertion).await,
+        Ok(identity)
+    );
+    assert_eq!(
+        backend
+            .resolve_external_identity(&ExternalIdentityAssertion {
+                expires_at_unix_ms: now - 1,
+                ..assertion.clone()
+            })
+            .await,
+        Err(BoundCredentialError::Expired)
+    );
+    let mut wrong = assertion.clone();
+    wrong.key.audience = "wrong".into();
+    assert_eq!(
+        backend.resolve_external_identity(&wrong).await,
+        Err(BoundCredentialError::Invalid)
+    );
+    assert!(
+        backend
+            .publish_external_identity_binding(&key, identity, 1, false)
+            .await
+            .is_err()
+    );
+    backend
+        .publish_external_identity_binding(&key, identity, 2, false)
+        .await?;
+    assert_eq!(
+        backend.resolve_external_identity(&assertion).await,
+        Err(BoundCredentialError::Revoked)
+    );
+    assert!(
+        backend
+            .publish_external_identity_binding(&key, identity, 1, true)
             .await
             .is_err()
     );
@@ -284,6 +354,7 @@ async fn verify_snapshot_export(
         .await?;
     assert_eq!(exported.snapshot, snapshot);
     assert_eq!(exported.artifact.record_count, 1);
+    verify_export_custody(backend, authority, tenant, &exported, registry.clone(), id).await?;
     assert_eq!(
         backend
             .export_published_snapshot(request, &registry, &Mapper(id))
@@ -327,5 +398,163 @@ async fn verify_snapshot_export(
             .await
             .is_err()
     );
+    Ok(())
+}
+
+async fn verify_export_custody(
+    backend: &SqlxPostgresBackend,
+    authority: AuthorityCommitContext,
+    tenant: TenantId,
+    exported: &aequora_store_postgres::snapshot_export::VerifiedSnapshotExport,
+    registry: SchemaRegistry,
+    id: CanonicalEntityId,
+) -> TestResult {
+    use crate::feed_recovery_cases::{Runtime, principal};
+    use aequora_authority::admin::{
+        AdminAction, AdminCommand, AdminError, AdminOperationId, AdminOperationStatus,
+        AdminReasonCode, AdminService, PermissionId,
+    };
+    use aequora_store_postgres::admin_store::{PostgresAdminStore, SnapshotExportContract};
+    let admin = std::sync::Arc::new(
+        PostgresAdminStore::new(
+            backend.pool().clone(),
+            authority,
+            Runtime(tokio::runtime::Handle::current()),
+        )
+        .with_snapshot_export_contract(std::sync::Arc::new(SnapshotExportContract {
+            mapper_digest: [8; 32],
+            registry,
+            source_schema_version: 1,
+            limits: ExportLimits {
+                max_bytes: 1024 * 1024,
+                ..ExportLimits::default()
+            },
+            mapper: std::sync::Arc::new(Mapper(id)),
+        })),
+    );
+    let expected = exported.artifact.clone();
+    let snapshot = exported.snapshot;
+    let root = exported.publication_root;
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let mut actor = principal("snapshot-export-requester", now);
+    actor.permissions.extend([
+        PermissionId::GovernancePlan,
+        PermissionId::GovernanceExecute,
+    ]);
+    let capture_admin = admin.clone();
+    let requester = actor.clone();
+    let operation = tokio::task::spawn_blocking(move || {
+        let svc = AdminService::new(
+            capture_admin.clone(),
+            capture_admin.clone(),
+            capture_admin.clone(),
+        );
+        let action = AdminAction {
+            admin_operation_id: AdminOperationId::new(),
+            actor: requester.clone(),
+            command: AdminCommand::CreateExport {
+                target: capture_admin
+                    .snapshot_export_custody_target(tenant, snapshot, root, 1000)?,
+            },
+            reason: AdminReasonCode::IncidentResponse,
+            reason_note: Some("reviewed snapshot export custody".into()),
+            plan: None,
+        };
+        let id = action.admin_operation_id;
+        assert_eq!(
+            svc.submit(action, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        assert_eq!(
+            capture_admin.read_snapshot_export_custody(id, &requester)?,
+            expected
+        );
+        let mut other = requester.clone();
+        other.principal_id = "other".into();
+        assert!(
+            capture_admin
+                .read_snapshot_export_custody(id, &other)
+                .is_err()
+        );
+        assert!(
+            capture_admin
+                .snapshot_export_custody_purge_target(tenant, id)
+                .is_err()
+        );
+        Ok::<_, AdminError>(id)
+    })
+    .await??;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    purge_export_custody(admin, actor, tenant, operation, now + 1100).await?;
+    let purged:bool=sqlx::query_scalar("SELECT artifact IS NULL AND purge_operation IS NOT NULL FROM aequora_admin_snapshot_exports WHERE operation_id=$1").bind(operation.as_uuid()).fetch_one(backend.pool()).await?;
+    assert!(purged);
+    Ok(())
+}
+
+async fn purge_export_custody(
+    admin: std::sync::Arc<
+        aequora_store_postgres::admin_store::PostgresAdminStore<
+            crate::feed_recovery_cases::Runtime,
+        >,
+    >,
+    actor: aequora_authority::admin::AdminPrincipal,
+    tenant: TenantId,
+    operation: aequora_authority::admin::AdminOperationId,
+    now: u64,
+) -> TestResult {
+    use aequora_authority::admin::{
+        AdminAction, AdminCommand, AdminError, AdminOperationId, AdminOperationStatus,
+        AdminReasonCode, AdminService, PlanReference,
+    };
+    let purge_admin = admin.clone();
+    tokio::task::spawn_blocking(move || {
+        assert!(
+            purge_admin
+                .read_snapshot_export_custody(operation, &actor)
+                .is_err()
+        );
+        let svc = AdminService::new(
+            purge_admin.clone(),
+            purge_admin.clone(),
+            purge_admin.clone(),
+        );
+        let command = AdminCommand::ExecuteGovernancePlan {
+            target: purge_admin.snapshot_export_custody_purge_target(tenant, operation)?,
+        };
+        let plan = svc.plan(&actor, &command, now)?;
+        let action = AdminAction {
+            admin_operation_id: AdminOperationId::new(),
+            actor: actor.clone(),
+            command,
+            reason: AdminReasonCode::IncidentResponse,
+            reason_note: Some("reviewed snapshot export custody".into()),
+            plan: Some(PlanReference {
+                plan_id: plan.plan_id,
+                action_digest: plan.action_digest,
+            }),
+        };
+        let id = action.admin_operation_id;
+        assert_eq!(
+            svc.submit(action, now)?.status,
+            AdminOperationStatus::AwaitingApproval
+        );
+        let mut reviewer = actor.clone();
+        reviewer.principal_id = "purge-reviewer".into();
+        assert_eq!(
+            svc.approve(id, &reviewer, now)?.status,
+            AdminOperationStatus::Completed
+        );
+        assert!(
+            purge_admin
+                .read_snapshot_export_custody(operation, &actor)
+                .is_err()
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
     Ok(())
 }
