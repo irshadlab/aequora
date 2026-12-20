@@ -1278,6 +1278,31 @@ where
             .store
             .device_rebootstrap_pending(auth.tenant_id, auth.device_id, request.session.scope_id)
             .await?;
+        let recovery_floor = self
+            .store
+            .scope_recovery_floor(auth.tenant_id, auth.device_id, request.session.scope_id)
+            .await?;
+        if let Some(floor) = recovery_floor {
+            if floor.authority_id != authority.authority_id {
+                return Err(AuthorityError::AuthorityIdChanged {
+                    trusted: authority.authority_id,
+                    presented: floor.authority_id,
+                }
+                .into());
+            }
+            if floor.authority_epoch != authority.epoch {
+                return Err(AuthorityError::ArtifactEpochMismatch {
+                    artifact: floor.authority_epoch,
+                    current: authority.epoch,
+                }
+                .into());
+            }
+            if floor.scope != request.session.scope_id {
+                return Err(ServerError::IdentityMismatch);
+            }
+        }
+        let minimum_cursor =
+            recovery_floor.map_or(minimum_cursor, |floor| minimum_cursor.max(floor.sequence));
         if start < minimum_cursor || forced_rebootstrap {
             return Ok(SyncResponse {
                 protocol: request.protocol,
