@@ -1335,6 +1335,7 @@ async fn verify_nonmatching_snapshot_coverage(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 async fn verify_journal_subject_classification(
     backend: &SqlxPostgresBackend,
     first: &CommitOperation,
@@ -1394,9 +1395,32 @@ async fn verify_journal_subject_classification(
             .await
             .is_err()
     );
-    backend
-        .classify_retained_journal_event(boundary, 1024 * 1024, &EmptyClassifier)
-        .await?;
+    assert_eq!(
+        backend
+            .classify_retained_journal_page(
+                tenant,
+                scope,
+                Sequence(0),
+                1,
+                1024 * 1024,
+                &EmptyClassifier
+            )
+            .await?,
+        Some(Sequence(1))
+    );
+    assert_eq!(
+        backend
+            .classify_retained_journal_page(
+                tenant,
+                scope,
+                Sequence(0),
+                1,
+                1024 * 1024,
+                &EmptyClassifier
+            )
+            .await?,
+        Some(Sequence(1))
+    );
     backend
         .publish_journal_subject_coverage(boundary, &[])
         .await?;
@@ -1500,10 +1524,27 @@ async fn verify_diagnostic_metadata(
             0
         );
     }
+    evidence.selectors = vec![DiagnosticSelector::Scope(first.scope_id)];
+    evidence.requested_sections =
+        [DiagnosticSectionId::Scope, DiagnosticSectionId::Authority].into();
+    for section in [DiagnosticSectionId::Scope, DiagnosticSectionId::Authority] {
+        assert!(diagnostics.diagnostics(&evidence, section).await.is_err());
+    }
+    evidence.boundary = None;
+    for section in [DiagnosticSectionId::Scope, DiagnosticSectionId::Authority] {
+        assert_eq!(
+            diagnostics
+                .diagnostics(&evidence, section)
+                .await?
+                .records
+                .len(),
+            1
+        );
+    }
     evidence.tenant_id = TenantId::new();
     assert!(
         diagnostics
-            .diagnostics(&evidence, DiagnosticSectionId::Ledger)
+            .diagnostics(&evidence, DiagnosticSectionId::Scope)
             .await
             .is_err()
     );
