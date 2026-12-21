@@ -7,7 +7,7 @@ use crate::{
 use aequora_authority::governance::{DataSubjectGraph, DataSubjectRef, HoldSelector};
 use aequora_store::StoreError;
 use aequora_types::{EventId, Sequence, SnapshotId, SyncScopeId, TenantId};
-use sqlx::{Postgres, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 
 pub(crate) const MIGRATION_0071: &str = r"
 CREATE FUNCTION aequora_subject_coverage_digest(subjects bytea[]) RETURNS bytea
@@ -60,6 +60,19 @@ pub struct SnapshotClassificationBoundary {
     pub tenant: TenantId,
     pub snapshot: SnapshotId,
     pub publication_root: [u8; 32],
+}
+
+/// Application-owned classifier of the exact canonical snapshot entity.
+pub trait HistoricalSnapshotClassifier: Send + Sync {
+    /// Returns the complete subject set of a single snapshot entity, including tombstones.
+    ///
+    /// # Errors
+    /// Rejects evidence the application cannot classify completely.
+    fn classify(
+        &self,
+        boundary: SnapshotClassificationBoundary,
+        entity: &aequora_protocol::SnapshotEntity,
+    ) -> Result<Vec<DataSubjectRef>, StoreError>;
 }
 
 /// A bounded scan advances by the last source artifact inspected, including covered artifacts.
@@ -295,6 +308,107 @@ impl SqlxPostgresBackend {
                 .await?;
         }
         Ok(scan.last_scanned)
+    }
+
+    /// Classifies a complete, bounded published snapshot under a consistent
+    /// source view and revalidates its exact publication root before recording
+    /// coverage. Partial entity classification never publishes coverage.
+    ///
+    /// # Errors
+    /// Rejects invalid bounds, oversized or unavailable snapshots, changed roots
+    /// and incomplete or excessive subject classifications.
+    pub async fn classify_retained_snapshot(
+        &self,
+        boundary: SnapshotClassificationBoundary,
+        max_entities: u32,
+        max_payload_bytes: u64,
+        classifier: &dyn HistoricalSnapshotClassifier,
+    ) -> Result<(), StoreError> {
+        if max_entities == 0 || max_payload_bytes == 0 {
+            return Err(StoreError::permanent(
+                "invalid snapshot classification bounds",
+            ));
+        }
+        let mut tx = self.pool().begin().await.map_err(postgres_error)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await
+            .map_err(postgres_error)?;
+        let present: Option<i32> = sqlx::query_scalar("SELECT 1 FROM aequora_snapshots s JOIN aequora_snapshot_publication_roots r USING(tenant_id,snapshot_id) WHERE s.tenant_id=$1 AND s.snapshot_id=$2 AND s.publication_status='published' AND r.root=$3 FOR SHARE OF s")
+            .bind(boundary.tenant.as_uuid()).bind(boundary.snapshot.as_uuid()).bind(boundary.publication_root.as_slice()).fetch_optional(&mut *tx).await.map_err(postgres_error)?;
+        if present.is_none() {
+            return Err(StoreError::permanent(
+                "snapshot classification source unavailable",
+            ));
+        }
+        let (count, bytes): (i64,i64) = sqlx::query_as("SELECT count(*),COALESCE(sum(payload_bytes),0)::bigint FROM (SELECT octet_length(payload) AS payload_bytes FROM aequora_snapshot_entities WHERE tenant_id=$1 AND snapshot_id=$2 ORDER BY entity_order LIMIT $3) bounded")
+            .bind(boundary.tenant.as_uuid()).bind(boundary.snapshot.as_uuid()).bind(i64::from(max_entities)+1).fetch_one(&mut *tx).await.map_err(postgres_error)?;
+        if count > i64::from(max_entities)
+            || u64::try_from(bytes)
+                .map_err(|_| StoreError::permanent("invalid snapshot byte count"))?
+                > max_payload_bytes
+        {
+            return Err(StoreError::permanent(
+                "snapshot classification exceeds configured bounds",
+            ));
+        }
+        if snapshot_root(&mut tx, boundary.tenant, boundary.snapshot).await?
+            != boundary.publication_root
+        {
+            return Err(StoreError::permanent(
+                "snapshot classification source root mismatch",
+            ));
+        }
+        let mut offset = 0_i64;
+        let mut subjects = std::collections::BTreeSet::new();
+        while offset < count {
+            let rows = sqlx::query("SELECT entity_order,entity_type,entity_id,entity_version,payload,tombstone FROM aequora_snapshot_entities WHERE tenant_id=$1 AND snapshot_id=$2 AND entity_order>=$3 ORDER BY entity_order LIMIT 128")
+                .bind(boundary.tenant.as_uuid()).bind(boundary.snapshot.as_uuid()).bind(offset).fetch_all(&mut *tx).await.map_err(postgres_error)?;
+            if rows.is_empty() {
+                return Err(StoreError::permanent(
+                    "incomplete snapshot classification source",
+                ));
+            }
+            for row in rows {
+                if row
+                    .try_get::<i64, _>("entity_order")
+                    .map_err(postgres_error)?
+                    != offset
+                {
+                    return Err(StoreError::permanent(
+                        "incomplete snapshot classification order",
+                    ));
+                }
+                let entity = crate::snapshot_entity_from_row(
+                    &row,
+                    row.try_get("payload").map_err(postgres_error)?,
+                )?;
+                let entity_subjects = classifier.classify(boundary, &entity)?;
+                if entity_subjects.len() > 4096 {
+                    return Err(StoreError::permanent(
+                        "snapshot subject coverage exceeds bound",
+                    ));
+                }
+                for subject in entity_subjects {
+                    DataSubjectGraph {
+                        subject: subject.clone(),
+                        nodes: Vec::new(),
+                    }
+                    .verify()
+                    .map_err(|_| StoreError::permanent("invalid snapshot subject"))?;
+                    subjects.insert(subject);
+                    if subjects.len() > 4096 {
+                        return Err(StoreError::permanent(
+                            "snapshot subject coverage exceeds bound",
+                        ));
+                    }
+                }
+                offset += 1;
+            }
+        }
+        tx.commit().await.map_err(postgres_error)?;
+        self.publish_snapshot_subject_coverage(boundary, &subjects.into_iter().collect::<Vec<_>>())
+            .await
     }
 
     /// Records a trusted complete subject set for one exact published and verified snapshot.
