@@ -34,3 +34,9 @@ The December 20, 2026 continuation passed `cargo xtask check benchmarking` and
 changes. Fresh PostgreSQL integration tests and the real Stoolap HTTP pairing
 also passed. These are functional and workload-contract checks. Production
 throughput, saturation and soak measurements remain open for the intended deployment.
+
+On December 21, 2026, `cargo xtask check benchmarking` and
+`cargo xtask check performance` passed after migrations 76–78 and the related
+admin/provider changes. The functional PostgreSQL and Stoolap contracts and
+local physical PITR drill passed too. Production offered-load campaigns,
+throughput, saturation, soak and certified capacity measurements remain open.
