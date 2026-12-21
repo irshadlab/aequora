@@ -530,6 +530,17 @@ async fn verify_incident_purge(
     {
         return Err(AdminError::PostconditionNotVerified);
     }
+    let GovernanceWork::CreateIncidentBundle(custody_request) = &spec.work else {
+        return Err(AdminError::StoreContract);
+    };
+    super::incident_registry::complete_custody(
+        tx,
+        custody_request,
+        &custody,
+        JobId::from_uuid(request.custody_operation_id.as_uuid()),
+        &record.action.actor.principal_id,
+    )
+    .await?;
     Ok(())
 }
 
@@ -642,6 +653,7 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
             let descriptor=registry.descriptor(spec.job_kind).filter(|d|d.payload_versions.contains(&spec.job_version)&&d.requires_external_idempotency==external).ok_or(AdminError::InvalidTarget)?;
             enqueue_admin_job(&mut tx,&crate::job_store::PostgresJobStore::new(self.pool.clone(),self.authority,registry.clone()),
                 AdminJobSpec{job_id,tenant,kind:spec.job_kind,version:spec.job_version,retention_class:spec.retention_class,payload:JobPayloadRef::Inline(digest.to_vec()),required_capabilities:descriptor.required_capabilities.clone(),epoch:self.authority.epoch}).await?;
+            if let GovernanceWork::CreateIncidentBundle(request)=&spec.work {super::incident_registry::stage_custody(&mut tx,request,job_id,&action.actor.principal_id).await?;}
             sqlx::query("INSERT INTO aequora_governance_work_executions(operation_id,tenant_id,stage_digest,job_id,action_digest,domain_operation_id) VALUES($1,$2,$3,$4,$5,$6)")
                 .bind(id.as_uuid()).bind(tenant.as_uuid()).bind(digest.as_slice()).bind(job_id.as_uuid()).bind(action_digest.as_slice()).bind(spec.work.domain_id()).execute(&mut *tx).await.map_err(db_error)?;
             tx.commit().await.map_err(db_error)?;
@@ -822,6 +834,7 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         if changed.rows_affected() != 1 {
             return Err(AdminError::StoreContract);
         }
+        project_incident_receipt(&mut tx, &spec.work, &record, receipt).await?;
         crate::job_store::locked_lease(&mut tx, update)
             .await
             .map_err(|_| AdminError::PlanStale)?;
@@ -927,6 +940,54 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         Ok(Some(progress))
     }
 
+    /// Claims and completes one dedicated domain-erasure job through its application command executor.
+    ///
+    /// # Errors
+    /// Rejects invalid claim configuration, stale leases and unverified command receipts.
+    pub async fn poll_reviewed_domain_erasure_once(
+        &self,
+        store: &crate::job_store::PostgresJobStore,
+        request: ClaimRequest,
+        application: &dyn DomainErasureApplication,
+    ) -> Result<bool, GovernanceWorkerError> {
+        let valid = request.limit == 1
+            && request.supported_kinds.len() == 1
+            && self.job_registry.as_ref().is_some_and(|registry| {
+                request.supported_kinds.iter().all(|kind| {
+                    registry
+                        .descriptor(*kind)
+                        .is_some_and(|descriptor| !descriptor.requires_external_idempotency)
+                })
+            });
+        if !valid {
+            return Err(GovernanceWorkerError::Admin(AdminError::InvalidTarget));
+        }
+        let Some(claim) = store
+            .claim_ready(request)
+            .await
+            .map_err(GovernanceWorkerError::Store)?
+            .into_iter()
+            .next()
+        else {
+            return Ok(false);
+        };
+        let update = FencedUpdate {
+            job_id: claim.job.job_id,
+            worker_id: claim.lease.worker_id,
+            fencing_token: claim.lease.fencing_token,
+            expected_state: JobState::Running,
+            now_unix_ms: 0,
+        };
+        self.run_reviewed_domain_erasure(update, application)
+            .await
+            .map_err(GovernanceWorkerError::Admin)?;
+        store
+            .finish(update, JobRunOutcome::Completed { result: None })
+            .await
+            .map_err(GovernanceWorkerError::Store)?;
+        Ok(true)
+    }
+
     /// Maps a reviewed erasure via the application's normal authenticated command pipeline.
     /// Completion requires the exact receipt committed by Tx B, including after a lost reply.
     ///
@@ -1030,9 +1091,40 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
             verify_receipt(&mut tx,&spec.work,&record,digest,&receipt).await?;
             let GovernanceWorkReceipt::External(ExternalGovernanceReceipt{result:ExternalGovernanceResult::CreateIncidentBundle(receipt),..})=receipt else {return Err(AdminError::PostconditionNotVerified);};
             if now>=receipt.expires_at_unix_ms{return Err(AdminError::Forbidden);}
+            let GovernanceWork::CreateIncidentBundle(request)=&spec.work else {return Err(AdminError::StoreContract);};
+            super::incident_registry::complete_custody(&mut tx,request,&receipt,JobId::from_uuid(operation.as_uuid()),&record.action.actor.principal_id).await?;
             sqlx::query("INSERT INTO aequora_incident_bundle_access VALUES($1,$2,$3,$4,$5,$6)").bind(Uuid::now_v7()).bind(operation.as_uuid()).bind(receipt.bundle_id).bind(&actor.principal_id).bind(current).bind(hash).execute(&mut *tx).await.map_err(db_error)?;
             tx.commit().await.map_err(db_error)?;
             Ok(*receipt)
+        })
+    }
+
+    /// Reconstructs registry metadata from a completed, verified custody or purge receipt,
+    /// including history created before migration 79. The caller must authorize the original
+    /// administrative command. No physical effect is invoked.
+    ///
+    /// # Errors
+    /// Rejects unverified, unauthorized or unrelated incident work.
+    pub fn reconcile_incident_registry(
+        &self,
+        operation: AdminOperationId,
+        actor: &AdminPrincipal,
+    ) -> Result<(), AdminError> {
+        self.runtime.wait(async{
+            let mut tx=self.transaction().await?;
+            let now=crate::job_store::database_now(&mut tx).await.map_err(|_|AdminError::StoreUnavailable)?;
+            let record=lock_operation(&mut tx,operation).await?;
+            record.authorize_completion_recovery(actor,now)?;
+            if record.status!=AdminOperationStatus::Completed{return Err(AdminError::PostconditionNotVerified);}
+            let (tenant,digest)=parts(&record.action.command)?;
+            let (spec,_)=stage(&mut tx,tenant,digest).await?;
+            if !matches!(spec.work,GovernanceWork::CreateIncidentBundle(_)|GovernanceWork::PurgeIncidentBundle(_)){return Err(AdminError::InvalidTarget);}
+            let (bytes,hash):(Vec<u8>,Vec<u8>)=sqlx::query_as("SELECT receipt,receipt_digest FROM aequora_governance_work_executions WHERE operation_id=$1 AND action_digest=$2 AND stage_digest=$3 AND receipt IS NOT NULL").bind(operation.as_uuid()).bind(record.payload_digest.as_slice()).bind(digest.as_slice()).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or(AdminError::PostconditionNotVerified)?;
+            if hash.as_slice()!=blake3::hash(&bytes).as_bytes(){return Err(AdminError::StoreContract);}
+            let receipt:GovernanceWorkReceipt=decode(&bytes)?;
+            verify_receipt(&mut tx,&spec.work,&record,digest,&receipt).await?;
+            project_incident_receipt(&mut tx,&spec.work,&record,&receipt).await?;
+            tx.commit().await.map_err(db_error)
         })
     }
 
@@ -1053,6 +1145,44 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         })
     }
 }
+async fn project_incident_receipt(
+    tx: &mut Transaction<'_, Postgres>,
+    work: &GovernanceWork,
+    record: &AdminOperationRecord,
+    receipt: &GovernanceWorkReceipt,
+) -> Result<(), AdminError> {
+    match (work, receipt) {
+        (
+            GovernanceWork::CreateIncidentBundle(request),
+            GovernanceWorkReceipt::External(ExternalGovernanceReceipt {
+                result: ExternalGovernanceResult::CreateIncidentBundle(custody),
+                ..
+            }),
+        ) => {
+            super::incident_registry::complete_custody(
+                tx,
+                request,
+                custody,
+                JobId::from_uuid(record.action.admin_operation_id.as_uuid()),
+                &record.action.actor.principal_id,
+            )
+            .await
+        }
+        (
+            GovernanceWork::PurgeIncidentBundle(request),
+            GovernanceWorkReceipt::External(ExternalGovernanceReceipt {
+                result: ExternalGovernanceResult::PurgeIncidentBundle(purge),
+                ..
+            }),
+        ) => {
+            verify_incident_purge(tx, *request).await?;
+            super::incident_registry::complete_purge(tx, purge, &record.action.actor.principal_id)
+                .await
+        }
+        _ => Ok(()),
+    }
+}
+
 async fn load_running_execution(
     tx: &mut Transaction<'_, Postgres>,
     update: FencedUpdate,
