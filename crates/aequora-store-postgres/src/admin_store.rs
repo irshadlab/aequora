@@ -15,16 +15,20 @@ use sqlx::{PgPool, Postgres, Transaction};
 use std::{future::Future, sync::Arc};
 
 mod audit_export;
+mod promotion;
 mod reviewed_governance;
+pub(crate) use promotion::MIGRATION_0078;
+pub use promotion::PromotionAdminRequest;
 mod snapshot_export_custody;
 pub use audit_export::{AuditExportArtifact, AuditExportRequest};
 pub(crate) use audit_export::{MIGRATION_0063, MIGRATION_0064};
 pub use reviewed_governance::{
-    DomainErasureBinding, ExternalGovernanceProgress, GovernanceWork, GovernanceWorkReceipt,
-    GovernanceWorkSpec, GovernanceWorkerError, register_reviewed_governance_jobs,
+    DomainErasureApplication, DomainErasureBinding, ExternalGovernanceProgress, GovernanceWork,
+    GovernanceWorkReceipt, GovernanceWorkSpec, GovernanceWorkerError, MappedDomainErasureCommand,
+    incident_bundle_purge_work, incident_bundle_work, register_reviewed_governance_jobs,
 };
 pub(crate) use reviewed_governance::{
-    MIGRATION_0075, authorize_domain_erasure_commit, record_domain_erasure_commit,
+    MIGRATION_0075, MIGRATION_0077, authorize_domain_erasure_commit, record_domain_erasure_commit,
 };
 pub(crate) use snapshot_export_custody::MIGRATION_0072;
 pub use snapshot_export_custody::{SnapshotExportContract, SnapshotExportCustodyRequest};
@@ -277,6 +281,9 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
                     self.verifies_rebootstrap_completion(record)
                 }
                 AdminCommand::DrainRegion { .. } => self.verifies_region_drain_completion(record),
+                command if promotion::supports(command) => {
+                    self.verifies_promotion_completion(record)
+                }
                 command if reviewed_governance::supports(command) => {
                     self.verifies_reviewed_governance_completion(record)
                 }
