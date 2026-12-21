@@ -191,3 +191,17 @@ Migration 79 local PostgreSQL jobs/feed and Stoolap 0.5.1 HTTP lost-reply pairin
 The application integration continuation adds exact domain-handler routing, bounded retained journal classification pages, Scope/Authority/Integrity diagnostic collectors and authorized protected evidence assembly with immutable object read-back. Existing Tx B receipt and consumer cursor boundaries are preserved. See the [governance report](data-governance-retention-erasure-completion.md) and [diagnostics report](diagnostics-forensics-reproducible-incident-bundles-completion.md). Actual application mappings, live fenced provider custody integration, production deployment and hosted PITR remain open.
 
 The hosted Neon direct/pooled authority and physical artifact qualification passed on migration 79 (261.78 s), followed by hosted Stoolap lost-reply pairing (78.33 s). The disposable hosted database was removed.
+
+Migration 80 adds a fenced authority-local protected incident custody and
+guarded removal provider with atomic receipt persistence, audited encrypted
+reads, additional metadata collectors, and owned provider/domain runtime
+handler registration. The existing authority transaction fence, OperationId
+receipt and consumer cursor contracts are preserved. External physical-copy
+retention, separate artifact-provider fencing, deployed application mappings,
+provider custody, production load/soak and hosted PITR remain open. See the
+[diagnostics report](diagnostics-forensics-reproducible-incident-bundles-completion.md)
+and [jobs report](background-jobs-durable-workflows-side-effects-completion.md).
+
+Migration 80 local jobs/feed, normal-runtime handlers and Stoolap lost-reply pairing passed. A physical PostgreSQL named-point restore matched nine table row counts and digests, including the custody and purge records, and excluded the post-target marker. Hosted Neon direct/pooled migration 80 and diagnostic/object qualification passed (264.47 s).
+
+Hosted migration 80 custody and guarded purge postconditions were verified directly from the durable database (two completed jobs, two attempts, one custody artifact and one purge receipt, local protected bytes removed). The hosted Stoolap pairing passed on retry (82.33 s); the disposable database was removed. Production physical-copy and KMS evidence remains deployment-owned.
