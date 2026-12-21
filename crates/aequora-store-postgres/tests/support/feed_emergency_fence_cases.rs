@@ -1140,6 +1140,55 @@ pub(super) async fn verify_selector_holds(
     Ok(())
 }
 
+async fn verify_snapshot_classifier(
+    backend: &SqlxPostgresBackend,
+    boundary: aequora_store_postgres::historical_classification::SnapshotClassificationBoundary,
+    subject: &aequora_authority::governance::DataSubjectRef,
+) -> TestResult {
+    use aequora_store_postgres::historical_classification::{
+        HistoricalSnapshotClassifier, SnapshotClassificationBoundary,
+    };
+    struct Classifier(aequora_authority::governance::DataSubjectRef);
+    impl HistoricalSnapshotClassifier for Classifier {
+        fn classify(
+            &self,
+            _: SnapshotClassificationBoundary,
+            _: &aequora_protocol::SnapshotEntity,
+        ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, aequora_store::StoreError>
+        {
+            Ok(vec![self.0.clone()])
+        }
+    }
+    let classifier = Classifier(subject.clone());
+    assert!(
+        backend
+            .classify_retained_snapshot(boundary, 0, 1024, &classifier)
+            .await
+            .is_err()
+    );
+    assert!(
+        backend
+            .classify_retained_snapshot(
+                SnapshotClassificationBoundary {
+                    publication_root: [0; 32],
+                    ..boundary
+                },
+                10,
+                1024,
+                &classifier
+            )
+            .await
+            .is_err()
+    );
+    backend
+        .classify_retained_snapshot(boundary, 10, 1024 * 1024, &classifier)
+        .await?;
+    backend
+        .classify_retained_snapshot(boundary, 10, 1024 * 1024, &classifier)
+        .await?;
+    Ok(())
+}
+
 async fn verify_historical_subject_coverage(
     backend: &SqlxPostgresBackend,
     authority: AuthorityCommitContext,
@@ -1191,16 +1240,12 @@ async fn verify_historical_subject_coverage(
             .iter()
             .any(|gap| gap.snapshot == snapshot.snapshot_id)
     );
-    backend
-        .publish_snapshot_subject_coverage(
-            SnapshotClassificationBoundary {
-                tenant,
-                snapshot: snapshot.snapshot_id,
-                publication_root: root.try_into().map_err(|_| "root")?,
-            },
-            std::slice::from_ref(&subject),
-        )
-        .await?;
+    let boundary = SnapshotClassificationBoundary {
+        tenant,
+        snapshot: snapshot.snapshot_id,
+        publication_root: root.try_into().map_err(|_| "root")?,
+    };
+    verify_snapshot_classifier(backend, boundary, &subject).await?;
     let gaps = backend
         .scan_snapshot_classification_gaps(tenant, None, 128)
         .await?;
