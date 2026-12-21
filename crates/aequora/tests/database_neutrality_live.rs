@@ -186,6 +186,9 @@ async fn interrupt_first_reply(
     next: Next,
 ) -> Response {
     let response = next.run(request).await;
+    if !response.status().is_success() {
+        eprintln!("qualification exchange returned {}", response.status());
+    }
     if response.status().is_success() && !interrupted.swap(true, Ordering::SeqCst) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -202,11 +205,15 @@ async fn exercise_lost_reply(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scope = session.scope_id;
     let engine = open_client(directory, base_url, session.clone())?;
-    assert!(matches!(
-        engine.run_once().await,
-        Err(aequora_client::ClientError::Transport(_))
-    ));
-    assert!(interrupted.load(Ordering::SeqCst));
+    let first_result = engine.run_once().await;
+    assert!(
+        matches!(first_result, Err(aequora_client::ClientError::Transport(_))),
+        "expected interrupted exchange, got {first_result:?}"
+    );
+    assert!(
+        interrupted.load(Ordering::SeqCst),
+        "the exchange failed before the intentional reply interruption: {first_result:?}"
+    );
     assert_eq!(
         engine
             .store()
