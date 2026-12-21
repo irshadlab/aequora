@@ -160,6 +160,27 @@ pub enum CodecError {
     Json(String),
 }
 
+/// Encodes an application-versioned artifact payload without assigning a wire message ID.
+///
+/// # Errors
+/// Rejects serialization errors and payloads exceeding the caller's byte bound.
+pub fn encode_artifact_payload<T: Serialize>(
+    value: &T,
+    max_bytes: u64,
+) -> Result<Vec<u8>, CodecError> {
+    let size = postcard::experimental::serialized_size(value)?;
+    if size as u64 > max_bytes {
+        return Err(CodecError::PayloadTooLarge {
+            actual: size,
+            maximum: usize::try_from(max_bytes).unwrap_or(usize::MAX),
+        });
+    }
+    let mut bytes = vec![0; size];
+    let written = postcard::to_slice(value, &mut bytes)?.len();
+    bytes.truncate(written);
+    Ok(bytes)
+}
+
 /// Encodes a serializable value as a checksummed Postcard Aequora frame.
 ///
 /// # Errors
@@ -445,6 +466,21 @@ pub fn from_json<T: DeserializeOwned>(value: &str) -> Result<T, CodecError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn artifact_encoding_checks_size_before_serialization_buffer() -> Result<(), CodecError> {
+        let value = vec![42_u8; 64];
+        let expected = postcard::to_stdvec(&value)?;
+        assert!(matches!(
+            super::encode_artifact_payload(&value, 32),
+            Err(CodecError::PayloadTooLarge { .. })
+        ));
+        assert_eq!(
+            super::encode_artifact_payload(&value, expected.len() as u64)?,
+            expected
+        );
+        Ok(())
+    }
+
     use super::*;
     use serde::{Deserialize, Serialize};
 
