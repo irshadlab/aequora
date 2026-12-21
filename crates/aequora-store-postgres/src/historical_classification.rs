@@ -266,6 +266,37 @@ impl SqlxPostgresBackend {
             .await
     }
 
+    /// Processes a bounded page of retained classification gaps. The returned scan
+    /// position may be persisted by a host only after every uncovered event is classified.
+    /// A failed pass can be replayed from the previous position without changing any
+    /// consumer checkpoint.
+    ///
+    /// # Errors
+    /// Rejects invalid limits, unavailable source evidence and incomplete classifications.
+    pub async fn classify_retained_journal_page(
+        &self,
+        tenant: TenantId,
+        scope: SyncScopeId,
+        after: Sequence,
+        limit: u16,
+        max_payload_bytes: u32,
+        classifier: &dyn HistoricalJournalClassifier,
+    ) -> Result<Option<Sequence>, StoreError> {
+        if max_payload_bytes == 0 {
+            return Err(StoreError::permanent(
+                "invalid classification page byte bound",
+            ));
+        }
+        let scan = self
+            .scan_journal_classification_gaps(tenant, scope, after, limit)
+            .await?;
+        for boundary in scan.uncovered {
+            self.classify_retained_journal_event(boundary, max_payload_bytes, classifier)
+                .await?;
+        }
+        Ok(scan.last_scanned)
+    }
+
     /// Records a trusted complete subject set for one exact published and verified snapshot.
     ///
     /// # Errors
