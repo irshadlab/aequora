@@ -99,6 +99,10 @@ The first sandboxed workspace test attempt could not bind the HTTP loopback list
 rerun passed; this was an execution-environment restriction rather than a source failure.
 On December 20, 2026, the live `database_neutrality_live::stoolap_client_to_postgres_authority_over_http_is_real` contract passed again against disposable PostgreSQL through migration 75, using `axum,http-client,postgres,stoolap,testkit`. It verifies the lost reply after Tx B, durable Stoolap outbox replay and Tx C acknowledgement/cursor persistence after reopen. The hosted Neon pairing also passed again (83.57 s) on the disposable database through migration 75. The PostgreSQL authority report records the corresponding direct/pooled authority qualification.
 
+On December 21, 2026 the live Stoolap-to-PostgreSQL HTTP lost-reply pairing
+passed again through migration 78. The hosted Neon pairing passed through the same migration (136.42 s) and the disposable database was removed. The same five-feature profile preserves
+atomic outbox recovery and Tx C cursor persistence after reopen.
+
 ## Snapshot timeline safety
 
 `StoolapDatabase::stage_snapshot` checks both the installed and staged scope cursor. The final
