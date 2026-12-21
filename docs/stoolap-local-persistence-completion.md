@@ -114,3 +114,6 @@ The local PostgreSQL migration 79 / Stoolap 0.5.1 HTTP lost-reply pairing passed
 
 The local Stoolap 0.5.1/PostgreSQL migration 79 HTTP lost-reply pairing passed again after domain-handler routing and protected diagnostic evidence assembly changes.
 The hosted Neon pairing passed again through migration 79 (78.33 s), and the disposable qualification database was removed.
+
+The local PostgreSQL migration 80 and Stoolap 0.5.1 HTTP lost-reply pairing passed.
+The hosted Neon migration 80 pairing passed on retry (82.33 s) with unchanged correctness assertions and added failure diagnostics. The disposable hosted database was removed.
