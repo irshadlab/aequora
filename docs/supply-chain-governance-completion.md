@@ -138,3 +138,13 @@ and keep the release digest provider and platform entropy provider boundaries
 recorded in the supply-chain policy. The local supply-chain gate verifies the
 generated artifact evidence, and the chaos configuration test verifies the
 loopback endpoint and scenario definitions.
+
+The server enables the existing `aequora-codec/ron` feature for reviewed
+incident manifest and hash inventory serialization. The locked RON 0.10.1
+crate is MIT OR Apache-2.0, from [ron-rs/ron](https://github.com/ron-rs/ron).
+It has no native or build-script boundary; its existing serde, base64,
+bitflags, indexmap (optional) and unicode-ident dependencies remain Cargo
+lockfile managed. The codec owns formatting and remains the replacement
+boundary. The artifact assembly, codec, diagnostics, architecture and
+database-neutrality gates cover the capability; there is no new locked
+package or direct server dependency.
