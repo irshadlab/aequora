@@ -26,9 +26,10 @@ mod snapshot_export_custody;
 pub use audit_export::{AuditExportArtifact, AuditExportRequest};
 pub(crate) use audit_export::{MIGRATION_0063, MIGRATION_0064};
 pub use reviewed_governance::{
-    DomainErasureApplication, DomainErasureBinding, ExternalGovernanceProgress, GovernanceWork,
-    GovernanceWorkReceipt, GovernanceWorkSpec, GovernanceWorkerError, MappedDomainErasureCommand,
-    incident_bundle_purge_work, incident_bundle_work, register_reviewed_governance_jobs,
+    DomainErasureApplication, DomainErasureBinding, DomainErasureRoute, DomainErasureRouter,
+    ExternalGovernanceProgress, GovernanceWork, GovernanceWorkReceipt, GovernanceWorkSpec,
+    GovernanceWorkerError, MappedDomainErasureCommand, incident_bundle_purge_work,
+    incident_bundle_work, register_reviewed_governance_jobs,
 };
 pub(crate) use reviewed_governance::{
     MIGRATION_0075, MIGRATION_0077, authorize_domain_erasure_commit, record_domain_erasure_commit,
