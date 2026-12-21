@@ -1,3 +1,5 @@
+#[path = "support/promotion_admin_cases.rs"]
+mod promotion_admin_cases;
 use aequora_authority::{
     AuthorityCommitContext, AuthorityController, AuthorityError, AuthorityPromotionPlan,
     AuthorityPromotionPolicy, AuthorityRole, AuthorityRuntimeMode, AuthorityState, PromotionClass,
@@ -354,6 +356,7 @@ async fn verify_other_promotion_classes(
         .await
         .is_err()
     );
+    promotion_admin_cases::verify_admin_promotions(backend, pool).await?;
     Ok(())
 }
 
