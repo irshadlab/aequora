@@ -489,7 +489,10 @@ impl DiagnosticSection {
             if record.fields.len() > MAX_DETAIL_FIELDS {
                 return Err(DiagnosticError::LimitExceeded("record fields"));
             }
-            for value in record.fields.values() {
+            for (key, value) in &record.fields {
+                if key.is_empty() || key.len() > 128 {
+                    return Err(DiagnosticError::InvalidDetailKey);
+                }
                 value.value.validate()?;
             }
         }
@@ -1126,18 +1129,27 @@ pub fn protect_bundle(
     }
     let plaintext_digest = *blake3::hash(plaintext).as_bytes();
     let ciphertext = encryptor.encrypt(recipient_key_id, plaintext)?;
+    if ciphertext.is_empty() {
+        return Err(DiagnosticError::EncryptionFailed);
+    }
     if ciphertext.len() as u64 > policy.max_bytes {
         return Err(DiagnosticError::LimitExceeded("bundle ciphertext"));
     }
-    let signature = if policy.require_signature.is_required() {
-        let key_id = signature_key_id.ok_or(DiagnosticError::SignatureRequired)?;
-        Some(
-            signer
+    let signature = match signature_key_id {
+        Some(key_id) if !key_id.trim().is_empty() => {
+            let signature = signer
                 .ok_or(DiagnosticError::SignatureVerifierUnavailable)?
-                .sign(key_id, &plaintext_digest)?,
-        )
-    } else {
-        None
+                .sign(key_id, &plaintext_digest)?;
+            if signature.is_empty() {
+                return Err(DiagnosticError::SignatureInvalid);
+            }
+            Some(signature)
+        }
+        Some(_) => return Err(DiagnosticError::SignatureRequired),
+        None if policy.require_signature.is_required() => {
+            return Err(DiagnosticError::SignatureRequired);
+        }
+        None => None,
     };
     Ok(ProtectedBundle {
         ciphertext,
@@ -1166,18 +1178,17 @@ pub fn verify_bundle(
     if verification.manifest.content_digest != digest {
         return Err(DiagnosticError::ContentDigestMismatch);
     }
-    if policy.require_signature.is_required() {
-        let key_id = verification
-            .manifest
-            .signature_key_id
-            .as_deref()
-            .ok_or(DiagnosticError::SignatureRequired)?;
-        let signature = verification
-            .signature
-            .ok_or(DiagnosticError::SignatureRequired)?;
-        signature_verifier
-            .ok_or(DiagnosticError::SignatureVerifierUnavailable)?
-            .verify_signature(key_id, &digest, signature)?;
+    match (
+        verification.manifest.signature_key_id.as_deref(),
+        verification.signature,
+    ) {
+        (Some(key_id), Some(signature)) if !key_id.trim().is_empty() && !signature.is_empty() => {
+            signature_verifier
+                .ok_or(DiagnosticError::SignatureVerifierUnavailable)?
+                .verify_signature(key_id, &digest, signature)?;
+        }
+        (None, None) if !policy.require_signature.is_required() => {}
+        _ => return Err(DiagnosticError::SignatureRequired),
     }
     Ok(())
 }
@@ -1624,6 +1635,82 @@ mod tests {
         assert_ne!(bundle.ciphertext, b"sanitized evidence");
         assert!(bundle.signature.is_some());
         assert_eq!(bundle.signature_key_id.as_deref(), Some("signing-key"));
+    }
+
+    #[test]
+    fn optional_signatures_are_verified_when_present() -> Result<(), DiagnosticError> {
+        struct Verify;
+        impl BundleSignatureVerifier for Verify {
+            fn verify_signature(
+                &self,
+                key_id: &str,
+                digest: &[u8; 32],
+                signature: &[u8],
+            ) -> Result<(), DiagnosticError> {
+                if TestSigner.sign(key_id, digest)? == signature {
+                    Ok(())
+                } else {
+                    Err(DiagnosticError::SignatureInvalid)
+                }
+            }
+        }
+        let policy = DiagnosticPolicy::support_minimal();
+        let protected = protect_bundle(
+            b"test evidence",
+            &policy,
+            "recipient",
+            &TestEncryptor,
+            Some("signing"),
+            Some(&TestSigner),
+        )?;
+        assert!(protected.signature.is_some());
+        let inventory = HashInventory {
+            entries: vec![HashEntry::from_bytes("scope".into(), b"scope")],
+        };
+        let digest = inventory.canonical_digest();
+        let sections = [DiagnosticSectionId::Scope].into();
+        let manifest = IncidentBundleManifest {
+            bundle_id: IncidentBundleId::new(),
+            incident_id: IncidentId::new(),
+            tenant_id: TenantId::new(),
+            created_at_unix_ms: 1,
+            expires_at_unix_ms: 2,
+            producer: BundleProducer::Server,
+            incident_class: IncidentClass::Unknown,
+            selectors: vec![DiagnosticSelector::Scope(SyncScopeId::new())],
+            schema_version: IncidentBundleSchemaVersion::new(1),
+            mode: policy.mode,
+            boundary: None,
+            completeness: SectionCompleteness {
+                requested: sections,
+                collected: [DiagnosticSectionId::Scope].into(),
+                missing: BTreeMap::new(),
+            },
+            content_digest: digest,
+            encryption_key_id: Some("recipient".into()),
+            signature_key_id: Some("signing".into()),
+            state: BundleState::Ready,
+        };
+        let signature = TestSigner.sign("signing", &digest)?;
+        let evidence = BundleVerification {
+            manifest: &manifest,
+            inventory: &inventory,
+            signature: Some(&signature),
+        };
+        verify_bundle(&evidence, &policy, Some(&Verify))?;
+        assert!(verify_bundle(&evidence, &policy, None).is_err());
+        assert!(
+            verify_bundle(
+                &BundleVerification {
+                    signature: Some(b"wrong"),
+                    ..evidence
+                },
+                &policy,
+                Some(&Verify)
+            )
+            .is_err()
+        );
+        Ok(())
     }
 
     #[test]
