@@ -181,3 +181,5 @@ snapshot/compaction checks, preserving exact cursor, audit, and journal assertio
 The Stoolap 0.5.1 verification exercised Tx A and Tx C rollback, durable replay, and reopening
 an existing 0.4.0 database with the original pending operation and committed domain row.
 See the [Part 38 verification record](stoolap-local-persistence-completion.md#completed-verification).
+
+The December 21 continuation retains the normal Tx B path for `run_reviewed_domain_erasure` and requires its exact committed receipt after an ambiguous response. Archive classification changes governance revision only, never a feed or client cursor. Reviewed promotion dispatch and external custody jobs commit durable authorization/attempt evidence before physical effects. A local WAL point-in-time restore preserved the exact ledger, audit and reviewed-work table digests at a named recovery point. Production PITR and physical provider fencing remain environment gates.
