@@ -30,10 +30,13 @@ mod repartition;
 pub(crate) mod retention;
 mod scope_groups;
 pub(crate) use archive::{
-    ArchiveCompactionProof, MIGRATION_0019, MIGRATION_0020, MIGRATION_0035,
+    ArchiveCompactionProof, MIGRATION_0019, MIGRATION_0020, MIGRATION_0035, MIGRATION_0076,
     archive_compaction_limit,
 };
-pub use archive::{PreparedFeedArchive, PublishedFeedArchive, VerifiedOrderedArchive};
+pub use archive::{
+    ArchiveSubjectClassifier, ArchiveSubjectCoverage, PreparedFeedArchive, PublishedFeedArchive,
+    VerifiedOrderedArchive,
+};
 pub use broker::{
     BrokerOutboxDisposition, BrokerOutboxRecovery, BrokerRetryReview, BrokerSkipEvidence,
     PendingBrokerPublication,
