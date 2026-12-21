@@ -472,6 +472,7 @@ version = "0.1.1"
 dependencies = [
  "aequora-adapter-sdk",
  "aequora-authority",
+ "aequora-diagnostics",
  "aequora-live",
  "aequora-protocol",
  "aequora-store",
