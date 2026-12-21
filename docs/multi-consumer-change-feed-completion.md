@@ -436,6 +436,17 @@ rejection. The coverage permits no cursor advance or retention bypass. Actual
 subject policy, physical archive retention and object provider qualification
 remain deployment/application work.
 
+### PostgreSQL physical archive objects
+
+The concrete `aequora_store_postgres::object_store::PostgresObjectStore`
+implements the existing immutable, bounded `ObjectStore` contract using a
+dedicated artifact database and explicit namespace. Its exact bytes/digest
+replay, scoped range/list reads and scoped deletion support archive objects
+without weakening the consumer checkpoint or retention boundary. The live `postgres_feed` suite publishes the same prepared archive to the
+physical adapter and verifies replay after source compaction. External
+storage, physical retention authorization and production capacity qualification
+remain deployment-specific.
+
 ## Remaining / Left & Environment Gates
 
 PostgreSQL admin recovery verifies the original reviewed target using the committed snapshot,
