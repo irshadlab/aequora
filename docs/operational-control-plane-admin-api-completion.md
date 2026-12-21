@@ -563,6 +563,13 @@ transitions are audited. `poll_reviewed_domain_erasure_once` completes a
 dedicated claimed job only after the exact authoritative operation receipt is
 verified. The live `postgres_jobs` suite exercises these paths.
 
+The `DomainErasureRouter` supplies exact tenant/scope/entity-type/operation-kind
+registration for the reviewed erasure worker, while
+`ServerDiagnosticCollector::prepare_artifact` and
+`PreparedDiagnosticArtifact::publish` provide authorized reviewed RON manifest and hash inventory assembly,
+key-bound encrypted storage and verified immutable object evidence. The actual provider must still
+verify the live dispatch fence and persist the full custody receipt.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
