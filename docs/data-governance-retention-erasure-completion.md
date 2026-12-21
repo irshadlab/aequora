@@ -136,6 +136,27 @@ receipt recovery (`AEQ-INV-GOV001`–`GOV009`). Physical retention providers,
 classification of deployed historical/archive data and multi-surface erasure
 execution remain open.
 
+## Verified archived classification and domain worker execution
+
+Migration 76 stores exact archive receipt-bound subject coverage in
+`aequora_archive_subject_coverage`. `ArchiveSubjectClassifier` receives the
+complete verified bounded segment. `publish_archived_subject_coverage` and
+`read_archived_subject_coverage` reverify archive bytes, receipt, tenant, scope
+and classification digest, including after compaction. Conflicting coverage
+and corrupted objects fail. Publication increments the tenant governance
+revision without moving a consumer cursor. `DomainErasureApplication` and
+`run_reviewed_domain_erasure` compose a registered application mapping with
+its normal authenticated command pipeline and verify the Tx B receipt, even
+when the command response is lost. Live `postgres_feed` and `postgres_jobs`
+exercise these contracts (`AEQ-INV-GOV001`–`GOV009`).
+
+Reviewed incident-bundle expiry purge checks the exact completed custody receipt, database time and the tenant governance hold fence, with positive provider removal evidence required.
+
+**Repository remaining.** Concrete business-domain mapping and field handlers,
+classification of historical data for each deployment and physical retention
+adapters are still required. **Environment gates.** Qualify archived object
+retention, actual subject coverage and provider-side erasure on deployed data.
+
 ## Host and adapter responsibilities
 
 Applications own legal durations, classification/subject relations, hold authorization,
