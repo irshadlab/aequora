@@ -153,6 +153,12 @@ job fingerprint, releasing it for lookup-only/receipt-only work. The normal
 lease and retry contracts still govern claims and completion. `postgres_jobs`
 and `postgres_epoch_witness` are the executable evidence.
 
+The `DomainErasureRouter` registers exact tenant, scope, entity-type and
+operation-kind application mappings and executors for
+`poll_reviewed_domain_erasure_once`. Live `postgres_jobs` checks duplicate
+route rejection and the routed worker's exact Tx B receipt completion.
+Physical worker registration and deployed polling remain host integrations.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
