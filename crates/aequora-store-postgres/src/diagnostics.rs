@@ -138,12 +138,25 @@ impl DiagnosticProvider for PostgresDiagnosticProvider {
                 selector,
                 DiagnosticSelector::Operation(_) | DiagnosticSelector::Scope(_)
             ),
-            DiagnosticSectionId::Job => matches!(selector, DiagnosticSelector::Job(_)),
+            DiagnosticSectionId::Job | DiagnosticSectionId::Integrity => {
+                matches!(selector, DiagnosticSelector::Job(_))
+            }
+            DiagnosticSectionId::Scope | DiagnosticSectionId::Authority => {
+                matches!(selector, DiagnosticSelector::Scope(_))
+            }
             _ => false,
         });
-        if !supported || (section == DiagnosticSectionId::Job && request.boundary.is_some()) {
+        if !supported
+            || (matches!(
+                section,
+                DiagnosticSectionId::Job
+                    | DiagnosticSectionId::Integrity
+                    | DiagnosticSectionId::Scope
+                    | DiagnosticSectionId::Authority
+            ) && request.boundary.is_some())
+        {
             return Err(DiagnosticError::Provider(
-                "unsupported PostgreSQL selector or historical job boundary".into(),
+                "unsupported PostgreSQL selector or historical metadata boundary".into(),
             ));
         }
         let (epoch, sequence) = match &request.boundary {
@@ -220,6 +233,36 @@ impl DiagnosticProvider for PostgresDiagnosticProvider {
                     "runtime-job",
                     &["job_id"][..],
                     &["kind", "payload_version", "fence", "lease_expires_ms"][..],
+                    &["state"][..],
+                )
+            }
+            DiagnosticSectionId::Scope if !scopes.is_empty() => {
+                let rows = sqlx::query("SELECT s.scope_id,s.sequence,COALESCE(f.minimum_cursor,0) AS minimum_cursor FROM aequora_scope_sequences s LEFT JOIN aequora_journal_floors f USING(tenant_id,scope_id) WHERE s.tenant_id=$1 AND s.scope_id=ANY($2) ORDER BY s.scope_id LIMIT $3").bind(tenant).bind(&scopes).bind(count).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "scope-journal-boundary",
+                    &["scope_id"][..],
+                    &["sequence", "minimum_cursor"][..],
+                    &[][..],
+                )
+            }
+            DiagnosticSectionId::Authority if !scopes.is_empty() => {
+                let rows = sqlx::query("SELECT authority_id,authority_epoch,authority_instance_id,fence_token,role,runtime_mode FROM aequora_authority_state WHERE singleton AND EXISTS (SELECT 1 FROM aequora_scope_sequences WHERE tenant_id=$1 AND scope_id=ANY($2))").bind(tenant).bind(&scopes).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "current-authority",
+                    &["authority_id", "authority_instance_id"][..],
+                    &["authority_epoch", "fence_token"][..],
+                    &["role", "runtime_mode"][..],
+                )
+            }
+            DiagnosticSectionId::Integrity if !jobs.is_empty() => {
+                let rows = sqlx::query("SELECT s.job_id,s.operation_id,j.state,CASE WHEN s.result IS NULL THEN 0::bigint ELSE 1::bigint END AS receipt_present FROM aequora_admin_integrity_scans s JOIN aequora_runtime_jobs j ON j.job_id=s.job_id AND j.tenant_id=s.tenant_id WHERE s.tenant_id=$1 AND s.job_id=ANY($2) ORDER BY s.job_id LIMIT $3").bind(tenant).bind(&jobs).bind(count).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "integrity-scan-status",
+                    &["job_id", "operation_id"][..],
+                    &["receipt_present"][..],
                     &["state"][..],
                 )
             }
