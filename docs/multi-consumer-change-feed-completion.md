@@ -424,6 +424,18 @@ regression exercises ambiguous dispatch via the worker. Actual broker-side
 permanent fencing, provider credentials and throughput evidence remain
 deployment qualification.
 
+## Archive subject coverage
+
+Migration 76 stores complete trusted classification of an exact verified
+archive segment. `publish_archived_subject_coverage` uses `ArchiveSubjectClassifier`
+on the full bounded object and checks its committed receipt under the tenant
+governance lock. `read_archived_subject_coverage` revalidates the archived bytes
+and immutable coverage digest. `postgres_feed` verifies classification after
+prefix compaction, exact replay, conflicting coverage rejection and corruption
+rejection. The coverage permits no cursor advance or retention bypass. Actual
+subject policy, physical archive retention and object provider qualification
+remain deployment/application work.
+
 ## Remaining / Left & Environment Gates
 
 PostgreSQL admin recovery verifies the original reviewed target using the committed snapshot,
