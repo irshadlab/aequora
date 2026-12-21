@@ -141,11 +141,55 @@ the diagnostic library suite and live `postgres_feed` and `postgres_jobs`, plus
 the hosted Neon `postgres_live` qualification of Scope and the physical object adapter
 (`AEQ-INV-DIAG001`–`DIAG009`).
 
+## Fenced PostgreSQL custody and guarded removal (migration 80)
+
+`PreparedDiagnosticArtifact::into_incident_artifact` transfers the protected
+envelope to the trusted `IncidentArtifactPreparer` boundary.
+`PreparedIncidentArtifact::custody_evidence` checks the exact reviewed request,
+bounded envelope framing, ciphertext and signature metadata and derives the
+object digest and custody evidence. The authenticated assembler remains
+responsible for verifying the manifest, sanitization and cryptographic providers.
+
+For a deployment registering the authority database as the incident artifact
+surface, `PostgresIncidentCustodyProvider` checks the recorded provider attempt,
+current authority, worker lease, approved stage and governance revision before
+collection and rechecks them before and after publication. Migration 80 stores
+the encrypted object and exact provider receipt in
+`aequora_incident_custody_artifacts` in a single transaction. A lost reply
+recovers by lookup without re-running collection. The admin receipt verifier
+rejects conflicting evidence for the local surface.
+
+`read_fenced_incident_artifact` verifies the original authenticated requestor,
+completed receipt, expiry and object digest under the same transaction as the
+access audit. A bounded read fails closed on corruption or expiry.
+
+Reviewed local removal requires `IncidentOtherCopiesVerifier` to verify
+independently durable physical retention evidence for other registered surfaces,
+including applicable backup/key custody. A missing verifier or remaining copies
+blocks the effect. The provider clears the local protected bytes and stores
+the exact external evidence and purge receipt in
+`aequora_incident_custody_purges` atomically, preserving metadata and historical
+receipt recovery. This establishes removal from the live SQL surface; physical
+backup/WAL or key destruction qualification is a deployment responsibility.
+An unrelated provider cannot attest removal of a locally stored object.
+
+The PostgreSQL diagnostic provider adds metadata-only authority-side-effect
+Outbox, device-binding Crypto and current Compatibility sections. They use
+explicit operation, device and scope selectors, respectively, and reject
+historical boundaries. They expose no job payload, public key or fleet record.
+
+Executable evidence includes `postgres_jobs` (real fenced custody, lost-reply
+lookup, denied unqualified purge, exact external proof, guarded deletion and
+audited read and a governance-revision race between preparation and publication with no committed artifact), `postgres_live` (collector and physical storage checks), and
+the diagnostic/server/authority tests (`AEQ-INV-DIAG001`–`DIAG009`).
+The local physical WAL named-point restore matches incident custody and purge receipt digests and preserves the purge tombstone. The separately configured artifact database still requires its own qualified
+physical fence and receipt implementation.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and application integration remaining.** Additional diagnostic
 sections, observability indexes, authenticated admin routes, archive
-streaming/extraction, fenced provider receipt integration and expiry orchestration,
+streaming/extraction, separate artifact-provider integration, qualified external retention,
 support upload/merge transport, historical handler artifacts and sandbox
 stores/providers.
 
@@ -154,3 +198,10 @@ authorization, physical retention and deletion, KMS or recipient encryption,
 signing custody, and production telemetry. Collection must stay bounded,
 sanitize before publication, audit sensitive access and never attach replay to
 production authority, clients or side-effect providers.
+
+Hosted migration 80 verified the authority-local custody and guarded removal
+postconditions directly on the disposable database: two completed jobs, two
+provider attempts, one artifact record and one purge receipt, with protected
+bytes removed from the live SQL surface. The external-copy verifier was a
+qualification fixture; production backup, key and other-copy evidence remains
+deployment-owned.
