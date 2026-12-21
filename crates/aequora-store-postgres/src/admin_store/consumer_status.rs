@@ -214,6 +214,9 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         if matches!(command, AdminCommand::DrainRegion { .. }) {
             return self.region_drain_safety_snapshot(command);
         }
+        if super::promotion::supports(command) {
+            return self.promotion_safety(command);
+        }
         if super::reviewed_governance::supports(command) {
             return self.reviewed_governance_safety(command);
         }
@@ -290,6 +293,9 @@ impl<R: AdminBlockingRuntime> AdminCommandExecutor for PostgresAdminStore<R> {
         }
         if matches!(action.command, AdminCommand::DrainRegion { .. }) {
             return self.execute_region_drain(action);
+        }
+        if super::promotion::supports(&action.command) {
+            return self.execute_promotion_admin(action);
         }
         if super::reviewed_governance::supports(&action.command) {
             return self.execute_reviewed_governance(action);
