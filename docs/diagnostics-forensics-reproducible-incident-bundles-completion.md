@@ -75,12 +75,46 @@ The live `postgres_jobs` suite covers lost response, receipt recovery, early
 purge rejection, expired access denial, reviewed purge and access authorization, and the local WAL PITR drill preserves access
 and receipt records (`AEQ-INV-DIAG001`–`DIAG009`).
 
-## Deployment-owned boundaries
+## PostgreSQL registry and physical metadata providers
 
-Applications supply the general diagnostic and incident registries, observability indexes, database
-adapter providers, governance authorization/audit adapters, archive streaming/extraction,
-protected object storage, physical expiry deletion provider, KMS or recipient encryption, signing keys,
-authenticated admin routes, support upload/merge transport, historical handler artifacts,
-sandbox stores/providers, and production telemetry. Those integrations must keep collection
-bounded, sanitize before publication, audit sensitive access, and never attach replay to production
-authority, clients, or side-effect providers.
+Migration 79 adds `aequora_incident_records`, `aequora_incident_bundle_records`
+and `aequora_incident_registry_audit`. `PostgresIncidentRegistry` binds the
+neutral `IncidentRegistry` to an authenticated tenant and current database-time
+authorization. Incident states advance monotonically; bundle metadata cannot
+assert custody independently. Reviewed custody dispatch projects Collecting;
+the exact committed custody and purge receipts project Ready and Expired in
+the receipt transaction. Historical custody can be reconciled under current
+authorization. Registry reads and state changes record actor and record digest.
+
+`PostgresDiagnosticProvider` exposes bounded Journal, Ledger, Audit and Job
+metadata for supported explicit selectors. Reads use a repeatable-read,
+read-only transaction, restrict the tenant, digest sensitive identifiers and
+omit canonical payloads. Journal, ledger and audit honor an optional requested
+epoch/sequence boundary. Historical job metadata is refused. The bounded
+record-overflow indicator reports at least one omitted row.
+
+`PostgresObjectStore` is a concrete namespaced immutable artifact adapter
+with exact digest and byte replay, bounded range and prefix reads, and
+namespace-scoped deletion. Hosts install it on an explicitly configured
+artifact database and authorize retention through the governing provider.
+
+Local `postgres_jobs` and `postgres_feed` exercise custody projection, denied
+unverified terminal metadata, expiry, exact diagnostic selector and boundary
+reads, artifact digest replay, range bounds and namespace isolation. A physical
+WAL named-point recovery matched the incident, bundle and registry audit row
+counts (1, 1, 7) and SHA-256 row digests. These checks extend
+`AEQ-INV-DIAG001`–`DIAG009`.
+
+## Remaining / Left & Environment Gates
+
+**Repository and application integration remaining.** Additional diagnostic
+sections, observability indexes, authenticated admin routes, archive
+streaming/extraction, protected artifact collection and expiry orchestration,
+support upload/merge transport, historical handler artifacts and sandbox
+stores/providers.
+
+**Deployment gates.** Qualify the configured artifact database, governance
+authorization, physical retention and deletion, KMS or recipient encryption,
+signing custody, and production telemetry. Collection must stay bounded,
+sanitize before publication, audit sensitive access and never attach replay to
+production authority, clients or side-effect providers.
