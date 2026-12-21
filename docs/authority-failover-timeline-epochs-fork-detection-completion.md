@@ -117,6 +117,24 @@ eight checked tables. Production control-plane endpoints must authenticate the
 approval, physically exclude old writes and make routing monotonic. Hosted
 PITR, physical failover and independent witness custody remain environment gates.
 
+## Reviewed normal and forced promotion administration
+
+Migration 78 adds `PromotionAdminRequest`, `reviewed_promotion_target` and the
+normal `PromoteAuthority`/`ForcePromoteAuthority` executor. The global target
+binds the exact approval and current writer; independent approval enqueues a
+dedicated job. `start_reviewed_promotion` persists the dispatch under a live
+lease. `resume_reviewed_promotion` resumes only that dispatch, including after
+the writer changes. The existing independent witness and monotonic host
+protocol fence superseded approvals. `finish_reviewed_promotion_job` and
+`recover_postgres_completion` verify exact durable physical-fence, transition
+and traffic-switch receipts. Receipt-bound `ReconcileJob` permits recovery of
+an expired, quarantined promotion job on the activated authority without
+reissuing the promotion. The live `postgres_epoch_witness` suite exercises
+normal and forced review, dispatch, retries and completion. The local physical
+WAL PITR exercise restores an exact named point and verifies nine durable-table
+digests; production independent witness and physical routing/PITR still require
+deployment qualification.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host owns approval authentication, physical fencing,
