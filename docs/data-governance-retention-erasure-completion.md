@@ -152,9 +152,19 @@ exercise these contracts (`AEQ-INV-GOV001`–`GOV009`).
 
 Reviewed incident-bundle expiry purge checks the exact completed custody receipt, database time and the tenant governance hold fence, with positive provider removal evidence required.
 
-**Repository remaining.** Concrete business-domain mapping and field handlers,
-classification of historical data for each deployment and physical retention
-adapters are still required. **Environment gates.** Qualify archived object
+`HistoricalJournalClassifier` and `classify_retained_journal_event` now load
+only the exact verified and byte-bounded retained artifact, pass it to the
+trusted application classifier, and recheck its source in the governance
+publication transaction. `poll_reviewed_domain_erasure_once` claims one
+dedicated job, invokes the application command worker and finishes only after
+the exact Tx B receipt is recovered. The PostgreSQL object adapter supplies
+physical storage for bounded immutable artifacts.
+
+## Remaining / Left & Environment Gates
+
+**Repository and application remaining.** Concrete business-domain mapping and
+field handlers, classification of deployed data, and protected retention
+orchestration are still required. **Environment gates.** Qualify archived object
 retention, actual subject coverage and provider-side erasure on deployed data.
 
 ## Host and adapter responsibilities
