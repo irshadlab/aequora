@@ -72,6 +72,7 @@ async fn native_job_store_preserves_atomicity_dependencies_and_leases() -> TestR
         context,
         registry,
     ));
+    verify_artifact_store(&backend).await?;
     job_admin_cases::verify(&backend, &store, context).await?;
     job_admin_cases::verify_tenant_claims(&backend, &store, context).await?;
     job_admin_cases::verify_snapshot_build_job(&backend, &store, context).await?;
@@ -87,6 +88,51 @@ async fn native_job_store_preserves_atomicity_dependencies_and_leases() -> TestR
     verify_recurring_schedules(&backend, &store, context.epoch).await?;
     verify_atomic_workflow(&store, context.epoch).await?;
     verify_side_effect_intent(&backend, &store, context).await?;
+    Ok(())
+}
+
+async fn verify_artifact_store(backend: &SqlxPostgresBackend) -> TestResult {
+    use aequora_adapter_sdk::object::ObjectStore;
+    use aequora_store_postgres::object_store::PostgresObjectStore;
+    let pool = backend.pool();
+    PostgresObjectStore::install(pool).await?;
+    let objects = PostgresObjectStore::new(pool.clone(), TenantId::new().to_string(), 32, 8)?;
+    let other = PostgresObjectStore::new(pool.clone(), TenantId::new().to_string(), 32, 8)?;
+    let bytes = b"protected artifact";
+    let digest = *blake3::hash(bytes).as_bytes();
+    objects.put_immutable("archive/one", bytes, digest).await?;
+    objects.put_immutable("archive/one", bytes, digest).await?;
+    assert!(
+        objects
+            .put_immutable("archive/one", b"other", *blake3::hash(b"other").as_bytes())
+            .await
+            .is_err()
+    );
+    assert!(
+        objects
+            .put_immutable("archive/two", bytes, [0; 32])
+            .await
+            .is_err()
+    );
+    assert_eq!(objects.get_range("archive/one", 10, 8).await?, b"artifact");
+    assert!(objects.get_range("archive/one", 15, 8).await.is_err());
+    assert_eq!(
+        objects
+            .head("archive/one")
+            .await?
+            .ok_or("missing artifact")?
+            .digest,
+        digest
+    );
+    assert_eq!(
+        objects.list_prefix("archive/", 1).await?,
+        vec!["archive/one"]
+    );
+    assert!(other.head("archive/one").await?.is_none());
+    other.delete("archive/one").await?;
+    assert!(objects.head("archive/one").await?.is_some());
+    objects.delete("archive/one").await?;
+    assert!(objects.head("archive/one").await?.is_none());
     Ok(())
 }
 
