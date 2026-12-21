@@ -1112,6 +1112,7 @@ async fn approve_governance(
             PermissionId::CryptoRotate,
             PermissionId::CryptoRevoke,
             PermissionId::DiagnosticsExport,
+            PermissionId::DiagnosticsView,
             PermissionId::JobsReconcile,
         ]);
         let mut reviewer = actor.clone();
@@ -1283,6 +1284,69 @@ async fn verify_domain_erasure(
         .await?;
     tokio::task::spawn_blocking(move || admin.recover_postgres_completion(operation, &actor, now))
         .await??;
+    verify_domain_erasure_polling(backend, jobs, authority, now).await?;
+    Ok(())
+}
+
+async fn verify_domain_erasure_polling(
+    backend: &SqlxPostgresBackend,
+    jobs: &PostgresJobStore,
+    authority: AuthorityCommitContext,
+    now: u64,
+) -> TestResult {
+    use aequora_diagnostics::{
+        DiagnosticPolicy, DiagnosticProvider, DiagnosticRequest, DiagnosticSectionId,
+        DiagnosticSelector, IncidentId,
+    };
+    let (mut commit, spec) = domain_erasure_fixture(backend, authority).await?;
+    let tenant = commit.tenant_id;
+    let admin = Arc::new(
+        PostgresAdminStore::new(
+            backend.pool().clone(),
+            authority,
+            Runtime(Handle::current()),
+        )
+        .with_job_registry(job_registry(1)?),
+    );
+    let kind = spec.job_kind;
+    let (operation, job, actor) = approve_governance(admin.clone(), spec, tenant, now).await?;
+    commit.operation_lineage.caused_by = Some(LineageRef::Job(job));
+    let mut request = claim_request(WorkerId::new(), 1)?;
+    request.supported_kinds = [kind].into();
+    let application = ErasureApplicationFixture { backend, commit };
+    assert!(
+        admin
+            .poll_reviewed_domain_erasure_once(jobs, request.clone(), &application)
+            .await?
+    );
+    assert!(
+        !admin
+            .poll_reviewed_domain_erasure_once(jobs, request, &application)
+            .await?
+    );
+    let provider = aequora_store_postgres::diagnostics::PostgresDiagnosticProvider::new(
+        backend.pool().clone(),
+        tenant,
+        10,
+    )?;
+    let evidence = DiagnosticRequest {
+        incident_id: IncidentId::new(),
+        tenant_id: tenant,
+        selectors: vec![DiagnosticSelector::Job(job)],
+        requested_sections: [DiagnosticSectionId::Job].into(),
+        boundary: None,
+        policy: DiagnosticPolicy::support_minimal(),
+    };
+    assert_eq!(
+        provider
+            .diagnostics(&evidence, DiagnosticSectionId::Job)
+            .await?
+            .records
+            .len(),
+        1
+    );
+    tokio::task::spawn_blocking(move || admin.recover_postgres_completion(operation, &actor, now))
+        .await??;
     Ok(())
 }
 
@@ -1425,11 +1489,13 @@ impl aequora_authority::governance::ExternalGovernanceProvider for LostGovernanc
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn verify_external_governance(
     backend: &SqlxPostgresBackend,
     jobs: &PostgresJobStore,
     authority: AuthorityCommitContext,
 ) -> TestResult {
+    use aequora_diagnostics::{BundleState, IncidentBundleId, IncidentId, IncidentRegistry};
     use aequora_store_postgres::admin_store::GovernanceWorkSpec;
     let tenant = TenantId::new();
     let now = u64::try_from(
@@ -1502,6 +1568,47 @@ async fn verify_external_governance(
             .fetch_one(backend.pool())
             .await?;
             assert_eq!(count, 1);
+            let receipt = incident_receipt
+                .as_ref()
+                .ok_or("missing incident receipt")?;
+            let bundle_id = IncidentBundleId::from_uuid(receipt.bundle_id);
+            let incident_id = IncidentId::from_uuid(receipt.incident_id);
+            let registry = Arc::new(
+                aequora_store_postgres::admin_store::PostgresIncidentRegistry::new(
+                    backend.pool().clone(),
+                    authority,
+                    tenant,
+                    original_actor.clone(),
+                    Runtime(Handle::current()),
+                ),
+            );
+            let read_registry = registry.clone();
+            tokio::task::spawn_blocking(
+                move || -> Result<(), aequora_diagnostics::DiagnosticError> {
+                    let mut incident = read_registry
+                        .incident(incident_id)?
+                        .ok_or(aequora_diagnostics::DiagnosticError::RegistryUnavailable)?;
+                    incident.incident_id = IncidentId::new();
+                    read_registry.put_incident(incident.clone())?;
+                    read_registry.put_incident(incident.clone())?;
+                    let original = incident.clone();
+                    incident.state = aequora_diagnostics::IncidentState::Investigating;
+                    read_registry.put_incident(incident.clone())?;
+                    assert_eq!(
+                        read_registry.incident(incident.incident_id)?,
+                        Some(incident)
+                    );
+                    assert!(read_registry.put_incident(original).is_err());
+                    let bundle = read_registry
+                        .bundle(bundle_id)?
+                        .ok_or(aequora_diagnostics::DiagnosticError::RegistryUnavailable)?;
+                    assert_eq!(bundle.state, BundleState::Ready);
+                    assert_eq!(bundle.digest, Some([21; 32]));
+                    assert!(read_registry.put_bundle(bundle).is_err());
+                    Ok(())
+                },
+            )
+            .await??;
             verify_incident_expiry_purge(
                 &admin,
                 jobs,
@@ -1510,6 +1617,21 @@ async fn verify_external_governance(
                 incident_receipt.ok_or("missing incident receipt")?,
             )
             .await?;
+            let reconcile = admin.clone();
+            tokio::task::spawn_blocking(move || {
+                reconcile.reconcile_incident_registry(operation, &original_actor)
+            })
+            .await??;
+            tokio::task::spawn_blocking(
+                move || -> Result<(), aequora_diagnostics::DiagnosticError> {
+                    let bundle = registry
+                        .bundle(bundle_id)?
+                        .ok_or(aequora_diagnostics::DiagnosticError::RegistryUnavailable)?;
+                    assert_eq!(bundle.state, BundleState::Expired);
+                    Ok(())
+                },
+            )
+            .await??;
         }
     }
     Ok(())
