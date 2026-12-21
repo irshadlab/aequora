@@ -51,11 +51,35 @@ warnings denied. Guppy reported 20 boundary rules across 57 workspace crates. Th
 run reached the existing HTTP loopback test and was denied permission to bind; the complete suite
 was then rerun with local-listener permission and passed.
 
+## Durable protected incident custody
+
+`incident_bundle_work` validates the production `BundlePlan` and binds its
+full encoded request, including selectors, policy, sections and boundary.
+Independently approved `CreateIncidentBundle` uses the existing reviewed
+external governance job and persisted provider-attempt machinery.
+`IncidentBundleCustodyReceipt` requires exact incident/bundle IDs, plan digest,
+immutable object and encrypted artifact digests, manifest/sanitization proof,
+recipient binding, signature requirement, byte bound and expiry. Recovery
+revalidates the prior attempted dispatch and exact provider receipt.
+Migration 77 adds `aequora_incident_bundle_access`. `read_incident_bundle_custody`
+returns completed protected custody metadata to the authenticated original
+requestor and audits successful access before expiry. The qualified provider must enforce actual protected collection, storage, read and deletion.
+`incident_bundle_purge_work` stages an independently reviewed expiry purge
+against the exact original completed custody receipt. The PostgreSQL executor
+checks database time, original object identity, receipt digest and current
+legal hold fence before dispatch. `IncidentBundlePurgeReceipt` binds verified
+physical removal, zero remaining registered copies and deletion evidence.
+The diagnostics architecture gate now checks the exact typed CLI route, stable incident command spelling/subcommands, executable CLI read-only explanation and `diagnostic_incident_contracts`. PostgreSQL reuses the existing workspace `aequora-diagnostics` crate to validate the complete plan at the storage boundary; Guppy checks the inward dependency without introducing an external dependency.
+
+The live `postgres_jobs` suite covers lost response, receipt recovery, early
+purge rejection, expired access denial, reviewed purge and access authorization, and the local WAL PITR drill preserves access
+and receipt records (`AEQ-INV-DIAG001`–`DIAG009`).
+
 ## Deployment-owned boundaries
 
-Applications supply durable diagnostic and incident registries, observability indexes, database
+Applications supply the general diagnostic and incident registries, observability indexes, database
 adapter providers, governance authorization/audit adapters, archive streaming/extraction,
-protected object storage, expiry deletion jobs, KMS or recipient encryption, signing keys,
+protected object storage, physical expiry deletion provider, KMS or recipient encryption, signing keys,
 authenticated admin routes, support upload/merge transport, historical handler artifacts,
 sandbox stores/providers, and production telemetry. Those integrations must keep collection
 bounded, sanitize before publication, audit sensitive access, and never attach replay to production
