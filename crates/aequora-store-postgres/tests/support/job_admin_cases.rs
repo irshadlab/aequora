@@ -1111,14 +1111,21 @@ async fn approve_governance(
             PermissionId::CryptoDestroy,
             PermissionId::CryptoRotate,
             PermissionId::CryptoRevoke,
+            PermissionId::DiagnosticsExport,
+            PermissionId::JobsReconcile,
         ]);
         let mut reviewer = actor.clone();
         reviewer.principal_id = "governance-reviewer".into();
         let target = admin.reviewed_governance_target(&spec)?;
         let command = match &spec.work {
             GovernanceWork::DestroyKey(_) => AdminCommand::DestroyKey { target },
-            GovernanceWork::RotateSigningKey(_) => AdminCommand::RotateKey { target },
+            GovernanceWork::RotateSigningKey(_) | GovernanceWork::RotateEncryptionKey(_) => {
+                AdminCommand::RotateKey { target }
+            }
             GovernanceWork::RevokeSigningKey(_) => AdminCommand::RevokeKey { target },
+            GovernanceWork::CreateIncidentBundle(_) => {
+                AdminCommand::CreateIncidentBundle { target }
+            }
             _ => AdminCommand::ExecuteGovernancePlan { target },
         };
         let service = AdminService::new(admin.clone(), admin.clone(), admin.clone());
@@ -1138,6 +1145,50 @@ async fn approve_governance(
         Ok::<_, AdminError>((id, accepted.job_id.ok_or(AdminError::StoreContract)?, actor))
     })
     .await??)
+}
+
+struct ErasureApplicationFixture<'a> {
+    backend: &'a SqlxPostgresBackend,
+    commit: CommitOperation,
+}
+#[async_trait::async_trait]
+impl aequora_store_postgres::admin_store::DomainErasureApplication
+    for ErasureApplicationFixture<'_>
+{
+    async fn map_command(
+        &self,
+        _: &aequora_store_postgres::admin_store::DomainErasureBinding,
+    ) -> Result<aequora_store_postgres::admin_store::MappedDomainErasureCommand, AdminError> {
+        Ok(
+            aequora_store_postgres::admin_store::MappedDomainErasureCommand {
+                payload: b"delete".to_vec(),
+                protocol: aequora_types::ProtocolVersion(1),
+                schema: aequora_types::SchemaVersion(1),
+                created_at: self.commit.timestamp,
+            },
+        )
+    }
+    async fn execute_authorized(
+        &self,
+        scope: SyncScopeId,
+        operation: aequora_protocol::OperationEnvelope,
+    ) -> Result<(), AdminError> {
+        assert_eq!(scope, self.commit.scope_id);
+        assert_eq!(operation.operation_id, self.commit.operation_id);
+        assert_eq!(operation.metadata.lineage, self.commit.operation_lineage);
+        assert_eq!(
+            *blake3::hash(&operation.payload).as_bytes(),
+            self.commit.command_digest
+        );
+        assert!(matches!(
+            self.backend
+                .commit_operation(self.commit.clone())
+                .await
+                .map_err(|_| AdminError::StoreContract)?,
+            CommitOutcome::Applied(_)
+        ));
+        Err(AdminError::StoreUnavailable) // committed Tx B with a lost response
+    }
 }
 
 async fn verify_domain_erasure(
@@ -1208,10 +1259,16 @@ async fn verify_domain_erasure(
     let mut wrong = commit.clone();
     wrong.command_digest = [7; 32];
     assert!(backend.commit_operation(wrong).await.is_err());
-    assert!(matches!(
-        backend.commit_operation(commit.clone()).await?,
-        CommitOutcome::Applied(_)
-    ));
+    let application = ErasureApplicationFixture {
+        backend,
+        commit: commit.clone(),
+    };
+    admin
+        .run_reviewed_domain_erasure(lease, &application)
+        .await?;
+    admin
+        .run_reviewed_domain_erasure(lease, &application)
+        .await?;
     assert!(matches!(
         backend.commit_operation(commit).await?,
         CommitOutcome::Duplicate(_)
@@ -1392,6 +1449,10 @@ async fn verify_external_governance(
             )
             .with_job_registry(job_registry(1)?),
         );
+        let incident = matches!(
+            &work,
+            aequora_store_postgres::admin_store::GovernanceWork::CreateIncidentBundle(_)
+        );
         let spec = GovernanceWorkSpec {
             work,
             job_kind: JobKind::new(5)?,
@@ -1409,14 +1470,195 @@ async fn verify_external_governance(
         };
         if index == 0 {
             verify_governance_polling(&admin, jobs, request, &provider).await?;
+        } else if index == 1 {
+            verify_governance_reconciliation(&admin, jobs, request, &actor, &provider).await?;
         } else {
             verify_governance_attempt(&admin, jobs, request, job, spec, provider).await?;
         }
-        tokio::task::spawn_blocking(move || {
-            admin.recover_postgres_completion(operation, &actor, now)
+        let completed_admin = admin.clone();
+        let original_actor = actor.clone();
+        let incident_receipt = tokio::task::spawn_blocking(move || {
+            completed_admin.recover_postgres_completion(operation, &actor, now)?;
+            if incident {
+                let receipt = completed_admin.read_incident_bundle_custody(operation, &actor)?;
+                assert_eq!(receipt.ciphertext_digest, [21; 32]);
+                let mut wrong = actor.clone();
+                wrong.principal_id = "other-diagnostics-principal".into();
+                assert!(
+                    completed_admin
+                        .read_incident_bundle_custody(operation, &wrong)
+                        .is_err()
+                );
+                return Ok::<_, AdminError>(Some(receipt));
+            }
+            Ok(None)
         })
         .await??;
+        if incident {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM aequora_incident_bundle_access WHERE operation_id=$1",
+            )
+            .bind(operation.as_uuid())
+            .fetch_one(backend.pool())
+            .await?;
+            assert_eq!(count, 1);
+            verify_incident_expiry_purge(
+                &admin,
+                jobs,
+                operation,
+                &original_actor,
+                incident_receipt.ok_or("missing incident receipt")?,
+            )
+            .await?;
+        }
     }
+    Ok(())
+}
+
+async fn verify_incident_expiry_purge(
+    admin: &Arc<PostgresAdminStore<Runtime>>,
+    jobs: &PostgresJobStore,
+    operation: AdminOperationId,
+    actor: &AdminPrincipal,
+    receipt: aequora_authority::governance::IncidentBundleCustodyReceipt,
+) -> TestResult {
+    use aequora_authority::governance::{ExternalGovernanceResult, IncidentBundlePurgeReceipt};
+    use aequora_store_postgres::admin_store::{
+        GovernanceWork, GovernanceWorkSpec, incident_bundle_purge_work,
+    };
+    let work = incident_bundle_purge_work(operation, &receipt)?;
+    let GovernanceWork::PurgeIncidentBundle(request) = work else {
+        return Err("expected incident purge".into());
+    };
+    let spec = GovernanceWorkSpec {
+        work: GovernanceWork::PurgeIncidentBundle(request),
+        job_kind: JobKind::new(5)?,
+        job_version: JobPayloadSchemaVersion::new(1)?,
+        retention_class: 1,
+    };
+    let early = admin.clone();
+    let early_spec = spec.clone();
+    assert!(
+        tokio::task::spawn_blocking(move || early.reviewed_governance_target(&early_spec))
+            .await?
+            .is_err()
+    );
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    tokio::time::sleep(std::time::Duration::from_millis(
+        receipt.expires_at_unix_ms.saturating_sub(now) + 50,
+    ))
+    .await;
+    let expired = admin.clone();
+    let actor = actor.clone();
+    assert!(tokio::task::spawn_blocking(move||expired.read_incident_bundle_custody(operation,&actor)).await?.is_err());
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let (purge, job, actor) =
+        approve_governance(admin.clone(), spec.clone(), request.tenant_id, now).await?;
+    let mut claim = claim_request(WorkerId::new(), 1)?;
+    claim.supported_kinds = [spec.job_kind].into();
+    let provider = LostGovernanceReply {
+        result: ExternalGovernanceResult::PurgeIncidentBundle(Box::new(
+            IncidentBundlePurgeReceipt {
+                request,
+                removed_at_unix_ms: now,
+                remaining_registered_copies: 0,
+                deletion_evidence_digest: [25; 32],
+            },
+        )),
+        executions: std::sync::atomic::AtomicUsize::new(0),
+        lookups: std::sync::atomic::AtomicUsize::new(0),
+    };
+    verify_governance_attempt(admin, jobs, claim, job, spec, provider).await?;
+    let recover = admin.clone();
+    tokio::task::spawn_blocking(move || recover.recover_postgres_completion(purge, &actor, now))
+        .await??;
+    Ok(())
+}
+
+async fn verify_governance_reconciliation(
+    admin: &Arc<PostgresAdminStore<Runtime>>,
+    jobs: &PostgresJobStore,
+    request: ClaimRequest,
+    actor: &AdminPrincipal,
+    provider: &LostGovernanceReply,
+) -> TestResult {
+    use aequora_store_postgres::admin_store::ExternalGovernanceProgress;
+    let claim = jobs.claim_ready(request.clone()).await?.remove(0);
+    let job = claim.job.job_id;
+    let tenant = claim.job.tenant_id;
+    assert_eq!(
+        admin
+            .run_reviewed_external_governance(update(&claim), provider)
+            .await?,
+        ExternalGovernanceProgress::AwaitingReceipt
+    );
+    let reconcile = admin.clone();
+    let principal = actor.clone();
+    tokio::task::spawn_blocking(move || {
+        let service = AdminService::new(reconcile.clone(), reconcile.clone(), reconcile.clone());
+        let quarantine = action(
+            &principal,
+            AdminCommand::QuarantineJob {
+                target: reconcile.job_admin_target(tenant, job)?,
+                job_id: job,
+            },
+        );
+        assert_eq!(
+            service
+                .submit(quarantine, principal.authenticated_at_unix_ms)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        let command = action(
+            &principal,
+            AdminCommand::ReconcileJob {
+                target: reconcile.job_reconciliation_target(tenant, job)?,
+                job_id: job,
+            },
+        );
+        assert_eq!(
+            service
+                .submit(command, principal.authenticated_at_unix_ms)?
+                .status,
+            AdminOperationStatus::Completed
+        );
+        Ok::<_, AdminError>(())
+    })
+    .await??;
+    let recovered = jobs.claim_ready(request).await?.remove(0);
+    let lease = update(&recovered);
+    let check = admin.clone();
+    assert!(
+        tokio::task::spawn_blocking(move || check.reviewed_external_governance_dispatch(lease))
+            .await?
+            .is_err()
+    );
+    assert_eq!(
+        admin
+            .run_reviewed_external_governance(lease, provider)
+            .await?,
+        ExternalGovernanceProgress::Verified
+    );
+    jobs.finish(lease, JobRunOutcome::Completed { result: None })
+        .await?;
+    assert_eq!(
+        provider
+            .executions
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        provider.lookups.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
     Ok(())
 }
 
@@ -1529,15 +1771,11 @@ async fn verify_governance_attempt(
     Ok(())
 }
 
-fn external_governance_fixture(
-    tenant: TenantId,
-    now: u64,
-) -> TestResult<
-    [(
-        aequora_store_postgres::admin_store::GovernanceWork,
-        aequora_authority::governance::ExternalGovernanceResult,
-    ); 4],
-> {
+type GovernanceFixture = (
+    aequora_store_postgres::admin_store::GovernanceWork,
+    aequora_authority::governance::ExternalGovernanceResult,
+);
+fn external_governance_fixture(tenant: TenantId, now: u64) -> TestResult<Vec<GovernanceFixture>> {
     use aequora_authority::governance::*;
     use aequora_store_postgres::admin_store::GovernanceWork;
     let key = KeyDestructionRequest {
@@ -1615,7 +1853,7 @@ fn external_governance_fixture(
         published_registry_digest: [8; 32],
         ..rotation_receipt
     };
-    Ok([
+    let mut fixtures = vec![
         (
             GovernanceWork::RotateSigningKey(rotation),
             ExternalGovernanceResult::RotateSigningKey(Box::new(rotation_receipt)),
@@ -1632,5 +1870,94 @@ fn external_governance_fixture(
             GovernanceWork::ExternalRetention(purge),
             ExternalGovernanceResult::Retention(report),
         ),
-    ])
+    ];
+    fixtures.extend(encryption_governance_fixture(tenant, now));
+    fixtures.push(incident_governance_fixture(tenant, now)?);
+    Ok(fixtures)
+}
+
+fn encryption_governance_fixture(tenant: TenantId, now: u64) -> [GovernanceFixture; 2] {
+    use aequora_authority::governance::*;
+    use aequora_store_postgres::admin_store::GovernanceWork;
+    let encryption = EncryptionKeyTransition {
+        tenant_id: tenant,
+        previous_key: TenantKeyId::new(),
+        successor_key: TenantKeyId::new(),
+        expected_registry_digest: [11; 32],
+        requested_at_unix_ms: now,
+        kind: EncryptionKeyTransitionKind::RotateDataKey,
+    };
+    let rewrap = EncryptionKeyTransition {
+        kind: EncryptionKeyTransitionKind::Rewrap {
+            inventory_digest: [12; 32],
+            wrap_count: 2,
+        },
+        ..encryption
+    };
+    let encryption_receipt = EncryptionKeyTransitionReceipt {
+        transition: encryption,
+        published_registry_digest: [13; 32],
+        predecessor_custody_digest: [14; 32],
+        successor_metadata_digest: [15; 32],
+        resulting_wrap_inventory_digest: None,
+        verified_wrap_count: 0,
+        completed_at_unix_ms: now,
+    };
+    let rewrap_receipt = EncryptionKeyTransitionReceipt {
+        transition: rewrap,
+        resulting_wrap_inventory_digest: Some([16; 32]),
+        verified_wrap_count: 2,
+        ..encryption_receipt
+    };
+    [
+        (
+            GovernanceWork::RotateEncryptionKey(encryption),
+            ExternalGovernanceResult::RotateEncryptionKey(Box::new(encryption_receipt)),
+        ),
+        (
+            GovernanceWork::RotateEncryptionKey(rewrap),
+            ExternalGovernanceResult::RotateEncryptionKey(Box::new(rewrap_receipt)),
+        ),
+    ]
+}
+
+fn incident_governance_fixture(tenant: TenantId, now: u64) -> TestResult<GovernanceFixture> {
+    use aequora_authority::governance::{ExternalGovernanceResult, IncidentBundleCustodyReceipt};
+    use aequora_diagnostics::{
+        BundlePlan, DiagnosticPolicy, DiagnosticRequest, DiagnosticSectionId, DiagnosticSelector,
+        IncidentBundleId, IncidentId,
+    };
+    use aequora_store_postgres::admin_store::{GovernanceWork, incident_bundle_work};
+    let request = DiagnosticRequest {
+        incident_id: IncidentId::new(),
+        tenant_id: tenant,
+        selectors: vec![DiagnosticSelector::Scope(SyncScopeId::new())],
+        requested_sections: [DiagnosticSectionId::Journal].into(),
+        boundary: None,
+        policy: DiagnosticPolicy::support_minimal(),
+    };
+    let plan = BundlePlan::new(request, 128, BTreeSet::new(), true)?;
+    let work = incident_bundle_work(&plan, IncidentBundleId::new(), [20; 32], now, now + 10_000)?;
+    let GovernanceWork::CreateIncidentBundle(request) = &work else {
+        return Err("incident work".into());
+    };
+    let receipt = IncidentBundleCustodyReceipt {
+        tenant_id: tenant,
+        incident_id: request.incident_id,
+        bundle_id: request.bundle_id,
+        plan_digest: request.plan_digest,
+        object_digest: [22; 32],
+        ciphertext_digest: [21; 32],
+        manifest_digest: [23; 32],
+        recipient_key_digest: request.recipient_key_digest,
+        sanitization_digest: [24; 32],
+        signature_digest: None,
+        ciphertext_bytes: 128,
+        completed_at_unix_ms: now,
+        expires_at_unix_ms: request.expires_at_unix_ms,
+    };
+    Ok((
+        work,
+        ExternalGovernanceResult::CreateIncidentBundle(Box::new(receipt)),
+    ))
 }
