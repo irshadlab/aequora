@@ -130,8 +130,18 @@ impl DiagnosticProvider for PostgresDiagnosticProvider {
                 _ => None,
             })
             .collect();
+        let devices: Vec<Uuid> = request
+            .selectors
+            .iter()
+            .filter_map(|selector| match selector {
+                DiagnosticSelector::Device(id) => Some(id.as_uuid()),
+                _ => None,
+            })
+            .collect();
         let supported = request.selectors.iter().all(|selector| match section {
-            DiagnosticSectionId::Ledger | DiagnosticSectionId::Audit => {
+            DiagnosticSectionId::Ledger
+            | DiagnosticSectionId::Audit
+            | DiagnosticSectionId::Outbox => {
                 matches!(selector, DiagnosticSelector::Operation(_))
             }
             DiagnosticSectionId::Journal => matches!(
@@ -141,9 +151,12 @@ impl DiagnosticProvider for PostgresDiagnosticProvider {
             DiagnosticSectionId::Job | DiagnosticSectionId::Integrity => {
                 matches!(selector, DiagnosticSelector::Job(_))
             }
-            DiagnosticSectionId::Scope | DiagnosticSectionId::Authority => {
+            DiagnosticSectionId::Scope
+            | DiagnosticSectionId::Authority
+            | DiagnosticSectionId::Compatibility => {
                 matches!(selector, DiagnosticSelector::Scope(_))
             }
+            DiagnosticSectionId::Crypto => matches!(selector, DiagnosticSelector::Device(_)),
             _ => false,
         });
         if !supported
@@ -153,6 +166,9 @@ impl DiagnosticProvider for PostgresDiagnosticProvider {
                     | DiagnosticSectionId::Integrity
                     | DiagnosticSectionId::Scope
                     | DiagnosticSectionId::Authority
+                    | DiagnosticSectionId::Compatibility
+                    | DiagnosticSectionId::Crypto
+                    | DiagnosticSectionId::Outbox
             ) && request.boundary.is_some())
         {
             return Err(DiagnosticError::Provider(
@@ -264,6 +280,36 @@ impl DiagnosticProvider for PostgresDiagnosticProvider {
                     &["job_id", "operation_id"][..],
                     &["receipt_present"][..],
                     &["state"][..],
+                )
+            }
+            DiagnosticSectionId::Outbox if !operations.is_empty() => {
+                let rows = sqlx::query("SELECT job_id,operation_id,kind::bigint AS kind,retry_count::bigint AS retry_count,status FROM aequora_side_effect_jobs WHERE tenant_id=$1 AND operation_id=ANY($2) ORDER BY operation_id,job_id LIMIT $3").bind(tenant).bind(&operations).bind(count).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "authority-side-effect-intent",
+                    &["job_id", "operation_id"][..],
+                    &["kind", "retry_count"][..],
+                    &["status"][..],
+                )
+            }
+            DiagnosticSectionId::Crypto if !devices.is_empty() => {
+                let rows = sqlx::query("SELECT device_id,binding_generation,status FROM aequora_devices WHERE tenant_id=$1 AND device_id=ANY($2) ORDER BY device_id LIMIT $3").bind(tenant).bind(&devices).bind(count).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "device-key-binding-status",
+                    &["device_id"][..],
+                    &["binding_generation"][..],
+                    &["status"][..],
+                )
+            }
+            DiagnosticSectionId::Compatibility if !scopes.is_empty() => {
+                let rows = sqlx::query("SELECT generation,CASE WHEN fleet_digest IS NOT NULL THEN 1::bigint ELSE 0::bigint END AS fleet_evidence_present FROM aequora_admin_compatibility_fence WHERE singleton AND EXISTS (SELECT 1 FROM aequora_scope_sequences WHERE tenant_id=$1 AND scope_id=ANY($2))").bind(tenant).bind(&scopes).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "current-compatibility-generation",
+                    &[][..],
+                    &["generation", "fleet_evidence_present"][..],
+                    &[][..],
                 )
             }
             _ => {
