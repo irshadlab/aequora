@@ -1,0 +1,247 @@
+//! Tenant-scoped, metadata-only incident evidence from PostgreSQL authority records.
+use aequora_diagnostics::{
+    ClassifiedValue, DataClassification, DiagnosticError, DiagnosticProvider, DiagnosticRecord,
+    DiagnosticRequest, DiagnosticSection, DiagnosticSectionId, DiagnosticSelector, DiagnosticValue,
+    EvidenceConfidence,
+};
+use aequora_types::TenantId;
+use async_trait::async_trait;
+use sqlx::{PgPool, Row, postgres::PgRow, types::Uuid};
+use std::collections::BTreeMap;
+
+/// Reads only authorized tenant metadata for concrete requested selectors. The host supplies
+/// tenant access policy through `ServerDiagnosticCollector`. This provider is additionally
+/// bound to one tenant and never selects canonical payloads or job bodies.
+pub struct PostgresDiagnosticProvider {
+    pool: PgPool,
+    tenant: TenantId,
+    max_records: u32,
+}
+impl PostgresDiagnosticProvider {
+    /// Registers a tenant and per-section evidence limit.
+    ///
+    /// # Errors
+    /// Rejects an invalid tenant or storage query bound.
+    pub fn new(pool: PgPool, tenant: TenantId, max_records: u32) -> Result<Self, DiagnosticError> {
+        if tenant.as_uuid().is_nil() || max_records == 0 || max_records > 4096 {
+            return Err(DiagnosticError::InvalidLimits);
+        }
+        Ok(Self {
+            pool,
+            tenant,
+            max_records,
+        })
+    }
+}
+fn provider_error(_: impl std::fmt::Display) -> DiagnosticError {
+    DiagnosticError::Provider("PostgreSQL diagnostic evidence unavailable".into())
+}
+fn field(value: DiagnosticValue, classification: DataClassification) -> ClassifiedValue {
+    ClassifiedValue {
+        classification,
+        value,
+    }
+}
+fn operational(value: DiagnosticValue) -> ClassifiedValue {
+    field(value, DataClassification::Operational)
+}
+fn row_record(
+    kind: &str,
+    row: &PgRow,
+    ids: &[&str],
+    numbers: &[&str],
+    texts: &[&str],
+) -> Result<DiagnosticRecord, DiagnosticError> {
+    let mut fields = BTreeMap::new();
+    for name in ids {
+        let value: Option<Uuid> = row.try_get(*name).map_err(provider_error)?;
+        if let Some(value) = value {
+            let classification = if matches!(*name, "actor_id" | "device_id" | "entity_id") {
+                DataClassification::Restricted
+            } else {
+                DataClassification::Operational
+            };
+            fields.insert(
+                (*name).to_owned(),
+                field(
+                    DiagnosticValue::Id(value).sanitized(classification, false),
+                    classification,
+                ),
+            );
+        }
+    }
+    for name in numbers {
+        let value: Option<i64> = row.try_get(*name).map_err(provider_error)?;
+        if let Some(value) = value {
+            fields.insert(
+                (*name).to_owned(),
+                operational(DiagnosticValue::Number(value)),
+            );
+        }
+    }
+    for name in texts {
+        let value: String = row.try_get(*name).map_err(provider_error)?;
+        fields.insert(
+            (*name).to_owned(),
+            operational(DiagnosticValue::Text(value)),
+        );
+    }
+    Ok(DiagnosticRecord {
+        kind: kind.into(),
+        confidence: EvidenceConfidence::Authoritative,
+        fields,
+    })
+}
+#[async_trait]
+impl DiagnosticProvider for PostgresDiagnosticProvider {
+    #[allow(clippy::too_many_lines)]
+    async fn diagnostics(
+        &self,
+        request: &DiagnosticRequest,
+        section: DiagnosticSectionId,
+    ) -> Result<DiagnosticSection, DiagnosticError> {
+        request.validate(true)?;
+        if request.tenant_id != self.tenant || !request.requested_sections.contains(&section) {
+            return Err(DiagnosticError::Provider(
+                "diagnostic tenant or section denied".into(),
+            ));
+        }
+        let operations: Vec<Uuid> = request
+            .selectors
+            .iter()
+            .filter_map(|selector| match selector {
+                DiagnosticSelector::Operation(id) => Some(id.as_uuid()),
+                _ => None,
+            })
+            .collect();
+        let scopes: Vec<Uuid> = request
+            .selectors
+            .iter()
+            .filter_map(|selector| match selector {
+                DiagnosticSelector::Scope(id) => Some(id.as_uuid()),
+                _ => None,
+            })
+            .collect();
+        let jobs: Vec<Uuid> = request
+            .selectors
+            .iter()
+            .filter_map(|selector| match selector {
+                DiagnosticSelector::Job(id) => Some(id.as_uuid()),
+                _ => None,
+            })
+            .collect();
+        let supported = request.selectors.iter().all(|selector| match section {
+            DiagnosticSectionId::Ledger | DiagnosticSectionId::Audit => {
+                matches!(selector, DiagnosticSelector::Operation(_))
+            }
+            DiagnosticSectionId::Journal => matches!(
+                selector,
+                DiagnosticSelector::Operation(_) | DiagnosticSelector::Scope(_)
+            ),
+            DiagnosticSectionId::Job => matches!(selector, DiagnosticSelector::Job(_)),
+            _ => false,
+        });
+        if !supported || (section == DiagnosticSectionId::Job && request.boundary.is_some()) {
+            return Err(DiagnosticError::Provider(
+                "unsupported PostgreSQL selector or historical job boundary".into(),
+            ));
+        }
+        let (epoch, sequence) = match &request.boundary {
+            Some(boundary) => (
+                Some(i64::try_from(boundary.authority_epoch.get()).map_err(provider_error)?),
+                Some(i64::try_from(boundary.journal_sequence.0).map_err(provider_error)?),
+            ),
+            None => (None, None),
+        };
+        let limit = request.policy.max_records_per_section.min(self.max_records);
+        let count = i64::from(limit) + 1;
+        let tenant = self.tenant.as_uuid();
+        let mut tx = self.pool.begin().await.map_err(provider_error)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(provider_error)?;
+        let (rows, kind, ids, numbers, texts) = match section {
+            DiagnosticSectionId::Ledger if !operations.is_empty() => {
+                let rows=sqlx::query("SELECT operation_id,event_id,scope_id,server_sequence,entity_version,authority_epoch,operation_kind::bigint AS operation_kind FROM aequora_applied_operations WHERE tenant_id=$1 AND operation_id=ANY($2) AND ($4::bigint IS NULL OR (authority_epoch=$4 AND server_sequence<=$5)) ORDER BY operation_id LIMIT $3").bind(tenant).bind(&operations).bind(count).bind(epoch).bind(sequence).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "operation-ledger",
+                    &["operation_id", "event_id", "scope_id"][..],
+                    &[
+                        "server_sequence",
+                        "entity_version",
+                        "authority_epoch",
+                        "operation_kind",
+                    ][..],
+                    &[][..],
+                )
+            }
+            DiagnosticSectionId::Journal if !operations.is_empty() || !scopes.is_empty() => {
+                let rows=sqlx::query("SELECT operation_id,event_id,scope_id,entity_id,sequence,entity_version,authority_epoch,change_kind::bigint AS change_kind FROM aequora_sync_events WHERE tenant_id=$1 AND (operation_id=ANY($2) OR scope_id=ANY($3)) AND ($5::bigint IS NULL OR (authority_epoch=$5 AND sequence<=$6)) ORDER BY scope_id,sequence LIMIT $4").bind(tenant).bind(&operations).bind(&scopes).bind(count).bind(epoch).bind(sequence).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "journal-event",
+                    &["operation_id", "event_id", "scope_id", "entity_id"][..],
+                    &[
+                        "sequence",
+                        "entity_version",
+                        "authority_epoch",
+                        "change_kind",
+                    ][..],
+                    &[][..],
+                )
+            }
+            DiagnosticSectionId::Audit if !operations.is_empty() => {
+                let rows=sqlx::query("SELECT operation_id,event_id,actor_id,device_id,entity_id,audit_offset,entity_version,authority_epoch,operation_kind::bigint AS operation_kind FROM aequora_audit_log a WHERE tenant_id=$1 AND operation_id=ANY($2) AND ($4::bigint IS NULL OR EXISTS(SELECT 1 FROM aequora_applied_operations l WHERE l.tenant_id=a.tenant_id AND l.operation_id=a.operation_id AND l.authority_epoch=$4 AND l.server_sequence<=$5)) ORDER BY audit_offset LIMIT $3").bind(tenant).bind(&operations).bind(count).bind(epoch).bind(sequence).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "operation-audit",
+                    &[
+                        "operation_id",
+                        "event_id",
+                        "actor_id",
+                        "device_id",
+                        "entity_id",
+                    ][..],
+                    &[
+                        "audit_offset",
+                        "entity_version",
+                        "authority_epoch",
+                        "operation_kind",
+                    ][..],
+                    &[][..],
+                )
+            }
+            DiagnosticSectionId::Job if !jobs.is_empty() => {
+                let rows=sqlx::query("SELECT job_id,kind,payload_version::bigint AS payload_version,fence,lease_expires_ms,state FROM aequora_runtime_jobs WHERE tenant_id=$1 AND job_id=ANY($2) ORDER BY job_id LIMIT $3").bind(tenant).bind(&jobs).bind(count).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "runtime-job",
+                    &["job_id"][..],
+                    &["kind", "payload_version", "fence", "lease_expires_ms"][..],
+                    &["state"][..],
+                )
+            }
+            _ => {
+                return Err(DiagnosticError::Provider(
+                    "no supported selector for requested PostgreSQL metadata section".into(),
+                ));
+            }
+        };
+        let truncated_records = u64::from(rows.len() > limit as usize);
+        let records = rows
+            .iter()
+            .take(limit as usize)
+            .map(|row| row_record(kind, row, ids, numbers, texts))
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.commit().await.map_err(provider_error)?;
+        Ok(DiagnosticSection {
+            id: section,
+            schema_version: 1,
+            confidence: EvidenceConfidence::Authoritative,
+            records,
+            truncated_records,
+        })
+    }
+}
