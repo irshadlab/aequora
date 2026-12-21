@@ -177,17 +177,19 @@ async fn exercise_backend(backend: &SqlxPostgresBackend) {
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(durable_intents, 1);
 
-    verify_diagnostic_physical_provider(backend, tenant, scope)
+    verify_diagnostic_physical_provider(backend, tenant, scope, operation_id)
         .await
         .unwrap_or_else(|error| panic!("{error}"));
     verify_data_path(backend, tenant, scope, operation_id, entity, payload).await;
     verify_mid_transaction_failure_rolls_back(backend, tenant, scope, authority).await;
 }
 
+#[allow(clippy::too_many_lines)]
 async fn verify_diagnostic_physical_provider(
     backend: &SqlxPostgresBackend,
     tenant: TenantId,
     scope: SyncScopeId,
+    operation: OperationId,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use aequora_adapter_sdk::object::ObjectStore;
     use aequora_diagnostics::{
@@ -214,10 +216,46 @@ async fn verify_diagnostic_physical_provider(
             .len(),
         1
     );
+    request.requested_sections = [DiagnosticSectionId::Compatibility].into();
+    assert_eq!(
+        provider
+            .diagnostics(&request, DiagnosticSectionId::Compatibility)
+            .await?
+            .records
+            .len(),
+        1
+    );
+    request.selectors = vec![DiagnosticSelector::Operation(operation)];
+    request.requested_sections = [DiagnosticSectionId::Outbox].into();
+    let outbox = provider
+        .diagnostics(&request, DiagnosticSectionId::Outbox)
+        .await?;
+    assert_eq!(outbox.records.len(), 1);
+    assert!(!outbox.records[0].fields.contains_key("payload"));
+    let device = DeviceId::new();
+    backend
+        .upsert_device(&aequora_store_postgres::PostgresDeviceRecord {
+            tenant_id: tenant,
+            device_id: device,
+            actor_id: ActorId::new(),
+            public_key: vec![1; 32],
+            binding_generation: 1,
+            status: aequora_store_postgres::PostgresDeviceStatus::Active,
+            last_seen_unix_ms: 0,
+            last_ack_sequence: Sequence(0),
+        })
+        .await?;
+    request.selectors = vec![DiagnosticSelector::Device(device)];
+    request.requested_sections = [DiagnosticSectionId::Crypto].into();
+    let crypto = provider
+        .diagnostics(&request, DiagnosticSectionId::Crypto)
+        .await?;
+    assert_eq!(crypto.records.len(), 1);
+    assert!(!crypto.records[0].fields.contains_key("public_key"));
     request.tenant_id = TenantId::new();
     assert!(
         provider
-            .diagnostics(&request, DiagnosticSectionId::Scope)
+            .diagnostics(&request, DiagnosticSectionId::Crypto)
             .await
             .is_err()
     );
