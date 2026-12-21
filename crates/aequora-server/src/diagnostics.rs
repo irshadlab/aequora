@@ -120,6 +120,18 @@ impl PreparedDiagnosticArtifact {
         self.digest
     }
 
+    /// Transfers the already authorized and protected bytes to a custody provider.
+    /// The provider must establish its live effect fence before publication.
+    #[must_use]
+    pub fn into_incident_artifact(self) -> aequora_authority::governance::PreparedIncidentArtifact {
+        aequora_authority::governance::PreparedIncidentArtifact {
+            request: self.review,
+            bytes: self.bytes,
+            manifest_digest: self.evidence.manifest_digest,
+            sanitization_digest: self.evidence.sanitization_digest,
+        }
+    }
+
     /// Publishes exact immutable bytes and verifies the returned metadata and content.
     /// This storage proof must still be bound to the reviewed governance execution.
     ///
@@ -697,6 +709,23 @@ mod tests {
                 .is_err()
         );
         assert_eq!(ready.digest(), *blake3::hash(&ready.bytes).as_bytes());
+        let mut artifact = ready.into_incident_artifact();
+        let evidence = artifact
+            .custody_evidence(&request, 12)
+            .map_err(|_| DiagnosticError::InvalidManifest)?;
+        assert_eq!(evidence.object_digest, proof.object_digest);
+        assert_eq!(evidence.ciphertext_digest, proof.ciphertext_digest);
+        assert_eq!(evidence.manifest_digest, proof.manifest_digest);
+        assert_eq!(evidence.sanitization_digest, proof.sanitization_digest);
+        assert_eq!(evidence.ciphertext_bytes, proof.ciphertext_bytes);
+        assert!(
+            artifact
+                .custody_evidence(&request, request.expires_at_unix_ms)
+                .is_err()
+        );
+        artifact.bytes.push(0);
+        assert!(artifact.custody_evidence(&request, 12).is_err());
+
         for (section, truncated, allowed) in [
             (DiagnosticSectionId::Journal, 0, true),
             (DiagnosticSectionId::Scope, 1, true),
