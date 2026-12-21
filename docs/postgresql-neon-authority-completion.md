@@ -151,3 +151,11 @@ Migration 79 adds tenant-scoped incident and bundle metadata with audited access
 Migration 79 local PostgreSQL jobs/feed and Stoolap 0.5.1 HTTP lost-reply pairing passed. A physical PostgreSQL 18 named-point WAL recovery matched seven registry, governance, ledger and audit table counts and row digests and preserved only the pre-target marker. Hosted PITR and production restore qualification remain open.
 
 The hosted `neon_pooled_runtime_and_direct_migration_endpoints_are_real` test passed through migration 79 on a disposable database (273.80 s). The hosted `stoolap_client_to_neon_authority_over_http_is_real` pairing passed through migration 79 (78.86 s). The disposable database was removed.
+
+The hosted direct/pooled migration 79 test passed again (261.78 s), now also
+checking tenant-bound Scope diagnostic reads and physical immutable
+PostgreSQL artifact publication, digest metadata, range reads, namespace
+isolation, conflicting replay and deletion on the disposable database.
+The hosted Stoolap HTTP lost-reply pairing passed (78.33 s). The disposable
+hosted database was removed. Hosted restore-point/PITR qualification remains
+a management-plane environment gate.
