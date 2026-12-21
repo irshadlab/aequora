@@ -553,6 +553,16 @@ reconciliation. `postgres_jobs` and `postgres_epoch_witness` cover the new
 paths (`AEQ-INV-ADMIN001`–`ADMIN009`). Actual provider adapters, application
 domain handlers, object access/deletion and deployed worker polling remain open.
 
+### PostgreSQL incident registry and domain worker polling
+
+Migration 79 projects the verified custody and purge receipts into the
+tenant-scoped `PostgresIncidentRegistry` inside the receipt transaction.
+`reconcile_incident_registry` verifies prior completed work and reconstructs
+registry metadata with current authorization. Registry reads and state
+transitions are audited. `poll_reviewed_domain_erasure_once` completes a
+dedicated claimed job only after the exact authoritative operation receipt is
+verified. The live `postgres_jobs` suite exercises these paths.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
