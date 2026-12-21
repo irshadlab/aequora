@@ -488,6 +488,7 @@ impl AdminCommand {
             | Self::RepairIntegrity { .. }
             | Self::RotateKey { .. }
             | Self::RevokeKey { .. }
+            | Self::CreateIncidentBundle { .. }
             | Self::UpdateCompatibility { .. }
             | Self::DrainRegion { .. }
             | Self::SetMaintenanceMode { .. }
@@ -1080,7 +1081,10 @@ pub const fn requires_approval(command: &AdminCommand) -> bool {
     matches!(command.risk(), RiskClass::Destructive | RiskClass::Override)
         || matches!(
             command,
-            AdminCommand::RotateKey { .. } | AdminCommand::RevokeKey { .. }
+            AdminCommand::PromoteAuthority { .. }
+                | AdminCommand::RotateKey { .. }
+                | AdminCommand::RevokeKey { .. }
+                | AdminCommand::CreateIncidentBundle { .. }
         )
 }
 
