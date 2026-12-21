@@ -91,6 +91,30 @@ async fn native_job_store_preserves_atomicity_dependencies_and_leases() -> TestR
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires disposable Neon pooled and direct endpoints"]
+async fn neon_fenced_incident_custody_and_purge_are_real() -> TestResult {
+    let pooled = std::env::var("AEQUORA_TEST_NEON_POOLED_URL")?;
+    let direct = std::env::var("AEQUORA_TEST_NEON_DIRECT_URL")?;
+    let backend = SqlxPostgresBackend::connect_neon(&pooled, &direct, 5).await?;
+    let state = if let Some(state) = backend.load_authority_state().await? {
+        state
+    } else {
+        let mut state = AuthorityState::new(
+            AuthorityId::new(),
+            AuthorityInstanceId::new(),
+            AuthorityRole::Primary,
+            1,
+        );
+        state.runtime_mode = AuthorityRuntimeMode::Serving;
+        backend.initialize_authority_state(state).await?
+    };
+    let context =
+        AuthorityController::new(state, AuthorityPromotionPolicy::default()).authorize_write()?;
+    let store = PostgresJobStore::new(backend.pool().clone(), context, job_registry(1)?);
+    job_admin_cases::verify_fenced_incident_custody(&backend, &store, context, 180_000).await
+}
+
 async fn verify_artifact_store(backend: &SqlxPostgresBackend) -> TestResult {
     use aequora_adapter_sdk::object::ObjectStore;
     use aequora_store_postgres::object_store::PostgresObjectStore;
