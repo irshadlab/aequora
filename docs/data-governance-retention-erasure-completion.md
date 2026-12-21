@@ -160,6 +160,21 @@ dedicated job, invokes the application command worker and finishes only after
 the exact Tx B receipt is recovered. The PostgreSQL object adapter supplies
 physical storage for bounded immutable artifacts.
 
+### Application handler registration and classification pages
+
+`DomainErasureRouter` registers application-owned mappings and authenticated
+executors by exact tenant, scope, entity type and operation kind. Both mapping
+and command execution resolve the same route; duplicates and unknown routes
+fail. The live `postgres_jobs` erasure polling fixture completes through the
+router with the existing exact Tx B receipt and lost-reply recovery.
+
+`classify_retained_journal_page` performs a bounded retained-source scan,
+classifies each uncovered verified event and returns a scan position only
+after the complete page is processed. Failed passes restart from the prior
+position; coverage publication remains immutable and no consumer checkpoint
+moves. Live `postgres_feed` checks repeated page classification and conflicting
+coverage (`AEQ-INV-GOV001`–`GOV009`).
+
 ## Remaining / Left & Environment Gates
 
 **Repository and application remaining.** Concrete business-domain mapping and
