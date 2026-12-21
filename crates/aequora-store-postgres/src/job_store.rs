@@ -604,7 +604,7 @@ pub(crate) struct StoredJob {
     pub(crate) job: JobRecord,
     fence: u64,
     lease: Option<JobLease>,
-    requires_external_idempotency: bool,
+    pub(crate) requires_external_idempotency: bool,
     wait_key: Option<String>,
     reviewed_epoch: Option<AuthorityEpoch>,
     retry_override: bool,
