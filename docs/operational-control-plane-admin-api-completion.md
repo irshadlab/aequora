@@ -538,7 +538,20 @@ and `poll_reviewed_external_governance_once` reconcile lost replies through
 lookup-only provider calls and use the existing exact administrative completion
 verifier. The `postgres_jobs` live test covers rotation, revocation, retention,
 destruction, mapping validation and fenced recovery (`AEQ-INV-ADMIN001`–`ADMIN009`).
-Concrete domain handlers and encryption-key rewrapping remain. The portable promotion host does not yet implement `PromoteAuthority` and `ForcePromoteAuthority` within the normal admin service, and `CreateIncidentBundle` still needs durable custody execution and recovery verification. Provider qualification and deployed worker polling remain open.
+Migration 77 adds `incident_bundle_work` and authenticated, expiry-bound
+`read_incident_bundle_custody`. The independently reviewed `CreateIncidentBundle`
+executor retains exact protected provider evidence and audits metadata access.
+`incident_bundle_purge_work` stages an independently reviewed, hold-aware expiry
+purge of that exact custody object and verifies the complete removal receipt.
+Migration 78 adds global independently reviewed `PromoteAuthority` and
+`ForcePromoteAuthority` actions. `start_reviewed_promotion` commits the job
+fence before I/O, `resume_reviewed_promotion` resumes via the witness-backed
+host, and exact promotion proof permits recovery on the activated authority.
+Existing `ReconcileJob` supports positive promotion receipts and prior reviewed
+external governance attempts; only lookup/verified completion follows that
+reconciliation. `postgres_jobs` and `postgres_epoch_witness` cover the new
+paths (`AEQ-INV-ADMIN001`–`ADMIN009`). Actual provider adapters, application
+domain handlers, object access/deletion and deployed worker polling remain open.
 
 ## Remaining / Left & Environment Gates
 
