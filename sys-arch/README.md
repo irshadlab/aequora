@@ -62,7 +62,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 15: Cryptographic Integrity, Key Management, Signed Artifacts, and E2E Payload Protection](15-cryptographic-integrity-key-management-e2e.md)**  
   Zero-knowledge payload encryption, envelope encryption, asymmetric key rotation, and signed transaction envelopes. [Implementation evidence and remaining integrations](../docs/cryptographic-integrity-key-management-e2e-completion.md).
 - **[Part 16: Authority Failover, Timeline Epochs, Fork Detection, and Disaster Promotion](16-authority-failover-timeline-epochs-fork-detection.md)**  
-  Authoritative epoch transitions, split-brain fork prevention, and portable HTTPS promotion-control receipts for physical fencing, candidate verification and routing. [Implementation evidence and remaining integrations](../docs/authority-failover-timeline-epochs-fork-detection-completion.md).
+  Authoritative epoch transitions, split-brain fork prevention, and reviewed normal/forced promotion dispatch, durable control-plane receipts for physical fencing, candidate verification and routing. [Implementation evidence and remaining integrations](../docs/authority-failover-timeline-epochs-fork-detection-completion.md).
 
 ---
 
@@ -104,7 +104,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 27: Dedicated Security Threat Model and Abuse Resistance Architecture](27-security-threat-model-abuse-resistance.md)**  
   Threat vectors, Byzantine fault mitigations, rate exhaustion defenses, Sybil protections, and penetration test guidelines. [Implementation evidence and remaining integrations](../docs/security-threat-model-abuse-resistance-completion.md).
 - **[Part 28: Multi-Consumer Change Feed Architecture](28-multi-consumer-change-feed-architecture.md)**  
-  Consumer offsets, transactional projections, archive replay, and ordered cross-scope broker handoff. [Implementation evidence and remaining integrations](../docs/multi-consumer-change-feed-completion.md).
+  Consumer offsets, transactional projections, verified archive classification and replay, and ordered cross-scope broker handoff. [Implementation evidence and remaining integrations](../docs/multi-consumer-change-feed-completion.md).
 - **[Part 29: Schema, Operation Registry, and Developer Governance Architecture](29-schema-operation-registry-developer-governance.md)**  
   Schema registry contracts, automated linting, CI/CD breaking change detection, and developer SDK tooling.
 - **[Part 30: Certification, Conformance, and Ecosystem Architecture](30-certification-conformance-ecosystem-architecture.md)**  
