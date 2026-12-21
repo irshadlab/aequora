@@ -118,6 +118,18 @@ pub(super) async fn verify(
         backend.compact_journal(tenant, scope, Sequence(2)).await?,
         0
     );
+    let physical_objects = aequora_store_postgres::object_store::PostgresObjectStore::new(
+        backend.pool().clone(),
+        tenant.to_string(),
+        8 * 1024 * 1024,
+        8 * 1024 * 1024,
+    )?;
+    aequora_store_postgres::object_store::PostgresObjectStore::install(backend.pool()).await?;
+    let prepared = feed
+        .prepare_archive(cursor, &surface, registration.batch)
+        .await?
+        .ok_or("missing physical archive")?;
+    prepared.publish(&physical_objects).await?;
     let objects = Objects::default();
     let end =
         verify_archive_publication(&feed, cursor, &surface, registration.batch, &objects).await?;
@@ -143,6 +155,12 @@ pub(super) async fn verify(
         (tenant, scope),
     )
     .await?;
+    assert_eq!(
+        reopened
+            .read_archived_prefix(end, &surface, &physical_objects)
+            .await?,
+        prepared.batch().events
+    );
     verify_archive_gap(backend, authority).await?;
     Ok(())
 }
