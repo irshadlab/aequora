@@ -82,6 +82,19 @@ fn command_target(
     Ok((target, job, tenant, action))
 }
 
+#[derive(Clone, Copy)]
+enum ReconciliationEvidence {
+    SideEffect(blake3::Hash),
+    DurableGovernance(blake3::Hash),
+}
+impl ReconciliationEvidence {
+    fn digest(self) -> blake3::Hash {
+        match self {
+            Self::SideEffect(hash) | Self::DurableGovernance(hash) => hash,
+        }
+    }
+}
+
 impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
     /// Loads an authority and state-bound target for a job admin command.
     ///
@@ -123,7 +136,7 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
     fn reconciliation_target(
         &self,
         stored: &StoredJob,
-        evidence: blake3::Hash,
+        evidence: ReconciliationEvidence,
     ) -> Result<AdminTarget, AdminError> {
         if !matches!(stored.job.state, JobState::Failed | JobState::Quarantined) {
             return Err(AdminError::PostconditionNotVerified);
@@ -131,7 +144,7 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         let mut target = self.target_for_job(stored)?;
         target.kind = "postgres-provider-reconciliation".into();
         target.id.push(':');
-        target.id.push_str(&evidence.to_hex());
+        target.id.push_str(&evidence.digest().to_hex());
         Ok(target)
     }
 
@@ -217,7 +230,7 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
             sqlx::query("INSERT INTO aequora_admin_job_receipts(operation_id, action_digest, tenant_id, job_id) VALUES ($1,$2,$3,$4)")
                 .bind(id.as_uuid()).bind(digest.as_slice()).bind(tenant.as_uuid()).bind(job.as_uuid())
                 .execute(&mut *tx).await.map_err(db_error)?;
-            if reconcile {
+            if matches!(evidence,Some(ReconciliationEvidence::SideEffect(_))) {
                 let changed = sqlx::query("UPDATE aequora_runtime_side_effect_intents SET lookup_only_by=$1 WHERE tenant_id=$2 AND job_id=$3")
                     .bind(id.as_uuid()).bind(tenant.as_uuid()).bind(job.as_uuid())
                     .execute(&mut *tx).await.map_err(db_error)?;
@@ -244,11 +257,25 @@ async fn locked_reconciliation_evidence(
     tx: &mut Transaction<'_, Postgres>,
     tenant: TenantId,
     job: JobId,
-) -> Result<blake3::Hash, AdminError> {
+) -> Result<ReconciliationEvidence, AdminError> {
     let row = sqlx::query("SELECT intent_id,intent,job_id,execution,execution_fence,lookup_only_by
         FROM aequora_runtime_side_effect_intents WHERE tenant_id=$1 AND job_id=$2 FOR NO KEY UPDATE")
         .bind(tenant.as_uuid()).bind(job.as_uuid()).fetch_optional(&mut **tx).await
-        .map_err(db_error)?.ok_or(AdminError::InvalidTarget)?;
+        .map_err(db_error)?;
+    let Some(row) = row else {
+        if let Some(evidence) =
+            super::promotion::promotion_job_reconciliation_evidence(tx, tenant, job).await?
+        {
+            return Ok(ReconciliationEvidence::DurableGovernance(evidence));
+        }
+        if let Some(evidence) =
+            super::reviewed_governance::governance_job_reconciliation_evidence(tx, tenant, job)
+                .await?
+        {
+            return Ok(ReconciliationEvidence::DurableGovernance(evidence));
+        }
+        return Err(AdminError::InvalidTarget);
+    };
     let id = SideEffectIntentId::from_uuid(row.try_get("intent_id").map_err(db_error)?);
     let intent =
         decode_intent(&row, id, tenant).map_err(|_| AdminError::PostconditionNotVerified)?;
@@ -267,7 +294,7 @@ async fn locked_reconciliation_evidence(
     let previous: Option<sqlx::types::Uuid> = row.try_get("lookup_only_by").map_err(db_error)?;
     let data = postcard::to_allocvec(&(intent, execution, fence, previous))
         .map_err(|_| AdminError::CanonicalEncoding)?;
-    Ok(blake3::hash(&data))
+    Ok(ReconciliationEvidence::SideEffect(blake3::hash(&data)))
 }
 
 async fn receipt_matches(
