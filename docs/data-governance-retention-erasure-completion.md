@@ -175,6 +175,26 @@ position; coverage publication remains immutable and no consumer checkpoint
 moves. Live `postgres_feed` checks repeated page classification and conflicting
 coverage (`AEQ-INV-GOV001`–`GOV009`).
 
+Migration 80 adds authority-local custody and guarded removal. The existing
+hold and governance revision fence serializes publication and deletion.
+`IncidentOtherCopiesVerifier` must establish complete evidence for the
+other registered storage surfaces before local protected bytes can be
+removed. The local provider cannot certify physical backup or key custody.
+The owned domain-erasure router and normal runtime handler maintain the
+exact Tx B receipt boundary.
+
+### Bounded retained snapshot classification
+
+`HistoricalSnapshotClassifier` and `classify_retained_snapshot` classify all
+entities in an explicitly bounded published snapshot, including tombstones,
+under a repeatable-read source view. The count and payload-byte bounds are
+checked before loading canonical bytes; the publication root is verified
+before classification and reverified in the existing governance publication
+transaction. Deduplicated subject coverage is published only after the
+complete snapshot has been inspected. Exact replay succeeds and a changed
+root or invalid bound fails. Live `postgres_feed` covers the snapshot
+classifier and conflicting coverage (`AEQ-INV-GOV001`–`GOV009`).
+
 ## Remaining / Left & Environment Gates
 
 **Repository and application remaining.** Concrete business-domain mapping and
