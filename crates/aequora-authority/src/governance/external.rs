@@ -244,6 +244,89 @@ impl IncidentBundleCustodyReceipt {
     }
 }
 
+/// Protected bytes and manifest evidence supplied by an authenticated incident assembler.
+/// The physical provider independently validates the envelope and the live dispatch.
+pub struct PreparedIncidentArtifact {
+    pub request: IncidentBundleCustodyRequest,
+    pub bytes: Vec<u8>,
+    pub manifest_digest: [u8; 32],
+    pub sanitization_digest: [u8; 32],
+}
+
+#[derive(Deserialize)]
+struct ProtectedIncidentEnvelope {
+    version: u16,
+    ciphertext: Vec<u8>,
+    plaintext_digest: [u8; 32],
+    encryption_key_id: String,
+    signature_key_id: Option<String>,
+    signature: Option<Vec<u8>>,
+}
+
+impl PreparedIncidentArtifact {
+    /// Derives custody metadata from the exact bounded protected envelope.
+    ///
+    /// # Errors
+    /// Rejects a mismatched review, malformed envelope or incomplete protection evidence.
+    pub fn custody_evidence(
+        &self,
+        request: &IncidentBundleCustodyRequest,
+        completed_at_unix_ms: u64,
+    ) -> Result<IncidentBundleCustodyReceipt, GovernanceError> {
+        request.verify()?;
+        if &self.request != request
+            || self.bytes.is_empty()
+            || self.bytes.len() as u64 > request.max_bytes
+        {
+            return Err(GovernanceError::DigestMismatch);
+        }
+        let (envelope, trailing): (ProtectedIncidentEnvelope, &[u8]) =
+            postcard::take_from_bytes(&self.bytes)?;
+        if envelope.version != 1
+            || !trailing.is_empty()
+            || envelope.ciphertext.is_empty()
+            || envelope.plaintext_digest == [0; 32]
+            || envelope.encryption_key_id.trim().is_empty()
+        {
+            return Err(GovernanceError::DigestMismatch);
+        }
+        let signature_digest = match (envelope.signature_key_id, envelope.signature) {
+            (Some(key), Some(signature)) if !key.trim().is_empty() && !signature.is_empty() => {
+                Some(*blake3::hash(&signature).as_bytes())
+            }
+            (None, None) if !request.signature_required => None,
+            _ => return Err(GovernanceError::DigestMismatch),
+        };
+        let receipt = IncidentBundleCustodyReceipt {
+            tenant_id: request.tenant_id,
+            incident_id: request.incident_id,
+            bundle_id: request.bundle_id,
+            plan_digest: request.plan_digest,
+            object_digest: *blake3::hash(&self.bytes).as_bytes(),
+            ciphertext_digest: *blake3::hash(&envelope.ciphertext).as_bytes(),
+            manifest_digest: self.manifest_digest,
+            recipient_key_digest: request.recipient_key_digest,
+            sanitization_digest: self.sanitization_digest,
+            signature_digest,
+            ciphertext_bytes: envelope.ciphertext.len() as u64,
+            completed_at_unix_ms,
+            expires_at_unix_ms: request.expires_at_unix_ms,
+        };
+        receipt.verify_against(request)?;
+        Ok(receipt)
+    }
+}
+
+/// Host-owned collection and cryptographic protection. Preparation must not publish
+/// the artifact or perform irreversible effects.
+#[async_trait]
+pub trait IncidentArtifactPreparer: Send + Sync {
+    async fn prepare(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<PreparedIncidentArtifact, GovernanceError>;
+}
+
 /// Reviewed expiry purge of the immutable object from one exact completed custody receipt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct IncidentBundlePurgeRequest {
@@ -291,6 +374,46 @@ impl IncidentBundlePurgeReceipt {
         }
         Ok(())
     }
+}
+
+/// Positive provider evidence for registered copies outside the authority-local
+/// incident artifact surface, including the applicable backup/key retention policy.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IncidentOtherCopiesEvidence {
+    pub request: IncidentBundlePurgeRequest,
+    pub dispatch_digest: [u8; 32],
+    pub remaining_other_registered_copies: u32,
+    pub verification_digest: [u8; 32],
+}
+
+impl IncidentOtherCopiesEvidence {
+    /// Checks exact dispatch binding and complete external-copy evidence.
+    ///
+    /// # Errors
+    /// Rejects incomplete or unrelated evidence.
+    pub fn verify_against(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<(), GovernanceError> {
+        if dispatch.work != ExternalGovernanceWork::PurgeIncidentBundle(self.request)
+            || dispatch.digest()? != self.dispatch_digest
+            || self.verification_digest == [0; 32]
+            || self.remaining_other_registered_copies != 0
+        {
+            return Err(GovernanceError::ExternalEffectUnverified);
+        }
+        Ok(())
+    }
+}
+
+/// Verifies independently durable, physically fenced external-copy retention
+/// evidence. This lookup must not initiate destructive effects.
+#[async_trait]
+pub trait IncidentOtherCopiesVerifier: Send + Sync {
+    async fn verify_removed(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<IncidentOtherCopiesEvidence, GovernanceError>;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -451,6 +574,91 @@ pub trait ExternalGovernanceProvider: Send + Sync {
         &self,
         dispatch: &ExternalGovernanceDispatch,
     ) -> Result<ExternalGovernanceReceipt, GovernanceError>;
+}
+
+/// Deployment routing key for the existing external governance work variants.
+/// It does not change any serialized work or registry identifier.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ExternalGovernanceKind {
+    DestroyKey,
+    Retention,
+    RotateSigningKey,
+    RevokeSigningKey,
+    RotateEncryptionKey,
+    CreateIncidentBundle,
+    PurgeIncidentBundle,
+}
+
+impl ExternalGovernanceWork {
+    #[must_use]
+    pub const fn kind(&self) -> ExternalGovernanceKind {
+        match self {
+            Self::DestroyKey(_) => ExternalGovernanceKind::DestroyKey,
+            Self::Retention(_) => ExternalGovernanceKind::Retention,
+            Self::RotateSigningKey(_) => ExternalGovernanceKind::RotateSigningKey,
+            Self::RevokeSigningKey(_) => ExternalGovernanceKind::RevokeSigningKey,
+            Self::RotateEncryptionKey(_) => ExternalGovernanceKind::RotateEncryptionKey,
+            Self::CreateIncidentBundle(_) => ExternalGovernanceKind::CreateIncidentBundle,
+            Self::PurgeIncidentBundle(_) => ExternalGovernanceKind::PurgeIncidentBundle,
+        }
+    }
+}
+
+/// Immutable-at-runtime registration of concrete external governance providers.
+#[derive(Default)]
+pub struct ExternalGovernanceRouter {
+    routes: std::collections::BTreeMap<
+        ExternalGovernanceKind,
+        std::sync::Arc<dyn ExternalGovernanceProvider>,
+    >,
+}
+
+impl ExternalGovernanceRouter {
+    /// # Errors
+    /// Rejects duplicate registration rather than replacing an existing provider.
+    pub fn register(
+        &mut self,
+        kind: ExternalGovernanceKind,
+        provider: std::sync::Arc<dyn ExternalGovernanceProvider>,
+    ) -> Result<(), GovernanceError> {
+        if self.routes.contains_key(&kind) {
+            return Err(GovernanceError::DuplicateAction);
+        }
+        self.routes.insert(kind, provider);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ExternalGovernanceProvider for ExternalGovernanceRouter {
+    async fn execute_fenced(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<ExternalGovernanceReceipt, GovernanceError> {
+        dispatch.digest()?;
+        let provider = self
+            .routes
+            .get(&dispatch.work.kind())
+            .ok_or(GovernanceError::ExternalEffectUnverified)?;
+        let receipt = provider.execute_fenced(dispatch).await?;
+        receipt.verify_against(dispatch)?;
+        Ok(receipt)
+    }
+    async fn lookup_fenced(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<Option<ExternalGovernanceReceipt>, GovernanceError> {
+        dispatch.digest()?;
+        let provider = self
+            .routes
+            .get(&dispatch.work.kind())
+            .ok_or(GovernanceError::ExternalEffectUnverified)?;
+        let receipt = provider.lookup_fenced(dispatch).await?;
+        if let Some(receipt) = &receipt {
+            receipt.verify_against(dispatch)?;
+        }
+        Ok(receipt)
+    }
 }
 
 #[cfg(test)]
