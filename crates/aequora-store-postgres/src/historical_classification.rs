@@ -63,7 +63,7 @@ pub struct UncoveredSnapshot {
     pub publication_root: Option<[u8; 32]>,
 }
 
-fn selectors(subjects: &[DataSubjectRef]) -> Result<Vec<Vec<u8>>, StoreError> {
+pub(crate) fn selectors(subjects: &[DataSubjectRef]) -> Result<Vec<Vec<u8>>, StoreError> {
     if subjects.len() > 4096 {
         return Err(StoreError::permanent("subject coverage exceeds bound"));
     }
@@ -85,7 +85,7 @@ fn selectors(subjects: &[DataSubjectRef]) -> Result<Vec<Vec<u8>>, StoreError> {
     Ok(result)
 }
 
-async fn advance_revision(
+pub(crate) async fn advance_revision(
     tx: &mut Transaction<'_, Postgres>,
     tenant: TenantId,
     revision: i64,
