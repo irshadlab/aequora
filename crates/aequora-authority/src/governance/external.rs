@@ -1,7 +1,7 @@
 //! Secret-free provider dispatch and receipt contract for reviewed external governance.
 use super::{
     GovernanceError, GovernanceJobState, KeyDestructionReceipt, KeyDestructionRequest, PurgePlan,
-    PurgeVerificationReport,
+    PurgeVerificationReport, TenantKeyId,
 };
 use crate::{admin::AdminOperationId, jobs::JobLease};
 use aequora_types::TenantId;
@@ -77,12 +77,231 @@ impl SigningKeyTransitionReceipt {
     }
 }
 
+/// Rotation of a data encryption key retains access to historical ciphertext.
+/// Rewrapping changes only the wrapping key for an exact reviewed inventory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum EncryptionKeyTransitionKind {
+    RotateDataKey,
+    Rewrap {
+        inventory_digest: [u8; 32],
+        wrap_count: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EncryptionKeyTransition {
+    pub tenant_id: TenantId,
+    pub previous_key: TenantKeyId,
+    pub successor_key: TenantKeyId,
+    pub expected_registry_digest: [u8; 32],
+    pub requested_at_unix_ms: u64,
+    pub kind: EncryptionKeyTransitionKind,
+}
+impl EncryptionKeyTransition {
+    /// Validates key identities, registry precondition and the reviewed rewrap inventory.
+    ///
+    /// # Errors
+    /// Rejects incomplete or contradictory transition inputs.
+    pub fn verify(self) -> Result<(), GovernanceError> {
+        if self.tenant_id.as_uuid().is_nil()
+            || self.previous_key.as_uuid().is_nil()
+            || self.successor_key.as_uuid().is_nil()
+            || self.previous_key == self.successor_key
+            || self.expected_registry_digest == [0; 32]
+            || self.requested_at_unix_ms == 0
+            || matches!(self.kind, EncryptionKeyTransitionKind::Rewrap{inventory_digest,wrap_count} if inventory_digest==[0;32] || wrap_count==0)
+        {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        Ok(())
+    }
+}
+
+/// Provider evidence of a completed transition. Predecessor custody is retained until a
+/// separate destruction decision. Rewrap proves the exact input inventory and resulting wraps.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EncryptionKeyTransitionReceipt {
+    pub transition: EncryptionKeyTransition,
+    pub published_registry_digest: [u8; 32],
+    pub predecessor_custody_digest: [u8; 32],
+    pub successor_metadata_digest: [u8; 32],
+    pub resulting_wrap_inventory_digest: Option<[u8; 32]>,
+    pub verified_wrap_count: u64,
+    pub completed_at_unix_ms: u64,
+}
+impl EncryptionKeyTransitionReceipt {
+    fn verify_against(self, request: EncryptionKeyTransition) -> Result<(), GovernanceError> {
+        request.verify()?;
+        let complete = match request.kind {
+            EncryptionKeyTransitionKind::RotateDataKey => {
+                self.verified_wrap_count == 0 && self.resulting_wrap_inventory_digest.is_none()
+            }
+            EncryptionKeyTransitionKind::Rewrap {
+                wrap_count,
+                inventory_digest,
+            } => {
+                self.verified_wrap_count == wrap_count
+                    && self
+                        .resulting_wrap_inventory_digest
+                        .is_some_and(|digest| digest != [0; 32] && digest != inventory_digest)
+            }
+        };
+        if self.transition != request
+            || !complete
+            || self.published_registry_digest == [0; 32]
+            || self.published_registry_digest == request.expected_registry_digest
+            || self.predecessor_custody_digest == [0; 32]
+            || self.successor_metadata_digest == [0; 32]
+            || self.completed_at_unix_ms < request.requested_at_unix_ms
+        {
+            return Err(GovernanceError::DigestMismatch);
+        }
+        Ok(())
+    }
+}
+
+/// Exact reviewed diagnostic plan and protected-object custody constraints.
+/// The plan is encoded by the diagnostics owner and bound in full by its digest.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IncidentBundleCustodyRequest {
+    pub tenant_id: TenantId,
+    pub incident_id: Uuid,
+    pub bundle_id: Uuid,
+    pub plan: Vec<u8>,
+    pub plan_digest: [u8; 32],
+    pub recipient_key_digest: [u8; 32],
+    pub signature_required: bool,
+    pub max_bytes: u64,
+    pub requested_at_unix_ms: u64,
+    pub expires_at_unix_ms: u64,
+}
+impl IncidentBundleCustodyRequest {
+    /// Verifies the bounded exact plan and required protection metadata.
+    ///
+    /// # Errors
+    /// Rejects incomplete or mismatched custody inputs.
+    pub fn verify(&self) -> Result<(), GovernanceError> {
+        if self.tenant_id.as_uuid().is_nil()
+            || self.incident_id.is_nil()
+            || self.bundle_id.is_nil()
+            || self.plan.is_empty()
+            || self.plan.len() > 65_536
+            || *blake3::hash(&self.plan).as_bytes() != self.plan_digest
+            || self.recipient_key_digest == [0; 32]
+            || self.max_bytes == 0
+            || self.requested_at_unix_ms == 0
+            || self.expires_at_unix_ms <= self.requested_at_unix_ms
+        {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        Ok(())
+    }
+}
+
+/// Authenticated provider evidence of a complete, sanitized, encrypted immutable artifact.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IncidentBundleCustodyReceipt {
+    pub tenant_id: TenantId,
+    pub incident_id: Uuid,
+    pub bundle_id: Uuid,
+    pub plan_digest: [u8; 32],
+    pub object_digest: [u8; 32],
+    pub ciphertext_digest: [u8; 32],
+    pub manifest_digest: [u8; 32],
+    pub recipient_key_digest: [u8; 32],
+    pub sanitization_digest: [u8; 32],
+    pub signature_digest: Option<[u8; 32]>,
+    pub ciphertext_bytes: u64,
+    pub completed_at_unix_ms: u64,
+    pub expires_at_unix_ms: u64,
+}
+impl IncidentBundleCustodyReceipt {
+    fn verify_against(
+        &self,
+        request: &IncidentBundleCustodyRequest,
+    ) -> Result<(), GovernanceError> {
+        request.verify()?;
+        if self.tenant_id != request.tenant_id
+            || self.incident_id != request.incident_id
+            || self.bundle_id != request.bundle_id
+            || self.plan_digest != request.plan_digest
+            || self.object_digest == [0; 32]
+            || self.ciphertext_digest == [0; 32]
+            || self.manifest_digest == [0; 32]
+            || self.recipient_key_digest != request.recipient_key_digest
+            || self.sanitization_digest == [0; 32]
+            || (request.signature_required && self.signature_digest.is_none())
+            || self.signature_digest == Some([0; 32])
+            || self.ciphertext_bytes == 0
+            || self.ciphertext_bytes > request.max_bytes
+            || self.completed_at_unix_ms < request.requested_at_unix_ms
+            || self.completed_at_unix_ms >= request.expires_at_unix_ms
+            || self.expires_at_unix_ms != request.expires_at_unix_ms
+        {
+            return Err(GovernanceError::DigestMismatch);
+        }
+        Ok(())
+    }
+}
+
+/// Reviewed expiry purge of the immutable object from one exact completed custody receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IncidentBundlePurgeRequest {
+    pub tenant_id: TenantId,
+    pub custody_operation_id: AdminOperationId,
+    pub bundle_id: Uuid,
+    pub object_digest: [u8; 32],
+    pub custody_receipt_digest: [u8; 32],
+    pub expires_at_unix_ms: u64,
+}
+impl IncidentBundlePurgeRequest {
+    /// Rejects missing or malformed custody identifiers and proof digests.
+    ///
+    /// # Errors
+    /// Returns an error for incomplete expiry purge inputs.
+    pub fn verify(self) -> Result<(), GovernanceError> {
+        if self.tenant_id.as_uuid().is_nil()
+            || self.custody_operation_id.as_uuid().is_nil()
+            || self.bundle_id.is_nil()
+            || self.object_digest == [0; 32]
+            || self.custody_receipt_digest == [0; 32]
+            || self.expires_at_unix_ms == 0
+        {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IncidentBundlePurgeReceipt {
+    pub request: IncidentBundlePurgeRequest,
+    pub removed_at_unix_ms: u64,
+    pub remaining_registered_copies: u32,
+    pub deletion_evidence_digest: [u8; 32],
+}
+impl IncidentBundlePurgeReceipt {
+    fn verify_against(self, request: IncidentBundlePurgeRequest) -> Result<(), GovernanceError> {
+        request.verify()?;
+        if self.request != request
+            || self.removed_at_unix_ms < request.expires_at_unix_ms
+            || self.remaining_registered_copies != 0
+            || self.deletion_evidence_digest == [0; 32]
+        {
+            return Err(GovernanceError::DigestMismatch);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ExternalGovernanceWork {
     DestroyKey(KeyDestructionRequest),
     Retention(PurgePlan),
     RotateSigningKey(SigningKeyTransition),
     RevokeSigningKey(SigningKeyTransition),
+    RotateEncryptionKey(EncryptionKeyTransition),
+    CreateIncidentBundle(Box<IncidentBundleCustodyRequest>),
+    PurgeIncidentBundle(IncidentBundlePurgeRequest),
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExternalGovernanceDispatch {
@@ -126,6 +345,21 @@ impl ExternalGovernanceDispatch {
             {
                 request.verify(true)?;
             }
+            ExternalGovernanceWork::RotateEncryptionKey(request)
+                if request.tenant_id == self.tenant =>
+            {
+                request.verify()?;
+            }
+            ExternalGovernanceWork::CreateIncidentBundle(request)
+                if request.tenant_id == self.tenant =>
+            {
+                request.verify()?;
+            }
+            ExternalGovernanceWork::PurgeIncidentBundle(request)
+                if request.tenant_id == self.tenant =>
+            {
+                request.verify()?;
+            }
             _ => return Err(GovernanceError::InvalidPurgePlan),
         }
         Ok(*blake3::hash(&postcard::to_stdvec(self)?).as_bytes())
@@ -137,6 +371,9 @@ pub enum ExternalGovernanceResult {
     Retention(PurgeVerificationReport),
     RotateSigningKey(Box<SigningKeyTransitionReceipt>),
     RevokeSigningKey(Box<SigningKeyTransitionReceipt>),
+    RotateEncryptionKey(Box<EncryptionKeyTransitionReceipt>),
+    CreateIncidentBundle(Box<IncidentBundleCustodyReceipt>),
+    PurgeIncidentBundle(Box<IncidentBundlePurgeReceipt>),
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExternalGovernanceReceipt {
@@ -179,6 +416,18 @@ impl ExternalGovernanceReceipt {
             | (
                 ExternalGovernanceWork::RevokeSigningKey(request),
                 ExternalGovernanceResult::RevokeSigningKey(receipt),
+            ) => receipt.verify_against(*request),
+            (
+                ExternalGovernanceWork::RotateEncryptionKey(request),
+                ExternalGovernanceResult::RotateEncryptionKey(receipt),
+            ) => receipt.verify_against(*request),
+            (
+                ExternalGovernanceWork::CreateIncidentBundle(request),
+                ExternalGovernanceResult::CreateIncidentBundle(receipt),
+            ) => receipt.verify_against(request),
+            (
+                ExternalGovernanceWork::PurgeIncidentBundle(request),
+                ExternalGovernanceResult::PurgeIncidentBundle(receipt),
             ) => receipt.verify_against(*request),
             _ => Err(GovernanceError::InvalidPurgePlan),
         }
@@ -272,6 +521,160 @@ mod tests {
                 ..receipt
             }
             .verify_against(revocation)
+            .is_err()
+        );
+        Ok(())
+    }
+    #[test]
+    fn encryption_rewrap_requires_complete_inventory_and_retained_key()
+    -> Result<(), GovernanceError> {
+        let request = EncryptionKeyTransition {
+            tenant_id: TenantId::new(),
+            previous_key: TenantKeyId::new(),
+            successor_key: TenantKeyId::new(),
+            expected_registry_digest: [1; 32],
+            requested_at_unix_ms: 5,
+            kind: EncryptionKeyTransitionKind::Rewrap {
+                inventory_digest: [2; 32],
+                wrap_count: 3,
+            },
+        };
+        request.verify()?;
+        let receipt = EncryptionKeyTransitionReceipt {
+            transition: request,
+            published_registry_digest: [3; 32],
+            predecessor_custody_digest: [4; 32],
+            successor_metadata_digest: [5; 32],
+            resulting_wrap_inventory_digest: Some([6; 32]),
+            verified_wrap_count: 3,
+            completed_at_unix_ms: 6,
+        };
+        receipt.verify_against(request)?;
+        assert!(
+            EncryptionKeyTransitionReceipt {
+                verified_wrap_count: 2,
+                ..receipt
+            }
+            .verify_against(request)
+            .is_err()
+        );
+        assert!(
+            EncryptionKeyTransitionReceipt {
+                predecessor_custody_digest: [0; 32],
+                ..receipt
+            }
+            .verify_against(request)
+            .is_err()
+        );
+        assert!(
+            EncryptionKeyTransitionReceipt {
+                resulting_wrap_inventory_digest: None,
+                ..receipt
+            }
+            .verify_against(request)
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn protected_incident_receipt_requires_exact_plan_recipient_and_chronology()
+    -> Result<(), GovernanceError> {
+        let plan = vec![1, 2];
+        let request = IncidentBundleCustodyRequest {
+            tenant_id: TenantId::new(),
+            incident_id: Uuid::now_v7(),
+            bundle_id: Uuid::now_v7(),
+            plan_digest: *blake3::hash(&plan).as_bytes(),
+            plan,
+            recipient_key_digest: [1; 32],
+            signature_required: true,
+            max_bytes: 128,
+            requested_at_unix_ms: 5,
+            expires_at_unix_ms: 10,
+        };
+        let receipt = IncidentBundleCustodyReceipt {
+            tenant_id: request.tenant_id,
+            incident_id: request.incident_id,
+            bundle_id: request.bundle_id,
+            plan_digest: request.plan_digest,
+            object_digest: [2; 32],
+            ciphertext_digest: [3; 32],
+            manifest_digest: [4; 32],
+            recipient_key_digest: request.recipient_key_digest,
+            sanitization_digest: [5; 32],
+            signature_digest: Some([6; 32]),
+            ciphertext_bytes: 128,
+            completed_at_unix_ms: 6,
+            expires_at_unix_ms: 10,
+        };
+        receipt.verify_against(&request)?;
+        assert!(
+            IncidentBundleCustodyReceipt {
+                signature_digest: None,
+                ..receipt.clone()
+            }
+            .verify_against(&request)
+            .is_err()
+        );
+        assert!(
+            IncidentBundleCustodyReceipt {
+                recipient_key_digest: [9; 32],
+                ..receipt.clone()
+            }
+            .verify_against(&request)
+            .is_err()
+        );
+        assert!(
+            IncidentBundleCustodyReceipt {
+                completed_at_unix_ms: 4,
+                ..receipt
+            }
+            .verify_against(&request)
+            .is_err()
+        );
+        Ok(())
+    }
+    #[test]
+    fn incident_expiry_purge_requires_complete_removal_after_expiry() -> Result<(), GovernanceError>
+    {
+        let request = IncidentBundlePurgeRequest {
+            tenant_id: TenantId::new(),
+            custody_operation_id: AdminOperationId::new(),
+            bundle_id: Uuid::now_v7(),
+            object_digest: [1; 32],
+            custody_receipt_digest: [2; 32],
+            expires_at_unix_ms: 10,
+        };
+        let receipt = IncidentBundlePurgeReceipt {
+            request,
+            removed_at_unix_ms: 10,
+            remaining_registered_copies: 0,
+            deletion_evidence_digest: [3; 32],
+        };
+        receipt.verify_against(request)?;
+        assert!(
+            IncidentBundlePurgeReceipt {
+                removed_at_unix_ms: 9,
+                ..receipt
+            }
+            .verify_against(request)
+            .is_err()
+        );
+        assert!(
+            IncidentBundlePurgeReceipt {
+                remaining_registered_copies: 1,
+                ..receipt
+            }
+            .verify_against(request)
+            .is_err()
+        );
+        assert!(
+            IncidentBundlePurgeReceipt {
+                deletion_evidence_digest: [0; 32],
+                ..receipt
+            }
+            .verify_against(request)
             .is_err()
         );
         Ok(())
