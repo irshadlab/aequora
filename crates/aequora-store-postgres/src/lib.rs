@@ -941,6 +941,21 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "reviewed_governance_work",
         sql: admin_store::MIGRATION_0075,
     },
+    PostgresMigration {
+        version: 76,
+        name: "archive_subject_coverage",
+        sql: feed_store::MIGRATION_0076,
+    },
+    PostgresMigration {
+        version: 77,
+        name: "incident_bundle_custody_access",
+        sql: admin_store::MIGRATION_0077,
+    },
+    PostgresMigration {
+        version: 78,
+        name: "reviewed_promotion_admin",
+        sql: admin_store::MIGRATION_0078,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
