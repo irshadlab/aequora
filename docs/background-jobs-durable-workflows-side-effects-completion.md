@@ -144,6 +144,15 @@ exercises a lost reply across two distinct leased attempts and the durable
 completion verifier (`AEQ-INV-JOB001`–`JOB009`). Host process registration,
 provider credentials and polling cadence remain deployment-specific.
 
+The domain-erasure application worker maps and submits the exact reviewed
+command and verifies its committed Tx B receipt even after lost replies. The
+external governance worker also handles encryption-key rotation/rewrap and
+incident-bundle custody. `ReconcileJob` can now bind exact immutable prior
+reviewed governance attempts or a positive promotion receipt to a quarantined
+job fingerprint, releasing it for lookup-only/receipt-only work. The normal
+lease and retry contracts still govern claims and completion. `postgres_jobs`
+and `postgres_epoch_witness` are the executable evidence.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
