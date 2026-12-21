@@ -15,7 +15,10 @@ use sqlx::{PgPool, Postgres, Transaction};
 use std::{future::Future, sync::Arc};
 
 mod audit_export;
+mod incident_registry;
 mod promotion;
+pub(crate) use incident_registry::MIGRATION_0079;
+pub use incident_registry::PostgresIncidentRegistry;
 mod reviewed_governance;
 pub(crate) use promotion::MIGRATION_0078;
 pub use promotion::PromotionAdminRequest;
