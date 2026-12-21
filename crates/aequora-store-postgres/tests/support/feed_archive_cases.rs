@@ -263,6 +263,70 @@ async fn verify_archive_gap(
     Ok(())
 }
 
+struct ArchiveClassifier(Vec<aequora_authority::governance::DataSubjectRef>);
+impl aequora_store_postgres::feed_store::ArchiveSubjectClassifier for ArchiveClassifier {
+    fn classify(
+        &self,
+        tenant: TenantId,
+        _: SyncScopeId,
+        events: &[aequora_protocol::feed::ChangeFeedEvent],
+    ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, FeedError> {
+        assert_ne!(events, []);
+        assert!(events.iter().all(|event| event.tenant_id == tenant));
+        Ok(self.0.clone())
+    }
+}
+
+async fn verify_archived_subject_coverage(
+    feed: &PostgresFeedStore,
+    end: ConsumerCursor,
+    surface: &ConsumerStorageSurface,
+    objects: &Objects,
+) -> TestResult {
+    assert_eq!(
+        feed.read_archived_subject_coverage(end, surface, objects)
+            .await?,
+        None
+    );
+    let classifier = ArchiveClassifier(vec![
+        aequora_authority::governance::DataSubjectRef::Principal(ActorId::new()),
+    ]);
+    let coverage = feed
+        .publish_archived_subject_coverage(end, surface, objects, &classifier)
+        .await?;
+    assert_eq!(coverage.subjects, classifier.0);
+    assert_eq!(
+        feed.publish_archived_subject_coverage(end, surface, objects, &classifier)
+            .await?,
+        coverage
+    );
+    assert!(
+        feed.publish_archived_subject_coverage(end, surface, objects, &ArchiveClassifier(vec![]))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        feed.read_archived_subject_coverage(end, surface, objects)
+            .await?,
+        Some(coverage)
+    );
+    {
+        let mut object = objects.0.lock().map_err(|_| "test object lock")?;
+        object.first_mut().ok_or("test object missing")?.1[0] ^= 1;
+    }
+    assert_eq!(
+        feed.read_archived_subject_coverage(end, surface, objects)
+            .await,
+        Err(FeedError::ArchiveVerificationFailed)
+    );
+    {
+        let mut object = objects.0.lock().map_err(|_| "test object lock")?;
+        object.first_mut().ok_or("test object missing")?.1[0] ^= 1;
+    }
+    assert_eq!(feed.cursor(end.consumer_id).await?, Some(end));
+    Ok(())
+}
+
 async fn verify_archive_compaction(
     backend: &SqlxPostgresBackend,
     feed: &PostgresFeedStore,
@@ -280,6 +344,7 @@ async fn verify_archive_compaction(
         .register(&registration(tenant)?, tenant, SyncScopeId::new())
         .await?;
     verify_bounded_compaction(backend, feed, surface, objects, end, location).await?;
+    verify_archived_subject_coverage(feed, end, surface, objects).await?;
     assert_eq!(
         feed.read_next_archived_prefix(start, surface, objects)
             .await?,
