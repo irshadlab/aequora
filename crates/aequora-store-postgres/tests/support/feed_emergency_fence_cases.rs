@@ -1342,6 +1342,24 @@ async fn verify_journal_subject_classification(
     subject: &aequora_authority::governance::DataSubjectRef,
 ) -> TestResult {
     use aequora_store_postgres::historical_classification::JournalClassificationBoundary;
+    struct EmptyClassifier;
+    impl aequora_store_postgres::historical_classification::HistoricalJournalClassifier
+        for EmptyClassifier
+    {
+        fn classify(
+            &self,
+            _boundary: JournalClassificationBoundary,
+            payload: &[u8],
+        ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, aequora_store::StoreError>
+        {
+            if payload.is_empty() {
+                return Err(aequora_store::StoreError::permanent(
+                    "empty classification payload",
+                ));
+            }
+            Ok(Vec::new())
+        }
+    }
     let tenant = first.tenant_id;
     let scope = first.scope_id;
     let digest:Vec<u8>=sqlx::query_scalar("SELECT sha256(payload) FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND sequence=1")
@@ -1370,6 +1388,15 @@ async fn verify_journal_subject_classification(
             .await
             .is_err()
     );
+    assert!(
+        backend
+            .classify_retained_journal_event(boundary, 0, &EmptyClassifier)
+            .await
+            .is_err()
+    );
+    backend
+        .classify_retained_journal_event(boundary, 1024 * 1024, &EmptyClassifier)
+        .await?;
     backend
         .publish_journal_subject_coverage(boundary, &[])
         .await?;
@@ -1382,6 +1409,7 @@ async fn verify_journal_subject_classification(
             .await
             .is_err()
     );
+    verify_diagnostic_metadata(backend, first).await?;
     let covered = backend
         .scan_journal_classification_gaps(tenant, scope, Sequence(0), 1)
         .await?;
@@ -1410,6 +1438,75 @@ async fn verify_journal_subject_classification(
             std::slice::from_ref(subject),
         )
         .await?;
+    Ok(())
+}
+
+async fn verify_diagnostic_metadata(
+    backend: &SqlxPostgresBackend,
+    first: &CommitOperation,
+) -> TestResult {
+    use aequora_diagnostics::{
+        BundleBoundary, DiagnosticPolicy, DiagnosticProvider, DiagnosticRequest,
+        DiagnosticSectionId, DiagnosticSelector, IncidentId,
+    };
+    let tenant = first.tenant_id;
+    let diagnostics = aequora_store_postgres::diagnostics::PostgresDiagnosticProvider::new(
+        backend.pool().clone(),
+        tenant,
+        10,
+    )?;
+    let mut evidence = DiagnosticRequest {
+        incident_id: IncidentId::new(),
+        tenant_id: tenant,
+        selectors: vec![DiagnosticSelector::Operation(first.operation_id)],
+        requested_sections: [
+            DiagnosticSectionId::Ledger,
+            DiagnosticSectionId::Journal,
+            DiagnosticSectionId::Audit,
+        ]
+        .into(),
+        boundary: None,
+        policy: DiagnosticPolicy::support_minimal(),
+    };
+    for section in [
+        DiagnosticSectionId::Ledger,
+        DiagnosticSectionId::Journal,
+        DiagnosticSectionId::Audit,
+    ] {
+        assert_eq!(
+            diagnostics
+                .diagnostics(&evidence, section)
+                .await?
+                .records
+                .len(),
+            1
+        );
+    }
+    evidence.boundary = Some(BundleBoundary {
+        authority_epoch: first.authority.ok_or("missing authority")?.epoch,
+        journal_sequence: Sequence(0),
+    });
+    for section in [
+        DiagnosticSectionId::Ledger,
+        DiagnosticSectionId::Journal,
+        DiagnosticSectionId::Audit,
+    ] {
+        assert_eq!(
+            diagnostics
+                .diagnostics(&evidence, section)
+                .await?
+                .records
+                .len(),
+            0
+        );
+    }
+    evidence.tenant_id = TenantId::new();
+    assert!(
+        diagnostics
+            .diagnostics(&evidence, DiagnosticSectionId::Ledger)
+            .await
+            .is_err()
+    );
     Ok(())
 }
 
