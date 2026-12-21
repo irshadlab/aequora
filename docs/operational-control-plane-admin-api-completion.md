@@ -570,6 +570,17 @@ registration for the reviewed erasure worker, while
 key-bound encrypted storage and verified immutable object evidence. The actual provider must still
 verify the live dispatch fence and persist the full custody receipt.
 
+### Fenced incident provider (migration 80)
+
+`PostgresIncidentCustodyProvider` commits the locally registered protected
+artifact and exact provider receipt under the existing authority, job and
+tenant governance fence. It supports audited encrypted artifact reads and
+lookup-only receipt recovery. Local expiry removal requires independently
+verified other-copy evidence, then commits object removal and the purge
+receipt together. The completion verifier requires the actual local durable
+receipt, including for purge. `ReviewedExternalGovernanceHandler` and
+`ReviewedDomainErasureHandler` integrate these jobs with the normal runtime.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
