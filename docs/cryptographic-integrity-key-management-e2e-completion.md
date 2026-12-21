@@ -97,6 +97,14 @@ custody evidence (`AEQ-INV-CRYPTO001`–`CRYPTO009`).
 provider-side atomic fencing, actual inventory discovery, production key
 propagation and cryptographic custody qualification remain host/provider work.
 
+The diagnostic `protect_bundle` and `verify_bundle` contracts now reject
+empty ciphertext/signatures, sign explicitly requested optional signatures
+and verify any signature declared by the manifest. Reviewed diagnostic assembly
+binds the approved recipient fingerprint, RON manifest, hash inventory and
+outer protected evidence. The diagnostic library and server tests exercise
+this provider-neutral contract; actual KMS and signing custody remain provider
+qualification gates. See the [incident-bundle report](diagnostics-forensics-reproducible-incident-bundles-completion.md).
+
 ## Host and provider responsibilities
 
 Applications still authenticate sessions, authorize every operation/artifact request, classify E2E
