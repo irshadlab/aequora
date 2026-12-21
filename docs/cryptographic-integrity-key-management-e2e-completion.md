@@ -80,6 +80,23 @@ replay and recovery (`AEQ-INV-CRYPTO001`–`CRYPTO009`). Encryption-key rotation
 rewrapping, production key publication/custody, propagation and provider-side
 fence qualification remain open.
 
+## Reviewed encryption-key rotation and rewrapping
+
+`EncryptionKeyTransition` supports data-key rotation and exact inventory-bound
+rewrap under the existing independently approved `RotateKey` command and
+migration 75 durable provider-attempt contract. `EncryptionKeyTransitionReceipt`
+binds the exact key identities and registry precondition, published registry,
+predecessor custody, successor metadata and complete verified wrap count. A
+rewrap must publish a distinct resulting inventory digest. Rotation and rewrap
+have separate typed modes; predecessor custody is preserved for a separate
+destruction review. `postgres_jobs` covers both durable execution and lost-reply
+receipt recovery. The authority unit tests reject partial inventory and invalid
+custody evidence (`AEQ-INV-CRYPTO001`–`CRYPTO009`).
+
+**Repository and environment gates.** Concrete KMS/HSM/keystore rewrapping,
+provider-side atomic fencing, actual inventory discovery, production key
+propagation and cryptographic custody qualification remain host/provider work.
+
 ## Host and provider responsibilities
 
 Applications still authenticate sessions, authorize every operation/artifact request, classify E2E
