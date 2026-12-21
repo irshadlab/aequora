@@ -430,6 +430,42 @@ pub(super) async fn verify_region_job_drain(
     Ok(())
 }
 
+async fn verify_integrity_diagnostics(
+    backend: &SqlxPostgresBackend,
+    tenant: TenantId,
+    job: JobId,
+) -> TestResult {
+    use aequora_diagnostics::{
+        DiagnosticPolicy, DiagnosticProvider, DiagnosticRequest, DiagnosticSectionId,
+        DiagnosticSelector, DiagnosticValue, IncidentId,
+    };
+    let provider = aequora_store_postgres::diagnostics::PostgresDiagnosticProvider::new(
+        backend.pool().clone(),
+        tenant,
+        10,
+    )?;
+    let request = DiagnosticRequest {
+        incident_id: IncidentId::new(),
+        tenant_id: tenant,
+        selectors: vec![DiagnosticSelector::Job(job)],
+        requested_sections: [DiagnosticSectionId::Integrity].into(),
+        boundary: None,
+        policy: DiagnosticPolicy::support_minimal(),
+    };
+    let evidence = provider
+        .diagnostics(&request, DiagnosticSectionId::Integrity)
+        .await?;
+    assert_eq!(evidence.records.len(), 1);
+    assert_eq!(
+        evidence.records[0]
+            .fields
+            .get("receipt_present")
+            .map(|value| &value.value),
+        Some(&DiagnosticValue::Number(1))
+    );
+    Ok(())
+}
+
 pub(super) async fn verify_integrity_scan_job(
     backend: &SqlxPostgresBackend,
     jobs: &PostgresJobStore,
@@ -503,6 +539,7 @@ pub(super) async fn verify_integrity_scan_job(
             .await?,
         result
     );
+    verify_integrity_diagnostics(backend, tenant, job).await?;
     verify_scan_partition_export(backend, authority, tenant, operation, &result).await?;
     jobs.finish(update(&claim), JobRunOutcome::Completed { result: None })
         .await?;
@@ -1313,15 +1350,24 @@ async fn verify_domain_erasure_polling(
     commit.operation_lineage.caused_by = Some(LineageRef::Job(job));
     let mut request = claim_request(WorkerId::new(), 1)?;
     request.supported_kinds = [kind].into();
+    let route = aequora_store_postgres::admin_store::DomainErasureRoute {
+        tenant,
+        scope: commit.scope_id,
+        entity_type: commit.entity.entity_type,
+        operation_kind: commit.operation_kind,
+    };
     let application = ErasureApplicationFixture { backend, commit };
+    let mut router = aequora_store_postgres::admin_store::DomainErasureRouter::default();
+    router.register(route, &application)?;
+    assert!(router.register(route, &application).is_err());
     assert!(
         admin
-            .poll_reviewed_domain_erasure_once(jobs, request.clone(), &application)
+            .poll_reviewed_domain_erasure_once(jobs, request.clone(), &router)
             .await?
     );
     assert!(
         !admin
-            .poll_reviewed_domain_erasure_once(jobs, request, &application)
+            .poll_reviewed_domain_erasure_once(jobs, request, &router)
             .await?
     );
     let provider = aequora_store_postgres::diagnostics::PostgresDiagnosticProvider::new(
