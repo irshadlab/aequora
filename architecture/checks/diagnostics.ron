@@ -44,7 +44,11 @@
     Match(pattern: "IncidentRegistry", paths: ["crates/aequora-diagnostics/src/lib.rs"]),
     Match(pattern: "pub mod diagnostics", paths: ["crates/aequora-client/src/lib.rs"]),
     Match(pattern: "pub mod diagnostics", paths: ["crates/aequora-server/src/lib.rs"]),
-    Match(pattern: "Some\\(\"incident\"\\)", paths: ["crates/aequora-cli/src/lib.rs"]),
+    Match(pattern: "CommandName::Incident =>", paths: ["crates/aequora-cli/src/lib.rs"], literal: true),
+    Match(pattern: "Self::Incident => \"incident\"", paths: ["crates/aequora-cli/src/cli_core.rs"], literal: true),
+    Match(pattern: "Self::Incident => &[\"inspect\", \"explain-operation\", \"explain\"]", paths: ["crates/aequora-cli/src/cli_core.rs"], literal: true),
+    Cargo(args: ["test", "-q", "-p", "aequora-cli", "--lib", "incident_explain_describes_fail_closed_read_only_boundary", "--locked", "--offline"]),
+    Cargo(args: ["test", "-q", "-p", "aequora-testkit", "--test", "diagnostic_incident_contracts", "--locked", "--offline"]),
     Match(pattern: "\"aequora-diagnostics\"", paths: ["crates/aequora-dev/src/main.rs"]),
     Match(pattern: "SigningSecret|DataEncryptionKey|SecretKey", paths: ["crates/aequora-diagnostics/src/lib.rs"], forbidden: true),
 ]
