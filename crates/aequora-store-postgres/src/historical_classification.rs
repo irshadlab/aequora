@@ -41,6 +41,19 @@ pub struct JournalClassificationBoundary {
     pub payload_sha256: [u8; 32],
 }
 
+/// Application-owned classifier of the exact retained canonical event payload.
+pub trait HistoricalJournalClassifier: Send + Sync {
+    /// Returns the complete subject set, or refuses evidence it cannot classify.
+    ///
+    /// # Errors
+    /// Returns an error if the application cannot establish complete coverage.
+    fn classify(
+        &self,
+        boundary: JournalClassificationBoundary,
+        payload: &[u8],
+    ) -> Result<Vec<DataSubjectRef>, StoreError>;
+}
+
 /// Exact published snapshot root the trusted classifier inspected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SnapshotClassificationBoundary {
@@ -222,6 +235,35 @@ impl SqlxPostgresBackend {
             }
         }
         tx.commit().await.map_err(postgres_error)
+    }
+
+    /// Reads and classifies one bounded retained event, then rechecks its source identity
+    /// in the existing governance publication transaction.
+    ///
+    /// # Errors
+    /// Rejects oversized, missing or changed source evidence and classifier failures.
+    pub async fn classify_retained_journal_event(
+        &self,
+        boundary: JournalClassificationBoundary,
+        max_payload_bytes: u32,
+        classifier: &dyn HistoricalJournalClassifier,
+    ) -> Result<(), StoreError> {
+        if max_payload_bytes == 0 {
+            return Err(StoreError::permanent(
+                "invalid historical classification byte bound",
+            ));
+        }
+        let payload: Option<Vec<u8>> = sqlx::query_scalar("SELECT payload FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND sequence=$3 AND event_id=$4 AND sha256(payload)=$5 AND octet_length(payload)<=$6")
+            .bind(boundary.tenant.as_uuid()).bind(boundary.scope.as_uuid())
+            .bind(to_i64(boundary.sequence.0,"classification sequence")?)
+            .bind(boundary.event.as_uuid()).bind(boundary.payload_sha256.as_slice())
+            .bind(i64::from(max_payload_bytes)).fetch_optional(self.pool()).await.map_err(postgres_error)?;
+        let payload = payload.ok_or_else(|| {
+            StoreError::permanent("journal classification source unavailable or oversized")
+        })?;
+        let subjects = classifier.classify(boundary, &payload)?;
+        self.publish_journal_subject_coverage(boundary, &subjects)
+            .await
     }
 
     /// Records a trusted complete subject set for one exact published and verified snapshot.
