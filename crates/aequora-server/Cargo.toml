@@ -14,7 +14,7 @@ prometheus = ["dep:prometheus-client"]
 aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
 aequora-adapter-sdk = { version = "0.1.1", path = "../aequora-adapter-sdk" }
 aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
-aequora-codec = { version = "0.1.1", path = "../aequora-codec" }
+aequora-codec = { version = "0.1.1", path = "../aequora-codec", features = ["ron"] }
 aequora-compute = { version = "0.1.1", path = "../aequora-compute" }
 aequora-diagnostics = { version = "0.1.1", path = "../aequora-diagnostics" }
 aequora-observability = { version = "0.1.1", path = "../aequora-observability" }
