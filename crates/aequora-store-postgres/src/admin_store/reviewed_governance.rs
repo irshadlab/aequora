@@ -31,6 +31,10 @@ use aequora_types::{
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction, types::Uuid};
 
+mod incident_custody;
+pub(crate) use incident_custody::MIGRATION_0080;
+pub use incident_custody::PostgresIncidentCustodyProvider;
+
 pub(crate) const MIGRATION_0075: &str = r"
 CREATE TABLE aequora_governance_work_stages(
  tenant_id uuid NOT NULL,digest bytea NOT NULL CHECK(octet_length(digest)=32),
@@ -302,7 +306,21 @@ pub struct DomainErasureRoute {
 /// execution handlers. Both stages resolve the same exact route.
 #[derive(Default)]
 pub struct DomainErasureRouter<'a> {
-    routes: std::collections::BTreeMap<DomainErasureRoute, &'a dyn DomainErasureApplication>,
+    routes: std::collections::BTreeMap<DomainErasureRoute, DomainErasureHandlerRef<'a>>,
+}
+
+enum DomainErasureHandlerRef<'a> {
+    Borrowed(&'a dyn DomainErasureApplication),
+    Owned(std::sync::Arc<dyn DomainErasureApplication>),
+}
+
+impl DomainErasureHandlerRef<'_> {
+    fn application(&self) -> &dyn DomainErasureApplication {
+        match self {
+            Self::Borrowed(handler) => *handler,
+            Self::Owned(handler) => handler.as_ref(),
+        }
+    }
 }
 
 impl<'a> DomainErasureRouter<'a> {
@@ -314,6 +332,26 @@ impl<'a> DomainErasureRouter<'a> {
         &mut self,
         route: DomainErasureRoute,
         handler: &'a dyn DomainErasureApplication,
+    ) -> Result<(), AdminError> {
+        self.register_handler(route, DomainErasureHandlerRef::Borrowed(handler))
+    }
+
+    /// Registers an owned handler suitable for a long-running worker runtime.
+    ///
+    /// # Errors
+    /// Rejects invalid or duplicate registrations.
+    pub fn register_owned(
+        &mut self,
+        route: DomainErasureRoute,
+        handler: std::sync::Arc<dyn DomainErasureApplication>,
+    ) -> Result<(), AdminError> {
+        self.register_handler(route, DomainErasureHandlerRef::Owned(handler))
+    }
+
+    fn register_handler(
+        &mut self,
+        route: DomainErasureRoute,
+        handler: DomainErasureHandlerRef<'a>,
     ) -> Result<(), AdminError> {
         if route.tenant.as_uuid().is_nil()
             || route.scope.as_uuid().is_nil()
@@ -342,6 +380,7 @@ impl DomainErasureApplication for DomainErasureRouter<'_> {
         self.routes
             .get(&route)
             .ok_or(AdminError::InvalidTarget)?
+            .application()
             .map_command(binding)
             .await
     }
@@ -360,8 +399,149 @@ impl DomainErasureApplication for DomainErasureRouter<'_> {
         self.routes
             .get(&route)
             .ok_or(AdminError::InvalidTarget)?
+            .application()
             .execute_authorized(scope, operation)
             .await
+    }
+}
+
+/// Runtime handler for registered reviewed external governance jobs. The normal
+/// job dispatcher owns the final lease-fenced job transition.
+pub struct ReviewedExternalGovernanceHandler<R> {
+    pub admin: std::sync::Arc<PostgresAdminStore<R>>,
+    pub worker_id: aequora_authority::jobs::WorkerId,
+    pub provider: std::sync::Arc<dyn ExternalGovernanceProvider>,
+}
+
+/// Runtime handler for registered reviewed domain erasure jobs.
+pub struct ReviewedDomainErasureHandler<R> {
+    pub admin: std::sync::Arc<PostgresAdminStore<R>>,
+    pub worker_id: aequora_authority::jobs::WorkerId,
+    pub application: std::sync::Arc<dyn DomainErasureApplication>,
+}
+
+async fn governance_handler_update<R: AdminBlockingRuntime>(
+    admin: &PostgresAdminStore<R>,
+    worker_id: aequora_authority::jobs::WorkerId,
+    context: &aequora_authority::jobs::JobHandlerContext,
+    payload: &JobPayloadRef,
+    checkpoint: Option<&aequora_authority::jobs::JobCheckpoint>,
+    external: bool,
+) -> Result<FencedUpdate, JobError> {
+    if context.cancellation_requested || checkpoint.is_some() {
+        return Err(JobError::InvalidReference);
+    }
+    let update = FencedUpdate {
+        job_id: context.job_id,
+        worker_id,
+        fencing_token: context.fence,
+        expected_state: JobState::Running,
+        now_unix_ms: 0,
+    };
+    let mut tx = admin
+        .transaction()
+        .await
+        .map_err(|_| JobError::InvalidReference)?;
+    let (stored, _, _) = crate::job_store::locked_lease(&mut tx, update)
+        .await
+        .map_err(|_| JobError::InvalidReference)?;
+    let job = &stored.job;
+    if job.tenant_id != context.tenant_id
+        || job.attempt_count != context.attempt
+        || &job.payload != payload
+        || job.lineage.correlation_id != context.correlation_id
+        || job.lineage.caused_by != context.caused_by
+        || admin
+            .job_registry
+            .as_ref()
+            .and_then(|registry| registry.descriptor(job.kind))
+            .is_none_or(|descriptor| descriptor.requires_external_idempotency != external)
+    {
+        return Err(JobError::InvalidReference);
+    }
+    tx.commit().await.map_err(|_| JobError::InvalidReference)?;
+    Ok(update)
+}
+
+fn handler_failure(error: &AdminError) -> JobRunOutcome {
+    JobRunOutcome::Retryable {
+        error: match error {
+            AdminError::StoreUnavailable | AdminError::PlanStale => {
+                ErrorClass::InfrastructureTransient
+            }
+            _ => ErrorClass::InvariantViolation,
+        },
+        retry_after_ms: None,
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: AdminBlockingRuntime> aequora_authority::jobs::JobHandler
+    for ReviewedExternalGovernanceHandler<R>
+{
+    async fn run(
+        &self,
+        context: &aequora_authority::jobs::JobHandlerContext,
+        payload: &JobPayloadRef,
+        checkpoint: Option<&aequora_authority::jobs::JobCheckpoint>,
+    ) -> Result<JobRunOutcome, JobError> {
+        let update = governance_handler_update(
+            &self.admin,
+            self.worker_id,
+            context,
+            payload,
+            checkpoint,
+            true,
+        )
+        .await?;
+        Ok(
+            match self
+                .admin
+                .run_reviewed_external_governance(update, self.provider.as_ref())
+                .await
+            {
+                Ok(ExternalGovernanceProgress::Verified) => {
+                    JobRunOutcome::Completed { result: None }
+                }
+                Ok(ExternalGovernanceProgress::AwaitingReceipt) => JobRunOutcome::Retryable {
+                    error: ErrorClass::ProviderTransient,
+                    retry_after_ms: None,
+                },
+                Err(error) => handler_failure(&error),
+            },
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: AdminBlockingRuntime> aequora_authority::jobs::JobHandler
+    for ReviewedDomainErasureHandler<R>
+{
+    async fn run(
+        &self,
+        context: &aequora_authority::jobs::JobHandlerContext,
+        payload: &JobPayloadRef,
+        checkpoint: Option<&aequora_authority::jobs::JobCheckpoint>,
+    ) -> Result<JobRunOutcome, JobError> {
+        let update = governance_handler_update(
+            &self.admin,
+            self.worker_id,
+            context,
+            payload,
+            checkpoint,
+            false,
+        )
+        .await?;
+        Ok(
+            match self
+                .admin
+                .run_reviewed_domain_erasure(update, self.application.as_ref())
+                .await
+            {
+                Ok(()) => JobRunOutcome::Completed { result: None },
+                Err(error) => handler_failure(&error),
+            },
+        )
     }
 }
 
@@ -1153,25 +1333,10 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         actor: &AdminPrincipal,
     ) -> Result<IncidentBundleCustodyReceipt, AdminError> {
         self.runtime.wait(async {
-            let mut tx=self.transaction().await?;
-            let current:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint").fetch_one(&mut *tx).await.map_err(db_error)?;
-            let now=u64::try_from(current).map_err(|_|AdminError::StoreContract)?;
-            let record=lock_operation(&mut tx,operation).await?;
-            record.authorize_completion_recovery(actor,now)?;
-            if record.status!=AdminOperationStatus::Completed || record.action.actor.principal_id!=actor.principal_id || !matches!(record.action.command,AdminCommand::CreateIncidentBundle{..}) {return Err(AdminError::Forbidden);}
-            let (tenant,digest)=parts(&record.action.command)?;
-            let (spec,_)=stage(&mut tx,tenant,digest).await?;
-            let (bytes,hash):(Vec<u8>,Vec<u8>)=sqlx::query_as("SELECT receipt,receipt_digest FROM aequora_governance_work_executions WHERE operation_id=$1 AND action_digest=$2 AND stage_digest=$3 AND receipt IS NOT NULL").bind(operation.as_uuid()).bind(record.payload_digest.as_slice()).bind(digest.as_slice()).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or(AdminError::PostconditionNotVerified)?;
-            if hash.as_slice()!=blake3::hash(&bytes).as_bytes(){return Err(AdminError::StoreContract);}
-            let receipt:GovernanceWorkReceipt=decode(&bytes)?;
-            verify_receipt(&mut tx,&spec.work,&record,digest,&receipt).await?;
-            let GovernanceWorkReceipt::External(ExternalGovernanceReceipt{result:ExternalGovernanceResult::CreateIncidentBundle(receipt),..})=receipt else {return Err(AdminError::PostconditionNotVerified);};
-            if now>=receipt.expires_at_unix_ms{return Err(AdminError::Forbidden);}
-            let GovernanceWork::CreateIncidentBundle(request)=&spec.work else {return Err(AdminError::StoreContract);};
-            super::incident_registry::complete_custody(&mut tx,request,&receipt,JobId::from_uuid(operation.as_uuid()),&record.action.actor.principal_id).await?;
-            sqlx::query("INSERT INTO aequora_incident_bundle_access VALUES($1,$2,$3,$4,$5,$6)").bind(Uuid::now_v7()).bind(operation.as_uuid()).bind(receipt.bundle_id).bind(&actor.principal_id).bind(current).bind(hash).execute(&mut *tx).await.map_err(db_error)?;
+            let mut tx = self.transaction().await?;
+            let receipt = authorize_incident_custody_read(&mut tx, operation, actor).await?;
             tx.commit().await.map_err(db_error)?;
-            Ok(*receipt)
+            Ok(receipt)
         })
     }
 
@@ -1221,6 +1386,75 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         })
     }
 }
+async fn authorize_incident_custody_read(
+    tx: &mut Transaction<'_, Postgres>,
+    operation: AdminOperationId,
+    actor: &AdminPrincipal,
+) -> Result<IncidentBundleCustodyReceipt, AdminError> {
+    let record = lock_operation(tx, operation).await?;
+    let now = crate::job_store::database_now(tx)
+        .await
+        .map_err(|_| AdminError::StoreUnavailable)?;
+    record.authorize_completion_recovery(actor, now)?;
+    if record.status != AdminOperationStatus::Completed
+        || record.action.actor.principal_id != actor.principal_id
+        || !matches!(
+            record.action.command,
+            AdminCommand::CreateIncidentBundle { .. }
+        )
+    {
+        return Err(AdminError::Forbidden);
+    }
+    let (tenant, digest) = parts(&record.action.command)?;
+    let (spec, _) = stage(tx, tenant, digest).await?;
+    let (bytes,hash):(Vec<u8>,Vec<u8>)=sqlx::query_as("SELECT receipt,receipt_digest FROM aequora_governance_work_executions WHERE operation_id=$1 AND action_digest=$2 AND stage_digest=$3 AND receipt IS NOT NULL").bind(operation.as_uuid()).bind(record.payload_digest.as_slice()).bind(digest.as_slice()).fetch_optional(&mut **tx).await.map_err(db_error)?.ok_or(AdminError::PostconditionNotVerified)?;
+    if hash.as_slice() != blake3::hash(&bytes).as_bytes() {
+        return Err(AdminError::StoreContract);
+    }
+    let receipt: GovernanceWorkReceipt = decode(&bytes)?;
+    verify_receipt(tx, &spec.work, &record, digest, &receipt).await?;
+    let GovernanceWorkReceipt::External(ExternalGovernanceReceipt {
+        result: ExternalGovernanceResult::CreateIncidentBundle(receipt),
+        ..
+    }) = receipt
+    else {
+        return Err(AdminError::PostconditionNotVerified);
+    };
+    if now >= receipt.expires_at_unix_ms {
+        return Err(AdminError::Forbidden);
+    }
+    let GovernanceWork::CreateIncidentBundle(request) = &spec.work else {
+        return Err(AdminError::StoreContract);
+    };
+    super::incident_registry::complete_custody(
+        tx,
+        request,
+        &receipt,
+        JobId::from_uuid(operation.as_uuid()),
+        &record.action.actor.principal_id,
+    )
+    .await?;
+    let now = crate::job_store::database_now(tx)
+        .await
+        .map_err(|_| AdminError::StoreUnavailable)?;
+    record.authorize_completion_recovery(actor, now)?;
+    if now >= receipt.expires_at_unix_ms {
+        return Err(AdminError::Forbidden);
+    }
+    let current = i64::try_from(now).map_err(|_| AdminError::StoreContract)?;
+    sqlx::query("INSERT INTO aequora_incident_bundle_access VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(Uuid::now_v7())
+        .bind(operation.as_uuid())
+        .bind(receipt.bundle_id)
+        .bind(&actor.principal_id)
+        .bind(current)
+        .bind(hash)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(*receipt)
+}
+
 async fn project_incident_receipt(
     tx: &mut Transaction<'_, Postgres>,
     work: &GovernanceWork,
@@ -1344,6 +1578,23 @@ async fn verify_receipt(
             receipt
                 .verify_against(&dispatch)
                 .map_err(|_| AdminError::PostconditionNotVerified)?;
+            if matches!(work, GovernanceWork::CreateIncidentBundle(_))
+                && let Some(local) = incident_custody::lookup_receipt(tx, &dispatch).await?
+                && &local != receipt
+            {
+                return Err(AdminError::PostconditionNotVerified);
+            }
+            if let GovernanceWork::PurgeIncidentBundle(request) = work {
+                let local:bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_incident_custody_artifacts WHERE operation_id=$1)").bind(request.custody_operation_id.as_uuid()).fetch_one(&mut **tx).await.map_err(db_error)?;
+                if local
+                    && incident_custody::lookup_receipt(tx, &dispatch)
+                        .await?
+                        .as_ref()
+                        != Some(receipt)
+                {
+                    return Err(AdminError::PostconditionNotVerified);
+                }
+            }
         }
         _ => return Err(AdminError::PostconditionNotVerified),
     }
