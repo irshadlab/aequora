@@ -1,7 +1,7 @@
 //! Governed, scope-bound internal feed archives.
 
 use aequora_adapter_sdk::object::ObjectStore;
-use aequora_authority::AuthorityCommitContext;
+use aequora_authority::{AuthorityCommitContext, governance::DataSubjectRef};
 use aequora_protocol::feed::{
     AckRequest, BatchLimits, ChangeFeedEvent, ConsumerCursor, ConsumerId, ConsumerLease,
     ConsumerResult, ConsumerStorageSurface, DurableEventReceipt, FeedArchiveSegment,
@@ -42,6 +42,42 @@ pub(crate) const MIGRATION_0035: &str = r"
 ALTER TABLE aequora_feed_archive_receipts ADD COLUMN feed_positions bigint[]
     CHECK (cardinality(feed_positions) BETWEEN 1 AND 512);
 ";
+
+pub(crate) const MIGRATION_0076: &str = r"
+CREATE TABLE aequora_archive_subject_coverage (
+    consumer_id uuid NOT NULL,
+    authority_epoch bigint NOT NULL,
+    through_sequence bigint NOT NULL,
+    tenant_id uuid NOT NULL,
+    scope_id uuid NOT NULL,
+    archive_receipt bytea NOT NULL CHECK(octet_length(archive_receipt)<=512),
+    subjects bytea[] NOT NULL CHECK(cardinality(subjects)<=4096 AND array_position(subjects,NULL) IS NULL),
+    subjects_digest bytea NOT NULL CHECK(octet_length(subjects_digest)=32),
+    PRIMARY KEY(consumer_id,authority_epoch,through_sequence),
+    FOREIGN KEY(consumer_id,authority_epoch,through_sequence) REFERENCES aequora_feed_archive_receipts
+);
+";
+
+/// Application-owned classifier. Each successful answer covers all subject references
+/// in every verified event of the segment, including payload and metadata.
+pub trait ArchiveSubjectClassifier: Send + Sync {
+    fn classify(
+        &self,
+        tenant: TenantId,
+        scope: SyncScopeId,
+        events: &[ChangeFeedEvent],
+    ) -> Result<Vec<DataSubjectRef>, FeedError>;
+}
+
+/// Immutable verified coverage of one exact archived prefix.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchiveSubjectCoverage {
+    pub tenant: TenantId,
+    pub scope: SyncScopeId,
+    pub archive_end: ConsumerCursor,
+    pub archive_digest: [u8; 32],
+    pub subjects: Vec<DataSubjectRef>,
+}
 
 // The journal scan is capped at 8 MiB of payload. Leave room for metadata in the object.
 const MAX_ARCHIVE_BYTES: usize = 9 * 1024 * 1024;
@@ -694,6 +730,65 @@ impl PostgresFeedStore {
         receipt.read_verified(objects).await
     }
 
+    /// Classifies an immutable verified archive even after its source prefix was compacted.
+    /// The trusted classifier sees the complete bounded segment. Publication changes the
+    /// governance revision, never a consumer cursor or retention floor.
+    pub async fn publish_archived_subject_coverage(
+        &self,
+        end: ConsumerCursor,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+        classifier: &dyn ArchiveSubjectClassifier,
+    ) -> Result<ArchiveSubjectCoverage, FeedError> {
+        let receipt = self.archive_receipt(end, surface).await?;
+        let events = receipt.read_verified(objects).await?;
+        let boundary = receipt.boundary;
+        let discovered_subjects = classifier.classify(boundary.tenant, boundary.scope, &events)?;
+        let subjects = crate::historical_classification::selectors(&discovered_subjects)
+            .map_err(|_| FeedError::GovernanceCoverageMissing)?;
+        let encoded = encode(&receipt)?;
+        let mut tx = self.transaction().await?;
+        let revision = crate::admin_store::lock_tenant(&mut tx, boundary.tenant)
+            .await
+            .map_err(db_error)?;
+        let live:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_feed_archive_receipts WHERE consumer_id=$1 AND authority_epoch=$2 AND through_sequence=$3 AND receipt=$4)")
+            .bind(boundary.consumer.as_uuid()).bind(number(boundary.epoch.get())?).bind(number(boundary.through.0)?).bind(&encoded).fetch_one(&mut *tx).await.map_err(db_error)?;
+        if !live {
+            return Err(FeedError::ArchiveVerificationFailed);
+        }
+        let inserted=sqlx::query("INSERT INTO aequora_archive_subject_coverage VALUES($1,$2,$3,$4,$5,$6,$7,aequora_subject_coverage_digest($7)) ON CONFLICT DO NOTHING")
+            .bind(boundary.consumer.as_uuid()).bind(number(boundary.epoch.get())?).bind(number(boundary.through.0)?).bind(boundary.tenant.as_uuid()).bind(boundary.scope.as_uuid()).bind(&encoded).bind(&subjects).execute(&mut *tx).await.map_err(db_error)?;
+        let coverage = load_archive_subject_coverage(&mut tx, &receipt, end)
+            .await?
+            .ok_or(FeedError::GovernanceCoverageMissing)?;
+        if crate::historical_classification::selectors(&coverage.subjects)
+            .map_err(|_| FeedError::GovernanceCoverageMissing)?
+            != subjects
+        {
+            return Err(FeedError::GovernanceCoverageMissing);
+        }
+        if inserted.rows_affected() == 1 {
+            crate::historical_classification::advance_revision(&mut tx, boundary.tenant, revision)
+                .await
+                .map_err(|error| super::store_error(&error))?;
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(coverage)
+    }
+
+    /// Reads an exact coverage record after re-verifying the archive object and its receipt.
+    pub async fn read_archived_subject_coverage(
+        &self,
+        end: ConsumerCursor,
+        surface: &ConsumerStorageSurface,
+        objects: &dyn ObjectStore,
+    ) -> Result<Option<ArchiveSubjectCoverage>, FeedError> {
+        let receipt = self.archive_receipt(end, surface).await?;
+        receipt.read_verified(objects).await?;
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        load_archive_subject_coverage(&mut tx, &receipt, end).await
+    }
+
     pub(super) async fn load_quarantine_event(
         &self,
         review: &super::QuarantineRepair,
@@ -1065,4 +1160,33 @@ fn archive_bytes(boundary: Boundary, events: &[ChangeFeedEvent]) -> Result<Vec<u
         return Err(FeedError::LimitExceeded("archive bytes"));
     }
     Ok(bytes)
+}
+
+async fn load_archive_subject_coverage(
+    tx: &mut Transaction<'_, Postgres>,
+    receipt: &ArchiveReceipt,
+    end: ConsumerCursor,
+) -> Result<Option<ArchiveSubjectCoverage>, FeedError> {
+    let boundary = receipt.boundary;
+    let values:Option<Vec<Vec<u8>>>=sqlx::query_scalar("SELECT c.subjects FROM aequora_archive_subject_coverage c JOIN aequora_feed_archive_receipts r USING(consumer_id,authority_epoch,through_sequence) WHERE c.consumer_id=$1 AND c.authority_epoch=$2 AND c.through_sequence=$3 AND c.tenant_id=$4 AND c.scope_id=$5 AND c.archive_receipt=$6 AND r.receipt=c.archive_receipt AND c.subjects_digest=aequora_subject_coverage_digest(c.subjects)")
+        .bind(boundary.consumer.as_uuid()).bind(number(boundary.epoch.get())?).bind(number(boundary.through.0)?).bind(boundary.tenant.as_uuid()).bind(boundary.scope.as_uuid()).bind(encode(receipt)?).fetch_optional(&mut **tx).await.map_err(db_error)?;
+    let Some(values) = values else {
+        return Ok(None);
+    };
+    let mut subjects = Vec::with_capacity(values.len());
+    for value in values {
+        let selector: aequora_authority::governance::HoldSelector =
+            postcard::from_bytes(&value).map_err(|_| FeedError::GovernanceCoverageMissing)?;
+        let aequora_authority::governance::HoldSelector::Subject(subject) = selector else {
+            return Err(FeedError::GovernanceCoverageMissing);
+        };
+        subjects.push(subject);
+    }
+    Ok(Some(ArchiveSubjectCoverage {
+        tenant: boundary.tenant,
+        scope: boundary.scope,
+        archive_end: end,
+        archive_digest: receipt.digest,
+        subjects,
+    }))
 }
