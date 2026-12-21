@@ -177,8 +177,94 @@ async fn exercise_backend(backend: &SqlxPostgresBackend) {
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(durable_intents, 1);
 
+    verify_diagnostic_physical_provider(backend, tenant, scope)
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
     verify_data_path(backend, tenant, scope, operation_id, entity, payload).await;
     verify_mid_transaction_failure_rolls_back(backend, tenant, scope, authority).await;
+}
+
+async fn verify_diagnostic_physical_provider(
+    backend: &SqlxPostgresBackend,
+    tenant: TenantId,
+    scope: SyncScopeId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use aequora_adapter_sdk::object::ObjectStore;
+    use aequora_diagnostics::{
+        DiagnosticPolicy, DiagnosticProvider, DiagnosticRequest, DiagnosticSectionId,
+        DiagnosticSelector, IncidentId,
+    };
+    use aequora_store_postgres::{
+        diagnostics::PostgresDiagnosticProvider, object_store::PostgresObjectStore,
+    };
+    let provider = PostgresDiagnosticProvider::new(backend.pool().clone(), tenant, 10)?;
+    let mut request = DiagnosticRequest {
+        incident_id: IncidentId::new(),
+        tenant_id: tenant,
+        selectors: vec![DiagnosticSelector::Scope(scope)],
+        requested_sections: [DiagnosticSectionId::Scope].into(),
+        boundary: None,
+        policy: DiagnosticPolicy::support_minimal(),
+    };
+    assert_eq!(
+        provider
+            .diagnostics(&request, DiagnosticSectionId::Scope)
+            .await?
+            .records
+            .len(),
+        1
+    );
+    request.tenant_id = TenantId::new();
+    assert!(
+        provider
+            .diagnostics(&request, DiagnosticSectionId::Scope)
+            .await
+            .is_err()
+    );
+    PostgresObjectStore::install(backend.pool()).await?;
+    let objects = PostgresObjectStore::new(backend.pool().clone(), tenant.to_string(), 1024, 128)?;
+    let other = PostgresObjectStore::new(
+        backend.pool().clone(),
+        request.tenant_id.to_string(),
+        1024,
+        128,
+    )?;
+    let bytes = b"qualification artifact";
+    let digest = *blake3::hash(bytes).as_bytes();
+    objects
+        .put_immutable("qualification/one", bytes, digest)
+        .await?;
+    objects
+        .put_immutable("qualification/one", bytes, digest)
+        .await?;
+    assert_eq!(
+        objects
+            .get_range("qualification/one", 0, bytes.len())
+            .await?,
+        bytes
+    );
+    assert_eq!(
+        objects
+            .head("qualification/one")
+            .await?
+            .ok_or("missing artifact")?
+            .digest,
+        digest
+    );
+    assert!(other.head("qualification/one").await?.is_none());
+    assert!(
+        objects
+            .put_immutable(
+                "qualification/one",
+                b"conflicting",
+                *blake3::hash(b"conflicting").as_bytes()
+            )
+            .await
+            .is_err()
+    );
+    objects.delete("qualification/one").await?;
+    assert!(objects.head("qualification/one").await?.is_none());
+    Ok(())
 }
 
 async fn verify_advisory_lock_retry(backend: &SqlxPostgresBackend, template: &CommitOperation) {
