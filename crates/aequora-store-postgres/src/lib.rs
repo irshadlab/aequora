@@ -9,6 +9,7 @@ pub mod audit;
 pub mod capabilities;
 pub mod config;
 pub mod device;
+pub mod diagnostics;
 pub mod epoch_witness;
 pub mod errors;
 pub mod feed_store;
@@ -22,6 +23,7 @@ pub mod ledger;
 pub mod maintenance_workers;
 pub mod migration;
 pub mod neon;
+pub mod object_store;
 pub mod observability;
 pub mod pool;
 pub mod retention;
@@ -955,6 +957,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         version: 78,
         name: "reviewed_promotion_admin",
         sql: admin_store::MIGRATION_0078,
+    },
+    PostgresMigration {
+        version: 79,
+        name: "incident_registry",
+        sql: admin_store::MIGRATION_0079,
     },
 ];
 
