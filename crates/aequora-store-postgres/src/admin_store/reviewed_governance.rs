@@ -289,6 +289,82 @@ pub trait DomainErasureApplication: Send + Sync {
     ) -> Result<(), AdminError>;
 }
 
+/// The application's exact reviewed erasure routing boundary.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct DomainErasureRoute {
+    pub tenant: TenantId,
+    pub scope: SyncScopeId,
+    pub entity_type: aequora_types::EntityType,
+    pub operation_kind: u16,
+}
+
+/// Startup registration of application-owned command mappings and authenticated
+/// execution handlers. Both stages resolve the same exact route.
+#[derive(Default)]
+pub struct DomainErasureRouter<'a> {
+    routes: std::collections::BTreeMap<DomainErasureRoute, &'a dyn DomainErasureApplication>,
+}
+
+impl<'a> DomainErasureRouter<'a> {
+    /// Registers a dedicated domain handler without replacing an existing route.
+    ///
+    /// # Errors
+    /// Rejects invalid or duplicate registrations.
+    pub fn register(
+        &mut self,
+        route: DomainErasureRoute,
+        handler: &'a dyn DomainErasureApplication,
+    ) -> Result<(), AdminError> {
+        if route.tenant.as_uuid().is_nil()
+            || route.scope.as_uuid().is_nil()
+            || route.operation_kind == 0
+            || self.routes.contains_key(&route)
+        {
+            return Err(AdminError::InvalidTarget);
+        }
+        self.routes.insert(route, handler);
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl DomainErasureApplication for DomainErasureRouter<'_> {
+    async fn map_command(
+        &self,
+        binding: &DomainErasureBinding,
+    ) -> Result<MappedDomainErasureCommand, AdminError> {
+        let route = DomainErasureRoute {
+            tenant: binding.plan.tenant_id,
+            scope: binding.scope,
+            entity_type: binding.entity.entity_type,
+            operation_kind: binding.operation_kind,
+        };
+        self.routes
+            .get(&route)
+            .ok_or(AdminError::InvalidTarget)?
+            .map_command(binding)
+            .await
+    }
+
+    async fn execute_authorized(
+        &self,
+        scope: SyncScopeId,
+        operation: OperationEnvelope,
+    ) -> Result<(), AdminError> {
+        let route = DomainErasureRoute {
+            tenant: operation.tenant_id,
+            scope,
+            entity_type: operation.entity.entity_type,
+            operation_kind: operation.operation_kind.0,
+        };
+        self.routes
+            .get(&route)
+            .ok_or(AdminError::InvalidTarget)?
+            .execute_authorized(scope, operation)
+            .await
+    }
+}
+
 /// Outcome of a bounded external-governance worker pass.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExternalGovernanceProgress {
