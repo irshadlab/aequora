@@ -159,3 +159,23 @@ isolation, conflicting replay and deletion on the disposable database.
 The hosted Stoolap HTTP lost-reply pairing passed (78.33 s). The disposable
 hosted database was removed. Hosted restore-point/PITR qualification remains
 a management-plane environment gate.
+
+Migration 80 adds authority-local fenced incident custody and guarded purge.
+The hosted direct/pooled migration 80 and additional Outbox, Crypto and
+Compatibility collector/object adapter qualification passed (264.47 s).
+The local PostgreSQL physical base-backup/WAL named-point drill matched
+nine table counts and SHA-256 row digests, including the new custody
+artifact and purge receipt (one each), with only the pre-target marker
+retained. Hosted PITR remains a management-plane qualification.
+
+A local migration 79-to-80 upgrade on a disposable database with existing incident data preserved row counts and SHA-256 digests in five incident/governance tables.
+
+The dedicated hosted incident custody/purge retry reached two completed jobs,
+two durable provider attempts, one custody artifact and one purge receipt,
+with the local protected bytes removed. Direct database verification
+confirmed these postconditions. The first fixture expired before dispatch;
+the retry used a longer test review and lease lifetime without changing the
+database-time fence. The retry process output was interrupted, so completion
+is recorded from durable database evidence.
+
+The independent hosted Stoolap HTTP lost-reply pairing passed through migration 80 (82.33 s) on retry after an earlier pre-interruption failure. The test retained the required interruption and cursor/outbox assertions and reports unexpected exchange status. The disposable hosted database was removed.
