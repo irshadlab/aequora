@@ -963,6 +963,11 @@ const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
         name: "incident_registry",
         sql: admin_store::MIGRATION_0079,
     },
+    PostgresMigration {
+        version: 80,
+        name: "fenced_incident_custody",
+        sql: admin_store::MIGRATION_0080,
+    },
 ];
 
 /// Applied and expected `PostgreSQL` schema revisions.
