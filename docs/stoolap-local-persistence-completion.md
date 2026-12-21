@@ -111,3 +111,6 @@ reuse sequence numbers. `snapshot_epoch_switch_releases_obsolete_applied_sequenc
 same-epoch rollback rejection and reconciliation of the first sequence after promotion.
 
 The local PostgreSQL migration 79 / Stoolap 0.5.1 HTTP lost-reply pairing passed again using the same five-feature profile. The hosted Neon pairing passed through migration 79 (78.86 s) and the disposable database was removed.
+
+The local Stoolap 0.5.1/PostgreSQL migration 79 HTTP lost-reply pairing passed again after domain-handler routing and protected diagnostic evidence assembly changes.
+The hosted Neon pairing passed again through migration 79 (78.33 s), and the disposable qualification database was removed.
