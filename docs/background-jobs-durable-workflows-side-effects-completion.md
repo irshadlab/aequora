@@ -159,6 +159,20 @@ operation-kind application mappings and executors for
 route rejection and the routed worker's exact Tx B receipt completion.
 Physical worker registration and deployed polling remain host integrations.
 
+### Reviewed governance runtime registration
+
+`ReviewedExternalGovernanceHandler` and `ReviewedDomainErasureHandler`
+implement the normal durable `JobHandler` contract. They validate the
+stored job, payload, tenant, attempt and lineage using a live lease. The
+existing runtime finishes the returned outcome under its fence.
+`ExternalGovernanceRouter` binds a concrete provider to the existing
+external work variant and verifies each returned receipt; missing or
+duplicate registrations fail. `DomainErasureRouter::register_owned` allows
+application handlers to be retained by the runtime. Live `postgres_jobs`
+exercises owned routing and receipt-only recovery through these handlers.
+Actual deployment registration, scheduling and provider credentials remain
+host integrations.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
