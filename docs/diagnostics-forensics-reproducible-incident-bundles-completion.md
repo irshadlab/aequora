@@ -105,11 +105,47 @@ WAL named-point recovery matched the incident, bundle and registry audit row
 counts (1, 1, 7) and SHA-256 row digests. These checks extend
 `AEQ-INV-DIAG001`–`DIAG009`.
 
+## Authorized protected evidence assembly
+
+`PostgresDiagnosticProvider` additionally exposes the current scope journal
+tip and retained floor, current authority role/epoch/fence for a tenant-owned
+scope, and the receipt-presence and job state of a tenant-bound integrity scan.
+These current-state collectors reject historical boundaries. They return no
+payload, scan result body or credential material.
+
+`ServerDiagnosticCollector::prepare_artifact` recomputes the reviewed
+`BundlePlan`, matches the exact encoded reviewed custody request, recipient fingerprint,
+protection policy and expiry, invokes the application's authorization hook,
+collects and sanitizes every requested section, and rejects wrong section IDs,
+undeclared sensitivity and truncated evidence. The existing codec's
+`encode_artifact_payload` sizes and bounds the versioned Postcard evidence
+and protected envelopes before allocation, without assigning a protocol
+message ID. The server uses the existing codec RON feature to assemble
+`manifest.ron`, `hashes.ron`, and bounded `metadata/evidence.postcard` files
+with complete section declarations, exact file digests and verified optional
+or required signatures. `protect_bundle` rejects empty ciphertext and signatures
+and honors explicitly requested optional signatures. Both inventory and outer
+plaintext signatures are checked before publication.
+
+`PreparedDiagnosticArtifact::publish` reauthorizes the export, uses an
+immutable tenant/bundle storage key, checks object metadata and verifies
+bounded exact range read-back against the prepared ciphertext envelope.
+Exact retry uses the same prepared bytes. The returned `ArtifactStorageEvidence` binds the manifest, sanitization,
+ciphertext, signature and stored-object digests. The host still binds that
+evidence and durable provider receipt to a live reviewed dispatch;
+storage publication alone cannot complete admin work or authorize purge.
+
+Executable evidence includes `aequora-server::diagnostics::tests`,
+`aequora-codec::tests::artifact_encoding_checks_size_before_serialization_buffer`,
+the diagnostic library suite and live `postgres_feed` and `postgres_jobs`, plus
+the hosted Neon `postgres_live` qualification of Scope and the physical object adapter
+(`AEQ-INV-DIAG001`–`DIAG009`).
+
 ## Remaining / Left & Environment Gates
 
 **Repository and application integration remaining.** Additional diagnostic
 sections, observability indexes, authenticated admin routes, archive
-streaming/extraction, protected artifact collection and expiry orchestration,
+streaming/extraction, fenced provider receipt integration and expiry orchestration,
 support upload/merge transport, historical handler artifacts and sandbox
 stores/providers.
 
