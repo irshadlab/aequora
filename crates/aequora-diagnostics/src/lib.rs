@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub mod local_evidence;
+
 pub const INCIDENT_BUNDLE_SCHEMA_VERSION: IncidentBundleSchemaVersion =
     IncidentBundleSchemaVersion::new(1);
 pub const DIAGNOSTIC_SECTION_SCHEMA_VERSION: u16 = 1;
