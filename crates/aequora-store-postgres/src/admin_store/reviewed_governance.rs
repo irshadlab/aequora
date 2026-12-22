@@ -475,6 +475,11 @@ fn handler_failure(error: &AdminError) -> JobRunOutcome {
     }
 }
 
+impl<R: AdminBlockingRuntime> aequora_authority::jobs::FencedExternalJobHandler
+    for ReviewedExternalGovernanceHandler<R>
+{
+}
+
 #[async_trait::async_trait]
 impl<R: AdminBlockingRuntime> aequora_authority::jobs::JobHandler
     for ReviewedExternalGovernanceHandler<R>
