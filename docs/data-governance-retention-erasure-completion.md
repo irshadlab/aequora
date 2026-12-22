@@ -195,6 +195,10 @@ complete snapshot has been inspected. Exact replay succeeds and a changed
 root or invalid bound fails. Live `postgres_feed` covers the snapshot
 classifier and conflicting coverage (`AEQ-INV-GOV001`–`GOV009`).
 
+## Typed historical classification dispatch
+
+`aequora_store_postgres::historical_classification` provides `HistoricalJournalEvent`, `HistoricalEntityClassifier` and `HistoricalClassificationRouter` with exact tenant, scope and entity-type routes. `HistoricalJournalClassifier::classify_event` and `HistoricalSnapshotClassifier::classify_in_scope` preserve existing classifier compatibility. Journal coverage publication rechecks operation, entity, version, change kind and payload under the governance transaction; snapshot publication rechecks the verified root and passes its scope to classification. Missing routes fail closed. The `postgres_feed` and `postgres_live` suites exercise typed classification, root-bound snapshot coverage and replay. Both local and hosted Neon `postgres_live` passed (hosted 336.57 s) through migration 80. Actual deployment-specific subject and domain mappings remain application-owned.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and application remaining.** Concrete business-domain mapping and
