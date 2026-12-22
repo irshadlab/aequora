@@ -40,3 +40,5 @@ On December 21, 2026, `cargo xtask check benchmarking` and
 admin/provider changes. The functional PostgreSQL and Stoolap contracts and
 local physical PITR drill passed too. Production offered-load campaigns,
 throughput, saturation, soak and certified capacity measurements remain open.
+
+December 22 benchmarking and performance gates passed after scoped classification and retention lookup changes. Fresh hosted authority qualification (324.70 s), attendance journal/snapshot coverage (112.28 s) and Stoolap lost-reply pairing (86.95 s) are functional suite elapsed times, with migration and setup included. Production workload throughput, capacity saturation and soak acceptance remain deployment gates.
