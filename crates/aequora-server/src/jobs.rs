@@ -3,10 +3,10 @@
 #![allow(clippy::missing_errors_doc)]
 
 use aequora_authority::jobs::{
-    AdminAction, ClaimRequest, ClaimedJob, ConcurrencyClass, ErrorClass, FencedUpdate,
-    JobDescriptor, JobError, JobExecutionRegionPolicy, JobHandler, JobHandlerContext, JobKind,
-    JobRegistry, JobRunOutcome, JobState, JobStatus, JobStore, JobStoreError, MAX_CLAIM_BATCH,
-    WorkerCapability, WorkerId,
+    AdminAction, ClaimRequest, ClaimedJob, ConcurrencyClass, ErrorClass, FencedExternalJobHandler,
+    FencedUpdate, JobDescriptor, JobError, JobExecutionRegionPolicy, JobHandler, JobHandlerContext,
+    JobKind, JobRegistry, JobRunOutcome, JobState, JobStatus, JobStore, JobStoreError,
+    MAX_CLAIM_BATCH, WorkerCapability, WorkerId,
 };
 use aequora_types::{JobId, RegionId, TenantId};
 use async_trait::async_trait;
@@ -145,23 +145,66 @@ impl<'a> JobWorkerPlanner<'a> {
         class_permits: usize,
         delay: impl FnOnce(Duration) -> F,
     ) -> Result<Option<JobId>, JobServerError> {
+        self.run_one_registered(
+            store,
+            RegisteredHandler::Local(handler),
+            shutdown,
+            now_unix_ms,
+            class_permits,
+            delay,
+        )
+        .await
+    }
+
+    /// Executes one registered external attempt. Cancellation or a timeout
+    /// leaves any ambiguous effect to the provider's durable receipt recovery.
+    pub async fn run_one_external<F: Future<Output = ()>>(
+        &self,
+        store: &(impl JobStore + ?Sized),
+        handler: ExternalJobHandler<'_>,
+        shutdown: WorkerShutdown,
+        now_unix_ms: u64,
+        class_permits: usize,
+        delay: impl FnOnce(Duration) -> F,
+    ) -> Result<Option<JobId>, JobServerError> {
+        self.run_one_registered(
+            store,
+            RegisteredHandler::External(handler),
+            shutdown,
+            now_unix_ms,
+            class_permits,
+            delay,
+        )
+        .await
+    }
+
+    async fn run_one_registered<F: Future<Output = ()>>(
+        &self,
+        store: &(impl JobStore + ?Sized),
+        handler: RegisteredHandler<'_>,
+        shutdown: WorkerShutdown,
+        now_unix_ms: u64,
+        class_permits: usize,
+        delay: impl FnOnce(Duration) -> F,
+    ) -> Result<Option<JobId>, JobServerError> {
         if shutdown != WorkerShutdown::Running || class_permits == 0 {
             return Ok(None);
         }
-        let Some(descriptor) = self.local_descriptor(handler.kind)? else {
+        let Some(descriptor) = self.registered_descriptor(handler.kind(), handler.external())?
+        else {
             return Ok(None);
         };
         let started = Instant::now();
         let mut request = self
             .claim_request(now_unix_ms, 1)
             .ok_or(JobServerError::InvalidWorkerConfig)?;
-        request.supported_kinds = [handler.kind].into();
+        request.supported_kinds = [handler.kind()].into();
         let mut claims = store.claim_ready(request).await?;
         self.verify_polled_claims(&claims, 1, elapsed_wall_ms(now_unix_ms, started))?;
         let Some(claim) = claims.pop() else {
             return Ok(None);
         };
-        if claim.job.kind != handler.kind {
+        if claim.job.kind != handler.kind() {
             return Err(JobServerError::InvalidClaimedJob);
         }
         let wall_now = elapsed_wall_ms(now_unix_ms, started);
@@ -180,7 +223,9 @@ impl<'a> JobWorkerPlanner<'a> {
         if budget.is_zero() {
             return Err(JobServerError::InvalidClaimedJob);
         }
-        let outcome = run_local_attempt(handler.handler, &claim, budget, delay).await?;
+        let outcome =
+            run_registered_attempt(handler.handler(), &claim, budget, handler.external(), delay)
+                .await?;
         store
             .finish(
                 FencedUpdate {
@@ -207,8 +252,31 @@ impl<'a> JobWorkerPlanner<'a> {
         handler: LocalJobHandler<'_>,
         host: &impl LocalJobWorkerHost,
     ) -> Result<(), JobServerError> {
+        self.run_registered_worker(store, RegisteredHandler::Local(handler), host)
+            .await
+    }
+
+    /// Runs a provider-fenced worker using the same runtime capacity and shutdown
+    /// admission as local jobs. Only descriptors requiring external idempotency
+    /// may use this entry point.
+    pub async fn run_external_worker(
+        &self,
+        store: &(impl JobStore + ?Sized),
+        handler: ExternalJobHandler<'_>,
+        host: &impl LocalJobWorkerHost,
+    ) -> Result<(), JobServerError> {
+        self.run_registered_worker(store, RegisteredHandler::External(handler), host)
+            .await
+    }
+
+    async fn run_registered_worker(
+        &self,
+        store: &(impl JobStore + ?Sized),
+        handler: RegisteredHandler<'_>,
+        host: &impl LocalJobWorkerHost,
+    ) -> Result<(), JobServerError> {
         let class = self
-            .local_descriptor(handler.kind)?
+            .registered_descriptor(handler.kind(), handler.external())?
             .ok_or(JobServerError::InvalidWorkerConfig)?
             .concurrency_class;
         let idle = Duration::from_millis(self.config.idle_backoff_ms);
@@ -223,7 +291,7 @@ impl<'a> JobWorkerPlanner<'a> {
                 return Ok(());
             }
             let attempt = self
-                .run_one_local(store, handler, shutdown, host.now_unix_ms(), 1, |budget| {
+                .run_one_registered(store, handler, shutdown, host.now_unix_ms(), 1, |budget| {
                     host.sleep(budget)
                 })
                 .await;
@@ -242,13 +310,21 @@ impl<'a> JobWorkerPlanner<'a> {
         Ok(())
     }
 
-    fn local_descriptor(&self, kind: JobKind) -> Result<Option<&JobDescriptor>, JobServerError> {
+    fn registered_descriptor(
+        &self,
+        kind: JobKind,
+        external: bool,
+    ) -> Result<Option<&JobDescriptor>, JobServerError> {
         let descriptor = self
             .registry
             .descriptor(kind)
             .ok_or(JobServerError::UnknownClaimedKind(kind))?;
-        if descriptor.requires_external_idempotency {
-            return Err(JobServerError::ExternalHandlerRequired);
+        if descriptor.requires_external_idempotency != external {
+            return Err(if external {
+                JobServerError::InvalidWorkerConfig
+            } else {
+                JobServerError::ExternalHandlerRequired
+            });
         }
         if !self
             .config
@@ -302,6 +378,37 @@ pub struct LocalJobHandler<'a> {
     pub handler: &'a dyn JobHandler,
 }
 
+/// A provider-fenced handler bound to its dedicated registered job kind.
+#[derive(Clone, Copy)]
+pub struct ExternalJobHandler<'a> {
+    pub kind: JobKind,
+    pub handler: &'a dyn FencedExternalJobHandler,
+}
+
+#[derive(Clone, Copy)]
+enum RegisteredHandler<'a> {
+    Local(LocalJobHandler<'a>),
+    External(ExternalJobHandler<'a>),
+}
+
+impl<'a> RegisteredHandler<'a> {
+    fn kind(self) -> JobKind {
+        match self {
+            Self::Local(handler) => handler.kind,
+            Self::External(handler) => handler.kind,
+        }
+    }
+    fn external(self) -> bool {
+        matches!(self, Self::External(_))
+    }
+    fn handler(self) -> &'a dyn JobHandler {
+        match self {
+            Self::Local(handler) => handler.handler,
+            Self::External(handler) => handler.handler,
+        }
+    }
+}
+
 /// Runtime hooks for a local worker. The host shares class capacity across its workers.
 pub trait LocalJobWorkerHost: Sync {
     /// An owned permit that releases its reservation when dropped.
@@ -323,10 +430,11 @@ fn elapsed_wall_ms(initial: u64, started: Instant) -> u64 {
     initial.saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
 }
 
-async fn run_local_attempt<F: Future<Output = ()>>(
+async fn run_registered_attempt<F: Future<Output = ()>>(
     handler: &dyn JobHandler,
     claim: &ClaimedJob,
     budget: Duration,
+    external: bool,
     delay: impl FnOnce(Duration) -> F,
 ) -> Result<JobRunOutcome, JobError> {
     let context = JobHandlerContext {
@@ -344,7 +452,11 @@ async fn run_local_attempt<F: Future<Output = ()>>(
     poll_fn(|cx| {
         if timeout.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Ok(JobRunOutcome::Retryable {
-                error: ErrorClass::InfrastructureTransient,
+                error: if external {
+                    ErrorClass::ProviderTransient
+                } else {
+                    ErrorClass::InfrastructureTransient
+                },
                 retry_after_ms: None,
             }));
         }
