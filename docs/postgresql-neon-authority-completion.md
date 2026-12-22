@@ -179,3 +179,7 @@ database-time fence. The retry process output was interrupted, so completion
 is recorded from durable database evidence.
 
 The independent hosted Stoolap HTTP lost-reply pairing passed through migration 80 (82.33 s) on retry after an earlier pre-interruption failure. The test retained the required interruption and cursor/outbox assertions and reports unexpected exchange status. The disposable hosted database was removed.
+
+The December 21 private provider and typed historical-classification batch passed `postgres_live` on local PostgreSQL and `neon_pooled_runtime_and_direct_migration_endpoints_are_real` on a fresh disposable hosted database through migration 80 (336.57 s). The hosted fixture classified exact typed journal identity and verified snapshot root before compaction. Hosted management-plane PITR, production fencing and throughput remain deployment gates.
+
+The fresh hosted Neon direct migration/pooled runtime test passed through migration 80 (336.57 s), including typed journal/snapshot classification. The hosted Stoolap 0.5.1 HTTP lost-reply pairing passed (87.55 s). The disposable database was removed. Hosted PITR and production qualification remain open.
