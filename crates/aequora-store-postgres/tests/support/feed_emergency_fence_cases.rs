@@ -1140,29 +1140,73 @@ pub(super) async fn verify_selector_holds(
     Ok(())
 }
 
+struct RoutedClassificationFixture {
+    entity_type: aequora_types::EntityType,
+    operation: Option<OperationId>,
+    subjects: Vec<aequora_authority::governance::DataSubjectRef>,
+}
+
+impl aequora_store_postgres::historical_classification::HistoricalEntityClassifier
+    for RoutedClassificationFixture
+{
+    fn journal(
+        &self,
+        event: aequora_store_postgres::historical_classification::HistoricalJournalEvent,
+        payload: &[u8],
+    ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, aequora_store::StoreError> {
+        assert_eq!(event.entity.entity_type, self.entity_type);
+        assert_eq!(Some(event.operation_id), self.operation);
+        if payload.is_empty() {
+            return Err(aequora_store::StoreError::permanent(
+                "empty classification payload",
+            ));
+        }
+        Ok(self.subjects.clone())
+    }
+    fn snapshot(
+        &self,
+        _: aequora_store_postgres::historical_classification::SnapshotClassificationBoundary,
+        _: SyncScopeId,
+        entity: &aequora_protocol::SnapshotEntity,
+    ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, aequora_store::StoreError> {
+        assert_eq!(entity.entity.entity_type, self.entity_type);
+        Ok(self.subjects.clone())
+    }
+}
+
 async fn verify_snapshot_classifier(
     backend: &SqlxPostgresBackend,
     boundary: aequora_store_postgres::historical_classification::SnapshotClassificationBoundary,
+    scope: SyncScopeId,
+    entity_type: aequora_types::EntityType,
     subject: &aequora_authority::governance::DataSubjectRef,
 ) -> TestResult {
     use aequora_store_postgres::historical_classification::{
-        HistoricalSnapshotClassifier, SnapshotClassificationBoundary,
+        HistoricalClassificationRoute, HistoricalClassificationRouter,
+        SnapshotClassificationBoundary,
     };
-    struct Classifier(aequora_authority::governance::DataSubjectRef);
-    impl HistoricalSnapshotClassifier for Classifier {
-        fn classify(
-            &self,
-            _: SnapshotClassificationBoundary,
-            _: &aequora_protocol::SnapshotEntity,
-        ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, aequora_store::StoreError>
-        {
-            Ok(vec![self.0.clone()])
-        }
-    }
-    let classifier = Classifier(subject.clone());
+    let mut router = HistoricalClassificationRouter::default();
     assert!(
         backend
-            .classify_retained_snapshot(boundary, 0, 1024, &classifier)
+            .classify_retained_snapshot(boundary, 10, 1024 * 1024, &router)
+            .await
+            .is_err()
+    );
+    let route = HistoricalClassificationRoute {
+        tenant: boundary.tenant,
+        scope,
+        entity_type,
+    };
+    let classifier = std::sync::Arc::new(RoutedClassificationFixture {
+        entity_type,
+        operation: None,
+        subjects: vec![subject.clone()],
+    });
+    router.register(route, classifier.clone())?;
+    assert!(router.register(route, classifier).is_err());
+    assert!(
+        backend
+            .classify_retained_snapshot(boundary, 0, 1024, &router)
             .await
             .is_err()
     );
@@ -1175,16 +1219,16 @@ async fn verify_snapshot_classifier(
                 },
                 10,
                 1024,
-                &classifier
+                &router
             )
             .await
             .is_err()
     );
     backend
-        .classify_retained_snapshot(boundary, 10, 1024 * 1024, &classifier)
+        .classify_retained_snapshot(boundary, 10, 1024 * 1024, &router)
         .await?;
     backend
-        .classify_retained_snapshot(boundary, 10, 1024 * 1024, &classifier)
+        .classify_retained_snapshot(boundary, 10, 1024 * 1024, &router)
         .await?;
     Ok(())
 }
@@ -1245,7 +1289,8 @@ async fn verify_historical_subject_coverage(
         snapshot: snapshot.snapshot_id,
         publication_root: root.try_into().map_err(|_| "root")?,
     };
-    verify_snapshot_classifier(backend, boundary, &subject).await?;
+    verify_snapshot_classifier(backend, boundary, scope, first.entity.entity_type, &subject)
+        .await?;
     let gaps = backend
         .scan_snapshot_classification_gaps(tenant, None, 128)
         .await?;
@@ -1422,6 +1467,32 @@ async fn verify_journal_subject_classification(
         .await?;
     assert_eq!(gaps.uncovered, vec![boundary]);
     assert_eq!(gaps.last_scanned, Some(Sequence(1)));
+    let mut router =
+        aequora_store_postgres::historical_classification::HistoricalClassificationRouter::default(
+        );
+    assert!(
+        backend
+            .classify_retained_journal_event(boundary, 1024 * 1024, &router)
+            .await
+            .is_err()
+    );
+    let route = aequora_store_postgres::historical_classification::HistoricalClassificationRoute {
+        tenant,
+        scope,
+        entity_type: first.entity.entity_type,
+    };
+    router.register(
+        route,
+        std::sync::Arc::new(RoutedClassificationFixture {
+            entity_type: first.entity.entity_type,
+            operation: Some(first.operation_id),
+            subjects: Vec::new(),
+        }),
+    )?;
+    backend
+        .classify_retained_journal_event(boundary, 1024 * 1024, &router)
+        .await?;
+
     assert!(
         backend
             .publish_journal_subject_coverage(
