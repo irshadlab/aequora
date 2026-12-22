@@ -33,7 +33,7 @@ use sqlx::{Postgres, Transaction, types::Uuid};
 
 mod incident_custody;
 pub(crate) use incident_custody::MIGRATION_0080;
-pub use incident_custody::PostgresIncidentCustodyProvider;
+pub use incident_custody::{PostgresFencedIncidentPreparer, PostgresIncidentCustodyProvider};
 
 pub(crate) const MIGRATION_0075: &str = r"
 CREATE TABLE aequora_governance_work_stages(
