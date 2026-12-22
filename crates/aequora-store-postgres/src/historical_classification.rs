@@ -41,6 +41,16 @@ pub struct JournalClassificationBoundary {
     pub payload_sha256: [u8; 32],
 }
 
+/// Exact event identity and typed metadata used by application classification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistoricalJournalEvent {
+    pub boundary: JournalClassificationBoundary,
+    pub operation_id: aequora_types::OperationId,
+    pub entity: aequora_types::EntityRef,
+    pub version: aequora_types::EntityVersion,
+    pub change_kind: aequora_protocol::ChangeKind,
+}
+
 /// Application-owned classifier of the exact retained canonical event payload.
 pub trait HistoricalJournalClassifier: Send + Sync {
     /// Returns the complete subject set, or refuses evidence it cannot classify.
@@ -52,6 +62,19 @@ pub trait HistoricalJournalClassifier: Send + Sync {
         boundary: JournalClassificationBoundary,
         payload: &[u8],
     ) -> Result<Vec<DataSubjectRef>, StoreError>;
+
+    /// Classifies an event with its verified typed source metadata. Existing
+    /// payload-only classifiers continue to receive the same boundary.
+    ///
+    /// # Errors
+    /// Rejects unsupported or incomplete application evidence.
+    fn classify_event(
+        &self,
+        event: HistoricalJournalEvent,
+        payload: &[u8],
+    ) -> Result<Vec<DataSubjectRef>, StoreError> {
+        self.classify(event.boundary, payload)
+    }
 }
 
 /// Exact published snapshot root the trusted classifier inspected.
@@ -73,6 +96,129 @@ pub trait HistoricalSnapshotClassifier: Send + Sync {
         boundary: SnapshotClassificationBoundary,
         entity: &aequora_protocol::SnapshotEntity,
     ) -> Result<Vec<DataSubjectRef>, StoreError>;
+
+    /// Classifies a snapshot entity within the verified source scope.
+    ///
+    /// # Errors
+    /// Rejects unsupported or incomplete application evidence.
+    fn classify_in_scope(
+        &self,
+        boundary: SnapshotClassificationBoundary,
+        _scope: SyncScopeId,
+        entity: &aequora_protocol::SnapshotEntity,
+    ) -> Result<Vec<DataSubjectRef>, StoreError> {
+        self.classify(boundary, entity)
+    }
+}
+
+/// Exact application routing key. No wildcard classification is inferred.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct HistoricalClassificationRoute {
+    pub tenant: TenantId,
+    pub scope: SyncScopeId,
+    pub entity_type: aequora_types::EntityType,
+}
+
+/// Application handlers own the interpretation of canonical entity data.
+pub trait HistoricalEntityClassifier: Send + Sync {
+    /// # Errors
+    /// Rejects any journal event with incomplete application classification.
+    fn journal(
+        &self,
+        event: HistoricalJournalEvent,
+        payload: &[u8],
+    ) -> Result<Vec<DataSubjectRef>, StoreError>;
+    /// # Errors
+    /// Rejects any snapshot entity with incomplete application classification.
+    fn snapshot(
+        &self,
+        boundary: SnapshotClassificationBoundary,
+        scope: SyncScopeId,
+        entity: &aequora_protocol::SnapshotEntity,
+    ) -> Result<Vec<DataSubjectRef>, StoreError>;
+}
+
+/// Owned registration shared between retained journal and snapshot workers.
+#[derive(Default)]
+pub struct HistoricalClassificationRouter {
+    handlers: std::collections::BTreeMap<
+        HistoricalClassificationRoute,
+        std::sync::Arc<dyn HistoricalEntityClassifier>,
+    >,
+}
+
+impl HistoricalClassificationRouter {
+    /// # Errors
+    /// Rejects duplicate or invalid route registration.
+    pub fn register(
+        &mut self,
+        route: HistoricalClassificationRoute,
+        handler: std::sync::Arc<dyn HistoricalEntityClassifier>,
+    ) -> Result<(), StoreError> {
+        if route.tenant.as_uuid().is_nil()
+            || route.scope.as_uuid().is_nil()
+            || self.handlers.contains_key(&route)
+        {
+            return Err(StoreError::permanent(
+                "invalid or duplicate historical classification route",
+            ));
+        }
+        self.handlers.insert(route, handler);
+        Ok(())
+    }
+}
+impl HistoricalJournalClassifier for HistoricalClassificationRouter {
+    fn classify(
+        &self,
+        _: JournalClassificationBoundary,
+        _: &[u8],
+    ) -> Result<Vec<DataSubjectRef>, StoreError> {
+        Err(StoreError::permanent(
+            "typed historical journal metadata required",
+        ))
+    }
+    fn classify_event(
+        &self,
+        event: HistoricalJournalEvent,
+        payload: &[u8],
+    ) -> Result<Vec<DataSubjectRef>, StoreError> {
+        let route = HistoricalClassificationRoute {
+            tenant: event.boundary.tenant,
+            scope: event.boundary.scope,
+            entity_type: event.entity.entity_type,
+        };
+        self.handlers
+            .get(&route)
+            .ok_or_else(|| StoreError::permanent("unregistered historical journal route"))?
+            .journal(event, payload)
+    }
+}
+impl HistoricalSnapshotClassifier for HistoricalClassificationRouter {
+    fn classify(
+        &self,
+        _: SnapshotClassificationBoundary,
+        _: &aequora_protocol::SnapshotEntity,
+    ) -> Result<Vec<DataSubjectRef>, StoreError> {
+        Err(StoreError::permanent(
+            "verified historical snapshot scope required",
+        ))
+    }
+    fn classify_in_scope(
+        &self,
+        boundary: SnapshotClassificationBoundary,
+        scope: SyncScopeId,
+        entity: &aequora_protocol::SnapshotEntity,
+    ) -> Result<Vec<DataSubjectRef>, StoreError> {
+        let route = HistoricalClassificationRoute {
+            tenant: boundary.tenant,
+            scope,
+            entity_type: entity.entity.entity_type,
+        };
+        self.handlers
+            .get(&route)
+            .ok_or_else(|| StoreError::permanent("unregistered historical snapshot route"))?
+            .snapshot(boundary, scope, entity)
+    }
 }
 
 /// A bounded scan advances by the last source artifact inspected, including covered artifacts.
@@ -221,6 +367,16 @@ impl SqlxPostgresBackend {
         boundary: JournalClassificationBoundary,
         subjects: &[DataSubjectRef],
     ) -> Result<(), StoreError> {
+        self.publish_journal_coverage(boundary, None, subjects)
+            .await
+    }
+
+    async fn publish_journal_coverage(
+        &self,
+        boundary: JournalClassificationBoundary,
+        event: Option<HistoricalJournalEvent>,
+        subjects: &[DataSubjectRef],
+    ) -> Result<(), StoreError> {
         let subjects = selectors(subjects)?;
         let mut tx = self.pool().begin().await.map_err(postgres_error)?;
         let revision = lock_tenant(&mut tx, boundary.tenant)
@@ -233,6 +389,18 @@ impl SqlxPostgresBackend {
             return Err(StoreError::permanent(
                 "journal coverage source boundary mismatch",
             ));
+        }
+        if let Some(event) = event {
+            let exact: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND sequence=$3 AND event_id=$4 AND operation_id=$5 AND entity_type=$6 AND entity_id=$7 AND entity_version=$8 AND change_kind=$9)")
+                .bind(boundary.tenant.as_uuid()).bind(boundary.scope.as_uuid()).bind(seq).bind(boundary.event.as_uuid())
+                .bind(event.operation_id.as_uuid()).bind(i32::from(event.entity.entity_type.get())).bind(event.entity.entity_id.as_uuid())
+                .bind(to_i64(event.version.get(),"classification entity version")?).bind(crate::change_kind_code(event.change_kind))
+                .fetch_one(&mut *tx).await.map_err(postgres_error)?;
+            if !exact {
+                return Err(StoreError::permanent(
+                    "journal classification metadata changed",
+                ));
+            }
         }
         let inserted=sqlx::query("INSERT INTO aequora_journal_subject_coverage VALUES($1,$2,$3,$4,$5,$6,aequora_subject_coverage_digest($6)) ON CONFLICT DO NOTHING")
             .bind(boundary.tenant.as_uuid()).bind(boundary.scope.as_uuid()).bind(seq).bind(boundary.event.as_uuid()).bind(boundary.payload_sha256.as_slice()).bind(&subjects).execute(&mut *tx).await.map_err(postgres_error)?;
@@ -266,16 +434,31 @@ impl SqlxPostgresBackend {
                 "invalid historical classification byte bound",
             ));
         }
-        let payload: Option<Vec<u8>> = sqlx::query_scalar("SELECT payload FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND sequence=$3 AND event_id=$4 AND sha256(payload)=$5 AND octet_length(payload)<=$6")
+        let row = sqlx::query("SELECT payload,operation_id,entity_type,entity_id,entity_version,change_kind FROM aequora_sync_events WHERE tenant_id=$1 AND scope_id=$2 AND sequence=$3 AND event_id=$4 AND sha256(payload)=$5 AND octet_length(payload)<=$6")
             .bind(boundary.tenant.as_uuid()).bind(boundary.scope.as_uuid())
             .bind(to_i64(boundary.sequence.0,"classification sequence")?)
             .bind(boundary.event.as_uuid()).bind(boundary.payload_sha256.as_slice())
-            .bind(i64::from(max_payload_bytes)).fetch_optional(self.pool()).await.map_err(postgres_error)?;
-        let payload = payload.ok_or_else(|| {
-            StoreError::permanent("journal classification source unavailable or oversized")
-        })?;
-        let subjects = classifier.classify(boundary, &payload)?;
-        self.publish_journal_subject_coverage(boundary, &subjects)
+            .bind(i64::from(max_payload_bytes)).fetch_optional(self.pool()).await.map_err(postgres_error)?
+            .ok_or_else(||StoreError::permanent("journal classification source unavailable or oversized"))?;
+        let payload: Vec<u8> = row.try_get("payload").map_err(postgres_error)?;
+        let event = HistoricalJournalEvent {
+            boundary,
+            operation_id: aequora_types::OperationId::from_uuid(
+                row.try_get("operation_id").map_err(postgres_error)?,
+            ),
+            entity: aequora_types::EntityRef {
+                entity_type: crate::entity_type(
+                    row.try_get("entity_type").map_err(postgres_error)?,
+                )?,
+                entity_id: aequora_types::EntityId::from_uuid(
+                    row.try_get("entity_id").map_err(postgres_error)?,
+                ),
+            },
+            version: crate::entity_version(row.try_get("entity_version").map_err(postgres_error)?)?,
+            change_kind: crate::change_kind(row.try_get("change_kind").map_err(postgres_error)?)?,
+        };
+        let subjects = classifier.classify_event(event, &payload)?;
+        self.publish_journal_coverage(boundary, Some(event), &subjects)
             .await
     }
 
@@ -334,13 +517,12 @@ impl SqlxPostgresBackend {
             .execute(&mut *tx)
             .await
             .map_err(postgres_error)?;
-        let present: Option<i32> = sqlx::query_scalar("SELECT 1 FROM aequora_snapshots s JOIN aequora_snapshot_publication_roots r USING(tenant_id,snapshot_id) WHERE s.tenant_id=$1 AND s.snapshot_id=$2 AND s.publication_status='published' AND r.root=$3 FOR SHARE OF s")
+        let scope: Option<uuid::Uuid> = sqlx::query_scalar("SELECT s.scope_id FROM aequora_snapshots s JOIN aequora_snapshot_publication_roots r USING(tenant_id,snapshot_id) WHERE s.tenant_id=$1 AND s.snapshot_id=$2 AND s.publication_status='published' AND r.root=$3 FOR SHARE OF s")
             .bind(boundary.tenant.as_uuid()).bind(boundary.snapshot.as_uuid()).bind(boundary.publication_root.as_slice()).fetch_optional(&mut *tx).await.map_err(postgres_error)?;
-        if present.is_none() {
-            return Err(StoreError::permanent(
-                "snapshot classification source unavailable",
-            ));
-        }
+        let scope =
+            SyncScopeId::from_uuid(scope.ok_or_else(|| {
+                StoreError::permanent("snapshot classification source unavailable")
+            })?);
         let (count, bytes): (i64,i64) = sqlx::query_as("SELECT count(*),COALESCE(sum(payload_bytes),0)::bigint FROM (SELECT octet_length(payload) AS payload_bytes FROM aequora_snapshot_entities WHERE tenant_id=$1 AND snapshot_id=$2 ORDER BY entity_order LIMIT $3) bounded")
             .bind(boundary.tenant.as_uuid()).bind(boundary.snapshot.as_uuid()).bind(i64::from(max_entities)+1).fetch_one(&mut *tx).await.map_err(postgres_error)?;
         if count > i64::from(max_entities)
@@ -383,7 +565,7 @@ impl SqlxPostgresBackend {
                     &row,
                     row.try_get("payload").map_err(postgres_error)?,
                 )?;
-                let entity_subjects = classifier.classify(boundary, &entity)?;
+                let entity_subjects = classifier.classify_in_scope(boundary, scope, &entity)?;
                 if entity_subjects.len() > 4096 {
                     return Err(StoreError::permanent(
                         "snapshot subject coverage exceeds bound",
