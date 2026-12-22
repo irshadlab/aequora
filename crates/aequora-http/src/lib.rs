@@ -12,6 +12,7 @@ use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 
 pub mod broker_gateway;
+pub mod diagnostic_gateway;
 pub mod governance_gateway;
 pub mod identity_introspection;
 pub mod promotion_gateway;
