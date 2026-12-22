@@ -42,3 +42,11 @@ local physical PITR drill passed too. Production offered-load campaigns,
 throughput, saturation, soak and certified capacity measurements remain open.
 
 December 22 benchmarking and performance gates passed after scoped classification and retention lookup changes. Fresh hosted authority qualification (324.70 s), attendance journal/snapshot coverage (112.28 s) and Stoolap lost-reply pairing (86.95 s) are functional suite elapsed times, with migration and setup included. Production workload throughput, capacity saturation and soak acceptance remain deployment gates.
+
+## December 22 bounded attendance workload
+
+The ignored `attendance_classification_bounded_workload` example fixture runs through normal PostgreSQL authority commits, bounded classification pages and verified snapshot publication. The local sequential 256-event attendance workload committed 256 operations in 1.300 s (about 197 operations/s), classified two 128-event pages in 0.522 s (about 490 events/s), and created/classified the verified snapshot in 0.041 s. Repeating the workload for 32 rounds on a fresh disposable PostgreSQL database completed 8,192 commits, 8,192 journal classifications and 32 verified snapshots in 47.77 s with zero failed rounds. The disposable repeat database was removed. These are local synthetic measurements, with production workload and sustained soak qualification still open. Reproduce one round with `AEQUORA_TEST_POSTGRES_URL` pointing to a disposable local database and `cargo test --locked -p aequora --features postgres,stoolap,testkit --example school_erp attendance_classification_bounded_workload -- --ignored --nocapture`.
+
+Environment fingerprint for the synthetic workload: local x86_64 Intel Core i3-1115G4, 2 physical cores / 4 threads, 7.5 GiB RAM, PostgreSQL 18.7 on loopback, Rust 1.99.1 debug test profile, pool size 2, single sequential client. Concurrent build/verification tasks ran on the host; no production sizing or resource-isolation claim is made.
+
+All repository benchmarking/performance, architecture, database-neutrality and focused correctness gates passed. Hosted custody and Stoolap pairing elapsed times (429.74 s and 77.71 s) measure functional qualification including setup, with production throughput and long soak remaining external gates.
