@@ -589,6 +589,10 @@ receipt, including for purge. `ReviewedExternalGovernanceHandler` and
 
 `incident_retention_control_router` provides `/governance/v1/verify-incident-other-copies` and `incident_surface_control_router` provides `/governance/v1/verify-incident-surface`. Each accepts only an exact reviewed purge dispatch, requires an independently authorized lookup grant and verifies the returned evidence. The surface listener binds the configured surface and rejects a different requested surface before provider access. The bearer authorizer enforces the dispatch tenant; the ordinary governance execution grant is separate. `HttpGovernanceGateway` implements the matching lookup-only provider traits with bounded HTTPS requests and responses. Axum library test `retention_inventory_and_private_lookup_require_all_exact_surfaces` exercises authorization, missing and duplicate surface coverage, wrong surface and incomplete evidence (`AEQ-INV-ADMIN001`–`ADMIN009`). Physical provider qualification and deployment remain required.
 
+## External collector and preparation ingress
+
+Private `diagnostic_control_router` and `incident_preparation_control_router` register `/diagnostics/v1/collect-section` and `/governance/v1/prepare-incident-artifact` with independent `ProviderControlRequest` grants. `BearerProviderControlAuthorizer` checks the exact tenant for both. Collection bounds include policy ceiling and explicit timeout; preparation requires a `LiveIncidentArtifactPreparer`. Exact sanitized section or dispatch-bound encrypted envelope evidence is verified before response. Axum and HTTP contract tests cover untrusted inputs and mismatched evidence. Live PostgreSQL preparation checks the same durable governance and job fence used by physical custody. Deployment requires actual authenticated private listener and provider configuration (`AEQ-INV-ADMIN001`–`ADMIN009`).
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
