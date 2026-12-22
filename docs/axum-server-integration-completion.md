@@ -70,3 +70,7 @@ The initial sandboxed workspace suite could not bind its HTTP loopback listener;
 the complete permitted rerun passed. The post-refactor semantic index refresh was attempted with a
 writable temporary model cache, but was stopped at 85/537 files when GraphRAG processing became
 resource-intensive; no repository-wide index-freshness claim is made.
+
+## Private diagnostic and encrypted preparation transport
+
+`provider_control::diagnostic_control_router` binds one tenant, an explicit section set and collection-policy ceiling, with independent authenticated collection grants, request/response/concurrency and collection-time limits. It sanitizes evidence before sending the exact request-bound response. `incident_preparation_control_router` accepts only live-fenced assemblers and distinguishes preparation authorization from effect execution. `HttpDiagnosticGateway` and `HttpGovernanceGateway` match these private HTTPS endpoints. Axum and diagnostics libraries passed 26 tests; HTTP passed 8 tests. Actual private TLS listener, external collectors, and physical external custody provider integration remain deployment gates.
