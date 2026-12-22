@@ -185,6 +185,10 @@ the diagnostic/server/authority tests (`AEQ-INV-DIAG001`–`DIAG009`).
 The local physical WAL named-point restore matches incident custody and purge receipt digests and preserves the purge tombstone. The separately configured artifact database still requires its own qualified
 physical fence and receipt implementation.
 
+## Bounded tenant-local evidence collectors
+
+`aequora_diagnostics::local_evidence` supplies `DiagnosticProviderRouter`, `TenantFlightRecorder` and `TenantRuntimeInventory`. Exact section routing rejects missing or mismatched providers and duplicate registrations. The flight recorder collects structured traces and authorized structured errors, sanitizes before retention, limits age and record count, and checks tenant, time, scope and operation selectors. Current runtime inventory is explicitly registered per scope, bounded and validated. These collectors reject unsupported historical boundaries. Library tests cover tenant/scope isolation, log permissions, redaction, truncation and invalid routing. Deployment must supply actual instrumentation and qualified physical custody providers.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and application integration remaining.** Additional diagnostic
