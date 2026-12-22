@@ -235,6 +235,14 @@ pub struct UncoveredSnapshot {
     pub publication_root: Option<[u8; 32]>,
 }
 
+/// Independent page and per-snapshot resource bounds for historical coverage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnapshotClassificationPageLimits {
+    pub max_snapshots: u16,
+    pub max_entities: u32,
+    pub max_payload_bytes: u64,
+}
+
 pub(crate) fn selectors(subjects: &[DataSubjectRef]) -> Result<Vec<Vec<u8>>, StoreError> {
     if subjects.len() > 4096 {
         return Err(StoreError::permanent("subject coverage exceeds bound"));
@@ -328,11 +336,39 @@ impl SqlxPostgresBackend {
         after: Option<SnapshotId>,
         limit: u16,
     ) -> Result<ClassificationScan<UncoveredSnapshot, SnapshotId>, StoreError> {
+        self.scan_snapshot_classification_gaps_filtered(tenant, None, after, limit)
+            .await
+    }
+
+    /// Scans only one explicitly registered scope, preserving independent scan positions.
+    /// # Errors
+    /// Rejects invalid identities, bounds or source roots.
+    pub async fn scan_snapshot_classification_gaps_in_scope(
+        &self,
+        tenant: TenantId,
+        scope: SyncScopeId,
+        after: Option<SnapshotId>,
+        limit: u16,
+    ) -> Result<ClassificationScan<UncoveredSnapshot, SnapshotId>, StoreError> {
+        if tenant.as_uuid().is_nil() || scope.as_uuid().is_nil() {
+            return Err(StoreError::permanent("invalid classification scope"));
+        }
+        self.scan_snapshot_classification_gaps_filtered(tenant, Some(scope), after, limit)
+            .await
+    }
+
+    async fn scan_snapshot_classification_gaps_filtered(
+        &self,
+        tenant: TenantId,
+        scope: Option<SyncScopeId>,
+        after: Option<SnapshotId>,
+        limit: u16,
+    ) -> Result<ClassificationScan<UncoveredSnapshot, SnapshotId>, StoreError> {
         if limit == 0 || limit > 128 {
             return Err(StoreError::permanent("invalid classification scan limit"));
         }
-        let rows: Vec<(uuid::Uuid, Option<Vec<u8>>, bool)> = sqlx::query_as("SELECT s.snapshot_id,r.root,EXISTS(SELECT 1 FROM aequora_snapshot_subject_coverage c WHERE c.tenant_id=s.tenant_id AND c.snapshot_id=s.snapshot_id AND c.publication_root=r.root AND c.subjects_digest=aequora_subject_coverage_digest(c.subjects)) FROM aequora_snapshots s LEFT JOIN aequora_snapshot_publication_roots r USING(tenant_id,snapshot_id) WHERE s.tenant_id=$1 AND s.publication_status='published' AND ($2::uuid IS NULL OR s.snapshot_id>$2) ORDER BY s.snapshot_id LIMIT $3")
-            .bind(tenant.as_uuid()).bind(after.map(SnapshotId::as_uuid)).bind(i64::from(limit)).fetch_all(self.pool()).await.map_err(postgres_error)?;
+        let rows: Vec<(uuid::Uuid, Option<Vec<u8>>, bool)> = sqlx::query_as("SELECT s.snapshot_id,r.root,EXISTS(SELECT 1 FROM aequora_snapshot_subject_coverage c WHERE c.tenant_id=s.tenant_id AND c.snapshot_id=s.snapshot_id AND c.publication_root=r.root AND c.subjects_digest=aequora_subject_coverage_digest(c.subjects)) FROM aequora_snapshots s LEFT JOIN aequora_snapshot_publication_roots r USING(tenant_id,snapshot_id) WHERE s.tenant_id=$1 AND s.publication_status='published' AND ($2::uuid IS NULL OR s.snapshot_id>$2) AND ($4::uuid IS NULL OR s.scope_id=$4) ORDER BY s.snapshot_id LIMIT $3")
+            .bind(tenant.as_uuid()).bind(after.map(SnapshotId::as_uuid)).bind(i64::from(limit)).bind(scope.map(SyncScopeId::as_uuid)).fetch_all(self.pool()).await.map_err(postgres_error)?;
         let mut result = ClassificationScan {
             uncovered: Vec::new(),
             last_scanned: None,
@@ -489,6 +525,46 @@ impl SqlxPostgresBackend {
         for boundary in scan.uncovered {
             self.classify_retained_journal_event(boundary, max_payload_bytes, classifier)
                 .await?;
+        }
+        Ok(scan.last_scanned)
+    }
+
+    /// Processes one bounded page of published snapshot classification gaps.
+    /// The caller persists the scan position only after the entire page succeeds;
+    /// earlier exact coverage writes survive a retry without moving a sync cursor.
+    /// # Errors
+    /// Rejects unverified publication roots, unavailable data or incomplete classifications.
+    pub async fn classify_retained_snapshot_page(
+        &self,
+        tenant: TenantId,
+        scope: SyncScopeId,
+        after: Option<SnapshotId>,
+        limits: SnapshotClassificationPageLimits,
+        classifier: &dyn HistoricalSnapshotClassifier,
+    ) -> Result<Option<SnapshotId>, StoreError> {
+        if limits.max_entities == 0 || limits.max_payload_bytes == 0 {
+            return Err(StoreError::permanent(
+                "invalid snapshot classification bounds",
+            ));
+        }
+        let scan = self
+            .scan_snapshot_classification_gaps_in_scope(tenant, scope, after, limits.max_snapshots)
+            .await?;
+        for gap in scan.uncovered {
+            let publication_root = gap.publication_root.ok_or_else(|| {
+                StoreError::permanent("snapshot classification publication root unavailable")
+            })?;
+            self.classify_retained_snapshot(
+                SnapshotClassificationBoundary {
+                    tenant,
+                    snapshot: gap.snapshot,
+                    publication_root,
+                },
+                limits.max_entities,
+                limits.max_payload_bytes,
+                classifier,
+            )
+            .await?;
         }
         Ok(scan.last_scanned)
     }
