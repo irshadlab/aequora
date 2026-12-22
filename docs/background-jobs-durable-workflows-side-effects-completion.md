@@ -177,6 +177,10 @@ host integrations.
 
 `aequora_authority::jobs::FencedExternalJobHandler` defines record-before-effect and lookup-only recovery obligations. `aequora_server::jobs::JobWorkerPlanner::{run_one_external,run_external_worker}` uses the existing fenced claim and outcome path, with ambiguous external timeouts classified as `ProviderTransient`. `ReviewedExternalGovernanceHandler` implements this contract. `aequora_axum::worker_runtime::TokioWorkerGroup` validates owned registrations, shares execution-class capacity, stops new claims on shutdown or worker failure and drains admitted work. `job_workflow_side_effect_contracts` tests external completion, timeout and worker polling; Axum tests cover registration and capacity. Actual worker process deployment, tenant discovery and provider idempotency qualification remain host-owned.
 
+## Separately hosted encrypted preparation
+
+The reviewed external governance worker can use `HttpGovernanceGateway` as `IncidentArtifactPreparer` through the private preparation route. `PostgresFencedIncidentPreparer` checks the exact persisted live attempt, current authority, governance revision and database-time lease both before and after the assembler runs. The adapter does not publish anything. The original custody provider still validates the live fence before its physical receipt/bytes transaction. The fresh `postgres_jobs` test exercises normal preparation and the revision-race refusal. Deployed polling, provider credentials and physical external effects remain environment-owned (`AEQ-INV-JOB001`–`JOB009`).
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host configures the worker group, polling cadence and
@@ -231,3 +235,5 @@ operation handling, single job projection, provider outcome fencing, same-lease 
 lookup without auto-resend after a missing receipt, stable-key retry, and result identity replay. The same case passed
 locally on PostgreSQL 18. The adapter unit test `recurring_backlog_respects_missed_policies`
 covers all four fixed-interval backlog policies and overflow rejection.
+
+Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through migration 80 (429.74 s), including direct migrations, pooled runtime and the new live-fenced preparation adapter. Hosted Stoolap 0.5.1 lost-reply HTTP pairing passed (77.71 s). The disposable hosted database was removed. Physical external-copy proof used a fixture; live separate storage and KMS/retention provider qualification remain open. Hosted PITR remains blocked by the Neon CLI `invalid_grant` management authentication failure.
