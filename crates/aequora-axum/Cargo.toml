@@ -8,6 +8,7 @@ description.workspace = true
 repository.workspace = true
 
 [dependencies]
+aequora-diagnostics = { version = "0.1.1", path = "../aequora-diagnostics" }
 aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
 aequora-codec = { version = "0.1.1", path = "../aequora-codec", features = ["zstd", "json"] }
 aequora-observability = { version = "0.1.1", path = "../aequora-observability" }
