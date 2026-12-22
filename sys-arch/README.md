@@ -98,7 +98,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 *Reproducible diagnostics, legacy migration, threat models, change feeds, schema governance, and certification.*
 
 - **[Part 25: Diagnostics, Forensics, and Reproducible Incident Bundle Architecture](25-diagnostics-forensics-reproducible-incident-bundles.md)**  
-  Bounded tenant flight-recorder, runtime and isolated replay evidence, sanitized incident bundle export, deterministic post-mortem replay, and crash dumps. [Implementation evidence and remaining integrations](../docs/diagnostics-forensics-reproducible-incident-bundles-completion.md).
+  Bounded tenant flight-recorder, runtime, isolated replay and independently authorized external metadata evidence, sanitized incident bundle export, deterministic post-mortem replay, and crash dumps. [Implementation evidence and remaining integrations](../docs/diagnostics-forensics-reproducible-incident-bundles-completion.md).
 - **[Part 26: Legacy Application Compatibility and Incremental Adoption Architecture](26-legacy-application-compatibility-incremental-adoption.md)**  
   Dual-write bridge adapters, legacy SQL interception, shadow mode sync, and zero-downtime migration paths. [Implementation evidence and remaining integrations](../docs/legacy-application-compatibility-incremental-adoption-completion.md).
 - **[Part 27: Dedicated Security Threat Model and Abuse Resistance Architecture](27-security-threat-model-abuse-resistance.md)**  
