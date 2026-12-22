@@ -416,6 +416,149 @@ pub trait IncidentOtherCopiesVerifier: Send + Sync {
     ) -> Result<IncidentOtherCopiesEvidence, GovernanceError>;
 }
 
+/// Positive independently verified retention evidence for one configured physical surface.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IncidentSurfaceRemovalEvidence {
+    pub surface: super::StorageSurfaceId,
+    pub evidence: IncidentOtherCopiesEvidence,
+}
+
+impl IncidentSurfaceRemovalEvidence {
+    /// # Errors
+    /// Rejects evidence for another surface or dispatch.
+    pub fn verify_against(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+        surface: super::StorageSurfaceId,
+    ) -> Result<(), GovernanceError> {
+        if surface.get() == 0 || self.surface != surface {
+            return Err(GovernanceError::ExternalEffectUnverified);
+        }
+        self.evidence.verify_against(dispatch)
+    }
+}
+
+/// Exact lookup binding transmitted to a private physical-surface provider.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IncidentSurfaceRemovalRequest {
+    pub dispatch: ExternalGovernanceDispatch,
+    pub surface: super::StorageSurfaceId,
+}
+impl IncidentSurfaceRemovalRequest {
+    /// # Errors
+    /// Rejects malformed or unrelated lookup requests before provider access.
+    pub fn verify(&self) -> Result<(), GovernanceError> {
+        self.dispatch.digest()?;
+        if self.surface.get() == 0
+            || !matches!(
+                self.dispatch.work,
+                ExternalGovernanceWork::PurgeIncidentBundle(_)
+            )
+        {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        Ok(())
+    }
+}
+
+/// Lookup-only provider for a registered backup, replica, archive or key surface.
+#[async_trait]
+pub trait IncidentSurfaceRemovalVerifier: Send + Sync {
+    async fn verify_surface_removed(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+        surface: super::StorageSurfaceId,
+    ) -> Result<IncidentSurfaceRemovalEvidence, GovernanceError>;
+}
+
+/// An explicit, closed inventory of external surfaces. Construction requires
+/// exactly one verifier for every declared surface; an empty inventory cannot
+/// be used as positive evidence of removal.
+pub struct IncidentRetentionInventory {
+    verifiers: std::collections::BTreeMap<
+        super::StorageSurfaceId,
+        std::sync::Arc<dyn IncidentSurfaceRemovalVerifier>,
+    >,
+}
+
+impl IncidentRetentionInventory {
+    /// # Errors
+    /// Rejects empty, duplicate or incomplete surface inventories.
+    pub fn new(
+        required: &std::collections::BTreeSet<super::StorageSurfaceId>,
+        registrations: impl IntoIterator<
+            Item = (
+                super::StorageSurfaceId,
+                std::sync::Arc<dyn IncidentSurfaceRemovalVerifier>,
+            ),
+        >,
+    ) -> Result<Self, GovernanceError> {
+        if required.is_empty()
+            || required.len() > 256
+            || required.iter().any(|surface| surface.get() == 0)
+        {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        let mut verifiers = std::collections::BTreeMap::new();
+        for (surface, verifier) in registrations {
+            if !required.contains(&surface) || verifiers.insert(surface, verifier).is_some() {
+                return Err(GovernanceError::InvalidPurgePlan);
+            }
+        }
+        if verifiers.len() != required.len() {
+            return Err(GovernanceError::ExternalEffectUnverified);
+        }
+        Ok(Self { verifiers })
+    }
+
+    /// Retrieves exact, canonical-order evidence for every registered surface.
+    /// # Errors
+    /// Rejects unrelated, duplicate, incomplete or unavailable evidence.
+    pub async fn verify_coverage(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<Vec<IncidentSurfaceRemovalEvidence>, GovernanceError> {
+        dispatch.digest()?;
+        if !matches!(
+            dispatch.work,
+            ExternalGovernanceWork::PurgeIncidentBundle(_)
+        ) {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        let mut evidence = Vec::with_capacity(self.verifiers.len());
+        for (surface, verifier) in &self.verifiers {
+            let receipt = verifier.verify_surface_removed(dispatch, *surface).await?;
+            receipt.verify_against(dispatch, *surface)?;
+            evidence.push(receipt);
+        }
+        Ok(evidence)
+    }
+}
+
+#[async_trait]
+impl IncidentOtherCopiesVerifier for IncidentRetentionInventory {
+    async fn verify_removed(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<IncidentOtherCopiesEvidence, GovernanceError> {
+        let ExternalGovernanceWork::PurgeIncidentBundle(request) = dispatch.work else {
+            return Err(GovernanceError::InvalidPurgePlan);
+        };
+        let coverage = self.verify_coverage(dispatch).await?;
+        let digest = blake3::hash(&postcard::to_stdvec(&(
+            "aequora.incident.retention.inventory.v1",
+            &coverage,
+        ))?)
+        .into();
+        Ok(IncidentOtherCopiesEvidence {
+            request,
+            dispatch_digest: dispatch.digest()?,
+            remaining_other_registered_copies: 0,
+            verification_digest: digest,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ExternalGovernanceWork {
     DestroyKey(KeyDestructionRequest),
