@@ -58,11 +58,11 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 - **[Part 13: Data Provenance, Auditability, and Explainability Architecture](13-data-provenance-auditability-explainability.md)**  
   Tamper-evident audit logs, cryptographic signatures, historical state explainability, and actor attribution.
 - **[Part 14: Data Governance, Retention, Legal Hold, Erasure, and Lifecycle Architecture](14-data-governance-retention-erasure.md)**  
-  GDPR/CCPA right-to-be-forgotten erasure cascades, legal hold fences, tombstone expiration, and data classification. [Implementation evidence and remaining integrations](../docs/data-governance-retention-erasure-completion.md).
+  GDPR/CCPA right-to-be-forgotten erasure cascades, legal hold fences, tombstone expiration, and typed tenant/scope/entity historical classification. [Implementation evidence and remaining integrations](../docs/data-governance-retention-erasure-completion.md).
 - **[Part 15: Cryptographic Integrity, Key Management, Signed Artifacts, and E2E Payload Protection](15-cryptographic-integrity-key-management-e2e.md)**  
   Zero-knowledge payload encryption, envelope encryption, asymmetric key rotation, and signed transaction envelopes. [Implementation evidence and remaining integrations](../docs/cryptographic-integrity-key-management-e2e-completion.md).
 - **[Part 16: Authority Failover, Timeline Epochs, Fork Detection, and Disaster Promotion](16-authority-failover-timeline-epochs-fork-detection.md)**  
-  Authoritative epoch transitions, split-brain fork prevention, and reviewed normal/forced promotion dispatch, durable control-plane receipts for physical fencing, candidate verification and routing. [Implementation evidence and remaining integrations](../docs/authority-failover-timeline-epochs-fork-detection-completion.md).
+  Authoritative epoch transitions, split-brain fork prevention, and reviewed normal/forced promotion dispatch, durable control-plane receipts and private provider ingress for physical fencing, candidate verification and routing. [Implementation evidence and remaining integrations](../docs/authority-failover-timeline-epochs-fork-detection-completion.md).
 
 ---
 
@@ -98,7 +98,7 @@ and remaining work. Specification checklists describe acceptance criteria. The r
 *Reproducible diagnostics, legacy migration, threat models, change feeds, schema governance, and certification.*
 
 - **[Part 25: Diagnostics, Forensics, and Reproducible Incident Bundle Architecture](25-diagnostics-forensics-reproducible-incident-bundles.md)**  
-  Flight-recorder telemetry, sanitized incident bundle export, deterministic post-mortem replay, and crash dumps. [Implementation evidence and remaining integrations](../docs/diagnostics-forensics-reproducible-incident-bundles-completion.md).
+  Bounded tenant flight-recorder and runtime evidence, sanitized incident bundle export, deterministic post-mortem replay, and crash dumps. [Implementation evidence and remaining integrations](../docs/diagnostics-forensics-reproducible-incident-bundles-completion.md).
 - **[Part 26: Legacy Application Compatibility and Incremental Adoption Architecture](26-legacy-application-compatibility-incremental-adoption.md)**  
   Dual-write bridge adapters, legacy SQL interception, shadow mode sync, and zero-downtime migration paths.
 - **[Part 27: Dedicated Security Threat Model and Abuse Resistance Architecture](27-security-threat-model-abuse-resistance.md)**  
