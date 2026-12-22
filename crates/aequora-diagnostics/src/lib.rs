@@ -564,6 +564,54 @@ impl DiagnosticRequest {
     }
 }
 
+/// Metadata-only request to one independently authorized external collector.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RemoteDiagnosticRequest {
+    pub request: DiagnosticRequest,
+    pub section: DiagnosticSectionId,
+}
+impl RemoteDiagnosticRequest {
+    /// # Errors
+    /// Rejects incomplete identities, unauthorized inclusion or invalid limits.
+    pub fn verify(&self) -> Result<(), DiagnosticError> {
+        self.request.validate(true)?;
+        if self.request.tenant_id.as_uuid().is_nil()
+            || self.request.incident_id.as_uuid().is_nil()
+            || !self.request.requested_sections.contains(&self.section)
+            || self.request.policy.include_payloads.is_included()
+            || self.request.policy.include_audit_values.is_included()
+            || (self.section == DiagnosticSectionId::Logs
+                && !self.request.policy.include_logs.is_included())
+        {
+            return Err(DiagnosticError::InvalidManifest);
+        }
+        Ok(())
+    }
+}
+
+/// A collector result echoes the exact authorized request, including policy and boundary.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RemoteDiagnosticResponse {
+    pub query: RemoteDiagnosticRequest,
+    pub evidence: DiagnosticSection,
+}
+impl RemoteDiagnosticResponse {
+    /// # Errors
+    /// Rejects mismatched section or identity and unsanitized evidence.
+    pub fn verify_against(&self, query: &RemoteDiagnosticRequest) -> Result<(), DiagnosticError> {
+        query.verify()?;
+        if &self.query != query || self.evidence.id != query.section {
+            return Err(DiagnosticError::PlanDigestMismatch);
+        }
+        if DefaultDiagnosticSanitizer.sanitize(self.evidence.clone(), &query.request.policy)?
+            != self.evidence
+        {
+            return Err(DiagnosticError::InvalidManifest);
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 pub trait DiagnosticProvider: Send + Sync {
     async fn diagnostics(
