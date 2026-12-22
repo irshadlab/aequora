@@ -246,6 +246,7 @@ impl IncidentBundleCustodyReceipt {
 
 /// Protected bytes and manifest evidence supplied by an authenticated incident assembler.
 /// The physical provider independently validates the envelope and the live dispatch.
+#[derive(Serialize, Deserialize)]
 pub struct PreparedIncidentArtifact {
     pub request: IncidentBundleCustodyRequest,
     pub bytes: Vec<u8>,
@@ -325,6 +326,36 @@ pub trait IncidentArtifactPreparer: Send + Sync {
         &self,
         dispatch: &ExternalGovernanceDispatch,
     ) -> Result<PreparedIncidentArtifact, GovernanceError>;
+}
+
+/// An incident assembler that checks the persisted live authority and worker
+/// fence before and after preparation. No physical publication is authorized.
+pub trait LiveIncidentArtifactPreparer: IncidentArtifactPreparer {}
+
+/// Protected preparation response, bound to the exact persisted attempt.
+#[derive(Serialize, Deserialize)]
+pub struct RemoteIncidentPreparation {
+    pub dispatch_digest: [u8; 32],
+    pub artifact: PreparedIncidentArtifact,
+}
+impl RemoteIncidentPreparation {
+    /// # Errors
+    /// Rejects unrelated dispatches and malformed protected envelopes. This only
+    /// validates preparation; the physical provider still owns effect fencing.
+    pub fn verify_against(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<(), GovernanceError> {
+        let ExternalGovernanceWork::CreateIncidentBundle(request) = &dispatch.work else {
+            return Err(GovernanceError::InvalidPurgePlan);
+        };
+        if self.dispatch_digest != dispatch.digest()? {
+            return Err(GovernanceError::DigestMismatch);
+        }
+        self.artifact
+            .custody_evidence(request, request.requested_at_unix_ms)?;
+        Ok(())
+    }
 }
 
 /// Reviewed expiry purge of the immutable object from one exact completed custody receipt.
