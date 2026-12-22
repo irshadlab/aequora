@@ -6,9 +6,13 @@ use aequora_authority::{
     governance::{
         ExternalGovernanceDispatch, ExternalGovernanceProvider, ExternalGovernanceWork,
         IncidentOtherCopiesVerifier, IncidentSurfaceRemovalRequest, IncidentSurfaceRemovalVerifier,
-        StorageSurfaceId,
+        LiveIncidentArtifactPreparer, RemoteIncidentPreparation, StorageSurfaceId,
     },
     promotion_control::{PromotionApproval, PromotionControlProvider, TrafficSwitchRequest},
+};
+use aequora_diagnostics::{
+    DefaultDiagnosticSanitizer, DiagnosticProvider, DiagnosticSanitizer, DiagnosticSectionId,
+    RemoteDiagnosticRequest, RemoteDiagnosticResponse,
 };
 use async_trait::async_trait;
 use axum::{
@@ -38,6 +42,8 @@ pub enum ProviderControlRequest<'a> {
     FenceWriter(&'a PromotionApproval),
     VerifyCandidate(&'a PromotionOutcome),
     SwitchTraffic(&'a TrafficSwitchRequest),
+    CollectDiagnostic(&'a RemoteDiagnosticRequest),
+    PrepareIncidentArtifact(&'a ExternalGovernanceDispatch),
 }
 
 /// Deployment authentication and authorization for the private provider plane.
@@ -136,8 +142,10 @@ impl ProviderControlAuthorizer for BearerProviderControlAuthorizer {
         let tenant = match request {
             ProviderControlRequest::ExecuteGovernance(dispatch)
             | ProviderControlRequest::LookupGovernance(dispatch)
-            | ProviderControlRequest::VerifyIncidentOtherCopies(dispatch) => Some(dispatch.tenant),
+            | ProviderControlRequest::VerifyIncidentOtherCopies(dispatch)
+            | ProviderControlRequest::PrepareIncidentArtifact(dispatch) => Some(dispatch.tenant),
             ProviderControlRequest::VerifyIncidentSurface(request) => Some(request.dispatch.tenant),
+            ProviderControlRequest::CollectDiagnostic(query) => Some(query.request.tenant_id),
             _ => None,
         };
         if principal
@@ -164,8 +172,19 @@ pub struct ProviderControlConfig {
 }
 
 #[derive(Clone)]
+struct DiagnosticControl {
+    tenant: aequora_types::TenantId,
+    sections: std::collections::BTreeSet<DiagnosticSectionId>,
+    provider: Arc<dyn DiagnosticProvider>,
+    collection_timeout: Duration,
+    ceiling: aequora_diagnostics::DiagnosticPolicy,
+}
+
+#[derive(Clone)]
 struct ControlState {
     governance: Option<Arc<dyn ExternalGovernanceProvider>>,
+    diagnostic: Option<DiagnosticControl>,
+    artifact_preparer: Option<(Arc<dyn LiveIncidentArtifactPreparer>, Duration)>,
     retention: Option<Arc<dyn IncidentOtherCopiesVerifier>>,
     surface: Option<(StorageSurfaceId, Arc<dyn IncidentSurfaceRemovalVerifier>)>,
     promotion: Option<Arc<dyn PromotionControlProvider>>,
@@ -189,6 +208,8 @@ impl ControlState {
         }
         Ok(Self {
             governance: None,
+            diagnostic: None,
+            artifact_preparer: None,
             retention: None,
             surface: None,
             promotion: None,
@@ -256,6 +277,151 @@ impl ControlState {
         )
             .into_response())
     }
+}
+
+/// Private bounded metadata collection, restricted to one tenant and an explicit section set.
+/// # Errors
+/// Rejects missing identities, sections or resource limits.
+pub fn diagnostic_control_router(
+    tenant: aequora_types::TenantId,
+    sections: std::collections::BTreeSet<DiagnosticSectionId>,
+    provider: Arc<dyn DiagnosticProvider>,
+    authorizer: Arc<dyn ProviderControlAuthorizer>,
+    config: ProviderControlConfig,
+    collection_timeout: Duration,
+    ceiling: aequora_diagnostics::DiagnosticPolicy,
+) -> Result<Router, StatusCode> {
+    if tenant.as_uuid().is_nil()
+        || sections.is_empty()
+        || collection_timeout.is_zero()
+        || ceiling.validate(true).is_err()
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut state = ControlState::new(config, authorizer)?;
+    state.diagnostic = Some(DiagnosticControl {
+        tenant,
+        sections,
+        provider,
+        collection_timeout,
+        ceiling,
+    });
+    Ok(Router::new()
+        .route("/diagnostics/v1/collect-section", post(collect_diagnostic))
+        .with_state(state))
+}
+
+async fn collect_diagnostic(
+    State(state): State<ControlState>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let (headers, body, _permit) = state.read(request).await?;
+    let query: RemoteDiagnosticRequest =
+        aequora_codec::from_json(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    query.verify().map_err(|_| StatusCode::BAD_REQUEST)?;
+    let provider = state
+        .diagnostic
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if provider.tenant != query.request.tenant_id || !provider.sections.contains(&query.section) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let policy = &query.request.policy;
+    let ceiling = &provider.ceiling;
+    if policy.max_bytes > ceiling.max_bytes
+        || policy.max_records_per_section > ceiling.max_records_per_section
+        || policy.max_time_window_ms > ceiling.max_time_window_ms
+        || policy.max_files > ceiling.max_files
+        || policy.max_archive_depth > ceiling.max_archive_depth
+        || (policy.include_logs.is_included() && !ceiling.include_logs.is_included())
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state
+        .authorize(&headers, ProviderControlRequest::CollectDiagnostic(&query))
+        .await?;
+    let section = timeout(
+        provider.collection_timeout,
+        provider.provider.diagnostics(&query.request, query.section),
+    )
+    .await
+    .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let evidence = DefaultDiagnosticSanitizer
+        .sanitize(section, &query.request.policy)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let response = RemoteDiagnosticResponse {
+        query: query.clone(),
+        evidence,
+    };
+    response
+        .verify_against(&query)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let json = aequora_codec::to_json(&response).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if json.len() as u64 > query.request.policy.max_bytes {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    state.response(Ok(json))
+}
+
+/// Private preparation-only endpoint. The assembler must enforce live dispatch
+/// checks; the returned encrypted artifact confers no publication authority.
+/// # Errors
+/// Rejects invalid request bounds or preparation timeout.
+pub fn incident_preparation_control_router(
+    preparer: Arc<dyn LiveIncidentArtifactPreparer>,
+    authorizer: Arc<dyn ProviderControlAuthorizer>,
+    config: ProviderControlConfig,
+    preparation_timeout: Duration,
+) -> Result<Router, StatusCode> {
+    if preparation_timeout.is_zero() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut state = ControlState::new(config, authorizer)?;
+    state.artifact_preparer = Some((preparer, preparation_timeout));
+    Ok(Router::new()
+        .route(
+            "/governance/v1/prepare-incident-artifact",
+            post(prepare_incident_artifact),
+        )
+        .with_state(state))
+}
+async fn prepare_incident_artifact(
+    State(state): State<ControlState>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let (headers, body, _permit) = state.read(request).await?;
+    let dispatch: ExternalGovernanceDispatch =
+        aequora_codec::from_json(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let digest = dispatch.digest().map_err(|_| StatusCode::BAD_REQUEST)?;
+    if !matches!(
+        dispatch.work,
+        ExternalGovernanceWork::CreateIncidentBundle(_)
+    ) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state
+        .authorize(
+            &headers,
+            ProviderControlRequest::PrepareIncidentArtifact(&dispatch),
+        )
+        .await?;
+    let (preparer, deadline) = state
+        .artifact_preparer
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let artifact = timeout(*deadline, preparer.prepare(&dispatch))
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let response = RemoteIncidentPreparation {
+        dispatch_digest: digest,
+        artifact,
+    };
+    response
+        .verify_against(&dispatch)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    state.response(aequora_codec::to_json(&response))
 }
 
 /// Mount only on a deployment-authenticated private HTTPS listener. The registered
@@ -619,6 +785,118 @@ mod tests {
         }
     }
 
+    struct DiagnosticFixture(AtomicUsize);
+    #[async_trait]
+    impl DiagnosticProvider for DiagnosticFixture {
+        async fn diagnostics(
+            &self,
+            _: &aequora_diagnostics::DiagnosticRequest,
+            id: DiagnosticSectionId,
+        ) -> Result<aequora_diagnostics::DiagnosticSection, aequora_diagnostics::DiagnosticError>
+        {
+            use aequora_diagnostics::{
+                ClassifiedValue, DataClassification, DiagnosticRecord, DiagnosticSection,
+                DiagnosticValue, EvidenceConfidence,
+            };
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(DiagnosticSection {
+                id,
+                schema_version: 1,
+                confidence: EvidenceConfidence::Derived,
+                truncated_records: 0,
+                records: vec![DiagnosticRecord {
+                    kind: "fixture".into(),
+                    confidence: EvidenceConfidence::Derived,
+                    fields: [(
+                        "secret".into(),
+                        ClassifiedValue {
+                            classification: DataClassification::Secret,
+                            value: DiagnosticValue::Text("secret fixture".into()),
+                        },
+                    )]
+                    .into(),
+                }],
+            })
+        }
+    }
+    #[tokio::test]
+    async fn remote_diagnostic_route_binds_tenant_section_policy_and_sanitizes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use aequora_diagnostics::{
+            DataInclusion, DiagnosticPolicy, DiagnosticRequest, DiagnosticSelector,
+            DiagnosticValue, IncidentId,
+        };
+        let tenant = TenantId::new();
+        let provider = Arc::new(DiagnosticFixture(AtomicUsize::new(0)));
+        let router = diagnostic_control_router(
+            tenant,
+            [DiagnosticSectionId::Trace].into(),
+            provider.clone(),
+            Arc::new(Authorizer),
+            config(),
+            Duration::from_secs(1),
+            DiagnosticPolicy::support_minimal(),
+        )
+        .map_err(|s| s.to_string())?;
+        let query = RemoteDiagnosticRequest {
+            request: DiagnosticRequest {
+                tenant_id: tenant,
+                incident_id: IncidentId::new(),
+                selectors: vec![DiagnosticSelector::Operation(OperationId::new())],
+                requested_sections: [DiagnosticSectionId::Trace].into(),
+                boundary: None,
+                policy: DiagnosticPolicy::support_minimal(),
+            },
+            section: DiagnosticSectionId::Trace,
+        };
+        let path = "/diagnostics/v1/collect-section";
+        assert_eq!(
+            post_json(&router, path, aequora_codec::to_json(&query)?, false)
+                .await?
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let mut foreign = query.clone();
+        foreign.request.tenant_id = TenantId::new();
+        assert_eq!(
+            post_json(&router, path, aequora_codec::to_json(&foreign)?, true)
+                .await?
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let mut unsafe_query = query.clone();
+        unsafe_query.request.policy.include_payloads = DataInclusion::Included;
+        assert_eq!(
+            post_json(&router, path, aequora_codec::to_json(&unsafe_query)?, true)
+                .await?
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut over_limit = query.clone();
+        over_limit.request.policy.max_records_per_section += 1;
+        assert_eq!(
+            post_json(&router, path, aequora_codec::to_json(&over_limit)?, true)
+                .await?
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+        let response = post_json(&router, path, aequora_codec::to_json(&query)?, true).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+        let bytes = to_bytes(response.into_body(), 8192).await?;
+        let result: RemoteDiagnosticResponse =
+            aequora_codec::from_json(std::str::from_utf8(&bytes)?)?;
+        result.verify_against(&query)?;
+        assert!(result.verify_against(&foreign).is_err());
+        assert_eq!(
+            result.evidence.records[0].fields["secret"].value,
+            DiagnosticValue::Redacted
+        );
+        assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
     #[derive(Default)]
     struct GovernanceFixture {
         executions: AtomicUsize,
@@ -872,6 +1150,73 @@ mod tests {
         );
         Ok(())
     }
+    struct PreparationFixture(AtomicUsize);
+    #[async_trait]
+    impl aequora_authority::governance::IncidentArtifactPreparer for PreparationFixture {
+        async fn prepare(
+            &self,
+            dispatch: &ExternalGovernanceDispatch,
+        ) -> Result<aequora_authority::governance::PreparedIncidentArtifact, GovernanceError>
+        {
+            use aequora_authority::governance::PreparedIncidentArtifact;
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let ExternalGovernanceWork::CreateIncidentBundle(request) = &dispatch.work else {
+                return Err(GovernanceError::InvalidPurgePlan);
+            };
+            let bytes = aequora_codec::encode_artifact_payload(
+                &(
+                    1_u16,
+                    vec![1_u8, 2, 3],
+                    [8_u8; 32],
+                    "fixture-key",
+                    Option::<String>::None,
+                    Option::<Vec<u8>>::None,
+                ),
+                request.max_bytes,
+            )
+            .map_err(|_| GovernanceError::InvalidPurgePlan)?;
+            Ok(PreparedIncidentArtifact {
+                request: (**request).clone(),
+                bytes,
+                manifest_digest: [2; 32],
+                sanitization_digest: [3; 32],
+            })
+        }
+    }
+    impl LiveIncidentArtifactPreparer for PreparationFixture {}
+
+    async fn verify_preparation_route(
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let source = Arc::new(PreparationFixture(AtomicUsize::new(0)));
+        let router = incident_preparation_control_router(
+            source.clone(),
+            Arc::new(Authorizer),
+            config(),
+            Duration::from_secs(1),
+        )
+        .map_err(|s| s.to_string())?;
+        let path = "/governance/v1/prepare-incident-artifact";
+        let payload = aequora_codec::to_json(dispatch)?;
+        assert_eq!(
+            post_json(&router, path, payload.clone(), false)
+                .await?
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(source.0.load(Ordering::SeqCst), 0);
+        let response = post_json(&router, path, payload, true).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 8192).await?;
+        let prepared: RemoteIncidentPreparation =
+            aequora_codec::from_json(std::str::from_utf8(&bytes)?)?;
+        prepared.verify_against(dispatch)?;
+        let mut unrelated = dispatch.clone();
+        unrelated.action_digest = [9; 32];
+        assert!(prepared.verify_against(&unrelated).is_err());
+        assert_eq!(source.0.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn governance_control_authenticates_bounds_and_separates_lookup_from_execution()
@@ -912,6 +1257,7 @@ mod tests {
             },
             work: ExternalGovernanceWork::CreateIncidentBundle(Box::new(request)),
         };
+        verify_preparation_route(&dispatch).await?;
         let payload = aequora_codec::to_json(&dispatch)?;
         assert_eq!(
             post_json(
