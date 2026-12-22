@@ -581,11 +581,15 @@ receipt together. The completion verifier requires the actual local durable
 receipt, including for purge. `ReviewedExternalGovernanceHandler` and
 `ReviewedDomainErasureHandler` integrate these jobs with the normal runtime.
 
+## Private provider control-plane ingress
+
+`aequora_axum::provider_control` supplies private governance and promotion routers matching the existing HTTP gateways. The two governance routes separately authorize execute and lookup. The three promotion routes authorize fence, candidate verification and traffic switch independently, validate approved promotion identity and receipt consistency, and reject an invalid candidate or non-serving primary. `BearerProviderControlAuthorizer` delegates credential verification and exact grants to the host, checks tenant scope, requires a global promotion principal and rejects ambiguous headers. `ProviderControlConfig` bounds body size, response size, request-body time and concurrency. The Axum library suite verifies denial, malformed and oversized input, distinct lookup authority, receipt and candidate validation, and valid dispatch. Deployment must configure private listener, credential verifier, grant policy and physically fenced providers.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** An application still supplies the identity provider or mTLS verifier, concrete RBAC
-or ABAC mapping, subsystem executors, private listener and network
-policy, optional Axum JSON routes/OpenAPI, CSRF/CORS middleware, telemetry/alerts, and CLI transport
+or ABAC mapping, subsystem executors, private listener configuration and network
+policy, remaining Axum JSON routes/OpenAPI, CSRF/CORS middleware, telemetry/alerts, and CLI transport
 credentials. Those choices are intentionally outside a database-neutral library and must satisfy
 the fail-closed contracts before mutating endpoints are enabled.
 Hosts compose the PostgreSQL store as both store and audit sink and invoke the synchronous
