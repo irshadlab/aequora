@@ -3,7 +3,11 @@
 //! physical effect fence. This router is independent of the public sync router.
 use aequora_authority::{
     AuthorityRole, AuthorityRuntimeMode, PromotionOutcome,
-    governance::{ExternalGovernanceDispatch, ExternalGovernanceProvider},
+    governance::{
+        ExternalGovernanceDispatch, ExternalGovernanceProvider, ExternalGovernanceWork,
+        IncidentOtherCopiesVerifier, IncidentSurfaceRemovalRequest, IncidentSurfaceRemovalVerifier,
+        StorageSurfaceId,
+    },
     promotion_control::{PromotionApproval, PromotionControlProvider, TrafficSwitchRequest},
 };
 use async_trait::async_trait;
@@ -29,6 +33,8 @@ use tokio::{
 pub enum ProviderControlRequest<'a> {
     ExecuteGovernance(&'a ExternalGovernanceDispatch),
     LookupGovernance(&'a ExternalGovernanceDispatch),
+    VerifyIncidentOtherCopies(&'a ExternalGovernanceDispatch),
+    VerifyIncidentSurface(&'a IncidentSurfaceRemovalRequest),
     FenceWriter(&'a PromotionApproval),
     VerifyCandidate(&'a PromotionOutcome),
     SwitchTraffic(&'a TrafficSwitchRequest),
@@ -129,7 +135,9 @@ impl ProviderControlAuthorizer for BearerProviderControlAuthorizer {
         }
         let tenant = match request {
             ProviderControlRequest::ExecuteGovernance(dispatch)
-            | ProviderControlRequest::LookupGovernance(dispatch) => Some(dispatch.tenant),
+            | ProviderControlRequest::LookupGovernance(dispatch)
+            | ProviderControlRequest::VerifyIncidentOtherCopies(dispatch) => Some(dispatch.tenant),
+            ProviderControlRequest::VerifyIncidentSurface(request) => Some(request.dispatch.tenant),
             _ => None,
         };
         if principal
@@ -158,6 +166,8 @@ pub struct ProviderControlConfig {
 #[derive(Clone)]
 struct ControlState {
     governance: Option<Arc<dyn ExternalGovernanceProvider>>,
+    retention: Option<Arc<dyn IncidentOtherCopiesVerifier>>,
+    surface: Option<(StorageSurfaceId, Arc<dyn IncidentSurfaceRemovalVerifier>)>,
     promotion: Option<Arc<dyn PromotionControlProvider>>,
     authorizer: Arc<dyn ProviderControlAuthorizer>,
     config: ProviderControlConfig,
@@ -179,6 +189,8 @@ impl ControlState {
         }
         Ok(Self {
             governance: None,
+            retention: None,
+            surface: None,
             promotion: None,
             authorizer,
             config,
@@ -261,6 +273,112 @@ pub fn governance_control_router(
         .route("/governance/v1/execute-fenced", post(execute_governance))
         .route("/governance/v1/lookup-fenced", post(lookup_governance))
         .with_state(state))
+}
+
+/// Private lookup-only retention evidence route. It grants no execution authority.
+/// # Errors
+/// Rejects invalid request bounds.
+pub fn incident_retention_control_router(
+    verifier: Arc<dyn IncidentOtherCopiesVerifier>,
+    authorizer: Arc<dyn ProviderControlAuthorizer>,
+    config: ProviderControlConfig,
+) -> Result<Router, StatusCode> {
+    let mut state = ControlState::new(config, authorizer)?;
+    state.retention = Some(verifier);
+    Ok(Router::new()
+        .route(
+            "/governance/v1/verify-incident-other-copies",
+            post(verify_incident_other_copies),
+        )
+        .with_state(state))
+}
+
+async fn verify_incident_other_copies(
+    State(state): State<ControlState>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let (headers, body, _permit) = state.read(request).await?;
+    let dispatch: ExternalGovernanceDispatch =
+        aequora_codec::from_json(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    dispatch.digest().map_err(|_| StatusCode::BAD_REQUEST)?;
+    if !matches!(
+        dispatch.work,
+        ExternalGovernanceWork::PurgeIncidentBundle(_)
+    ) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state
+        .authorize(
+            &headers,
+            ProviderControlRequest::VerifyIncidentOtherCopies(&dispatch),
+        )
+        .await?;
+    let verifier = state
+        .retention
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let evidence = verifier
+        .verify_removed(&dispatch)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    evidence
+        .verify_against(&dispatch)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    state.response(aequora_codec::to_json(&evidence))
+}
+
+/// Private deployment-bound surface lookup. A credential for one provider cannot
+/// select another surface through this listener.
+/// # Errors
+/// Rejects invalid surface identity or request bounds.
+pub fn incident_surface_control_router(
+    surface: StorageSurfaceId,
+    verifier: Arc<dyn IncidentSurfaceRemovalVerifier>,
+    authorizer: Arc<dyn ProviderControlAuthorizer>,
+    config: ProviderControlConfig,
+) -> Result<Router, StatusCode> {
+    if surface.get() == 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut state = ControlState::new(config, authorizer)?;
+    state.surface = Some((surface, verifier));
+    Ok(Router::new()
+        .route(
+            "/governance/v1/verify-incident-surface",
+            post(verify_incident_surface),
+        )
+        .with_state(state))
+}
+
+async fn verify_incident_surface(
+    State(state): State<ControlState>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let (headers, body, _permit) = state.read(request).await?;
+    let request: IncidentSurfaceRemovalRequest =
+        aequora_codec::from_json(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    request.verify().map_err(|_| StatusCode::BAD_REQUEST)?;
+    let (surface, verifier) = state
+        .surface
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if request.surface != *surface {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    state
+        .authorize(
+            &headers,
+            ProviderControlRequest::VerifyIncidentSurface(&request),
+        )
+        .await?;
+    let evidence = verifier
+        .verify_surface_removed(&request.dispatch, *surface)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    evidence
+        .verify_against(&request.dispatch, *surface)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    state.response(aequora_codec::to_json(&evidence))
 }
 
 /// Mount only on a deployment-authenticated private HTTPS listener. The registered
@@ -579,6 +697,180 @@ mod tests {
             )
             .body(Body::from(payload))?;
         Ok(router.clone().oneshot(request).await?)
+    }
+    struct SurfaceFixture {
+        calls: AtomicUsize,
+        wrong_surface: std::sync::atomic::AtomicBool,
+        remaining: std::sync::atomic::AtomicBool,
+    }
+    #[async_trait]
+    impl aequora_authority::governance::IncidentSurfaceRemovalVerifier for SurfaceFixture {
+        async fn verify_surface_removed(
+            &self,
+            dispatch: &ExternalGovernanceDispatch,
+            surface: aequora_authority::governance::StorageSurfaceId,
+        ) -> Result<aequora_authority::governance::IncidentSurfaceRemovalEvidence, GovernanceError>
+        {
+            use aequora_authority::governance::{
+                IncidentOtherCopiesEvidence, IncidentSurfaceRemovalEvidence, StorageSurfaceId,
+            };
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let ExternalGovernanceWork::PurgeIncidentBundle(request) = dispatch.work else {
+                return Err(GovernanceError::InvalidPurgePlan);
+            };
+            Ok(IncidentSurfaceRemovalEvidence {
+                surface: if self.wrong_surface.load(Ordering::SeqCst) {
+                    StorageSurfaceId::new(99)?
+                } else {
+                    surface
+                },
+                evidence: IncidentOtherCopiesEvidence {
+                    request,
+                    dispatch_digest: dispatch.digest()?,
+                    remaining_other_registered_copies: u32::from(
+                        self.remaining.load(Ordering::SeqCst),
+                    ),
+                    verification_digest: [7; 32],
+                },
+            })
+        }
+    }
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn retention_inventory_and_private_lookup_require_all_exact_surfaces()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use aequora_authority::governance::{
+            IncidentBundlePurgeRequest, IncidentRetentionInventory, IncidentSurfaceRemovalVerifier,
+            StorageSurfaceId,
+        };
+        let operation = AdminOperationId::new();
+        let tenant = TenantId::new();
+        let dispatch = ExternalGovernanceDispatch {
+            operation_id: operation,
+            tenant,
+            stage_digest: [1; 32],
+            action_digest: [2; 32],
+            governance_revision: 1,
+            lease: JobLease {
+                job_id: JobId::from_uuid(operation.as_uuid()),
+                worker_id: WorkerId::new(),
+                fencing_token: FencingToken::INITIAL,
+                expires_at_unix_ms: 100,
+            },
+            work: ExternalGovernanceWork::PurgeIncidentBundle(IncidentBundlePurgeRequest {
+                tenant_id: tenant,
+                custody_operation_id: AdminOperationId::new(),
+                bundle_id: OperationId::new().as_uuid(),
+                object_digest: [3; 32],
+                custody_receipt_digest: [4; 32],
+                expires_at_unix_ms: 10,
+            }),
+        };
+        let first = StorageSurfaceId::new(1)?;
+        let second = StorageSurfaceId::new(2)?;
+        let fixture = Arc::new(SurfaceFixture {
+            calls: AtomicUsize::new(0),
+            wrong_surface: false.into(),
+            remaining: false.into(),
+        });
+        let verifier: Arc<dyn IncidentSurfaceRemovalVerifier> = fixture.clone();
+        let required = [first, second].into();
+        assert!(IncidentRetentionInventory::new(&required, [(first, verifier.clone())]).is_err());
+        assert!(
+            IncidentRetentionInventory::new(
+                &required,
+                [(first, verifier.clone()), (first, verifier.clone())]
+            )
+            .is_err()
+        );
+        let inventory = Arc::new(IncidentRetentionInventory::new(
+            &required,
+            [(second, verifier.clone()), (first, verifier)],
+        )?);
+        let coverage = inventory.verify_coverage(&dispatch).await?;
+        assert_eq!(
+            coverage
+                .iter()
+                .map(|receipt| receipt.surface)
+                .collect::<Vec<_>>(),
+            vec![first, second]
+        );
+        let evidence = inventory.verify_removed(&dispatch).await?;
+        assert_eq!(inventory.verify_removed(&dispatch).await?, evidence);
+        let router = incident_retention_control_router(inventory, Arc::new(Authorizer), config())
+            .map_err(|status| status.to_string())?;
+        let path = "/governance/v1/verify-incident-other-copies";
+        let payload = aequora_codec::to_json(&dispatch)?;
+        let calls = fixture.calls.load(Ordering::SeqCst);
+        assert_eq!(
+            post_json(&router, path, payload.clone(), false)
+                .await?
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(
+            post_json(&router, path, payload.clone(), true)
+                .await?
+                .status(),
+            StatusCode::OK
+        );
+        fixture.wrong_surface.store(true, Ordering::SeqCst);
+        assert_eq!(
+            post_json(&router, path, payload.clone(), true)
+                .await?
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        fixture.wrong_surface.store(false, Ordering::SeqCst);
+        fixture.remaining.store(true, Ordering::SeqCst);
+        assert_eq!(
+            post_json(&router, path, payload, true).await?.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        fixture.remaining.store(false, Ordering::SeqCst);
+        let surface_router =
+            incident_surface_control_router(first, fixture.clone(), Arc::new(Authorizer), config())
+                .map_err(|status| status.to_string())?;
+        let path = "/governance/v1/verify-incident-surface";
+        let wrong = IncidentSurfaceRemovalRequest {
+            dispatch: dispatch.clone(),
+            surface: second,
+        };
+        let calls = fixture.calls.load(Ordering::SeqCst);
+        assert_eq!(
+            post_json(&surface_router, path, aequora_codec::to_json(&wrong)?, true)
+                .await?
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), calls);
+        let right = IncidentSurfaceRemovalRequest {
+            dispatch,
+            surface: first,
+        };
+        let payload = aequora_codec::to_json(&right)?;
+        assert_eq!(
+            post_json(&surface_router, path, payload.clone(), false)
+                .await?
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(
+            post_json(&surface_router, path, payload.clone(), true)
+                .await?
+                .status(),
+            StatusCode::OK
+        );
+        fixture.wrong_surface.store(true, Ordering::SeqCst);
+        assert_eq!(
+            post_json(&surface_router, path, payload, true)
+                .await?
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        Ok(())
     }
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
