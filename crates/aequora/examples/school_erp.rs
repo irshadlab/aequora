@@ -33,6 +33,92 @@ impl DomainOperation for MarkAttendance {
     const CURRENT_SCHEMA: u16 = 1;
 }
 
+// The attendance example's canonical state has exactly two subject-bearing
+// fields. A different schema, malformed payload or tombstone cannot establish
+// complete historical coverage and requires an application migration first.
+#[cfg(feature = "postgres")]
+struct AttendanceSubjectClassifier;
+
+#[cfg(feature = "postgres")]
+impl AttendanceSubjectClassifier {
+    fn subjects(
+        entity: EntityRef,
+        payload: &[u8],
+        tombstone: bool,
+    ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, StoreError> {
+        use aequora_authority::governance::DataSubjectRef;
+        if entity.entity_type.get() != 20 || tombstone || payload.len() > 128 {
+            return Err(StoreError::permanent("unsupported attendance source"));
+        }
+        let (attendance, trailing): (MarkAttendance, &[u8]) = postcard::take_from_bytes(payload)
+            .map_err(|_| StoreError::permanent("invalid attendance payload"))?;
+        if !trailing.is_empty()
+            || attendance.student_id != entity.entity_id
+            || attendance.student_id.as_uuid().is_nil()
+            || attendance.teacher_id.as_uuid().is_nil()
+            || attendance.school_day <= 0
+        {
+            return Err(StoreError::permanent(
+                "incomplete attendance identity or schema",
+            ));
+        }
+        Ok(vec![
+            DataSubjectRef::Entity(entity),
+            DataSubjectRef::Principal(attendance.teacher_id),
+        ])
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl aequora_store_postgres::historical_classification::HistoricalEntityClassifier
+    for AttendanceSubjectClassifier
+{
+    fn journal(
+        &self,
+        event: aequora_store_postgres::historical_classification::HistoricalJournalEvent,
+        payload: &[u8],
+    ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, StoreError> {
+        Self::subjects(
+            event.entity,
+            payload,
+            event.change_kind == ChangeKind::Tombstone,
+        )
+    }
+    fn snapshot(
+        &self,
+        _: aequora_store_postgres::historical_classification::SnapshotClassificationBoundary,
+        _: SyncScopeId,
+        entity: &aequora_protocol::SnapshotEntity,
+    ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, StoreError> {
+        Self::subjects(entity.entity, &entity.payload, entity.tombstone)
+    }
+}
+
+#[cfg(feature = "postgres")]
+fn attendance_classifier(
+    tenant: TenantId,
+    scope: SyncScopeId,
+) -> Result<
+    aequora_store_postgres::historical_classification::HistoricalClassificationRouter,
+    StoreError,
+> {
+    use aequora_store_postgres::historical_classification::{
+        HistoricalClassificationRoute, HistoricalClassificationRouter,
+    };
+    let entity_type =
+        EntityType::new(20).map_err(|_| StoreError::permanent("invalid attendance entity type"))?;
+    let mut router = HistoricalClassificationRouter::default();
+    router.register(
+        HistoricalClassificationRoute {
+            tenant,
+            scope,
+            entity_type,
+        },
+        Arc::new(AttendanceSubjectClassifier),
+    )?;
+    Ok(router)
+}
+
 struct SchoolScopeAuthorizer;
 
 #[async_trait]
@@ -108,8 +194,68 @@ fn read_attendance(
     Ok((postcard::from_bytes(&bytes)?, provisional))
 }
 
+/// Explicit bounded classification pass for an explicitly selected PostgreSQL tenant/scope.
+/// Credentials are read from the environment and never printed. The direct URL
+/// is used for schema migration, and the runtime URL may be the Neon pooler.
+#[cfg(feature = "postgres")]
+async fn classify_attendance(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use aequora_store_postgres::{PostgresPoolConfig, SqlxPostgresBackend};
+    let [mode, tenant, scope, after] = args else {
+        return Err(
+            "expected classification mode, tenant UUID, scope UUID, and scan position".into(),
+        );
+    };
+    let tenant: TenantId = tenant.parse()?;
+    let scope: SyncScopeId = scope.parse()?;
+    let classifier = attendance_classifier(tenant, scope)?;
+    let journal = match mode.as_str() {
+        "--classify-attendance-journal" => Some(aequora_types::Sequence(after.parse()?)),
+        "--classify-attendance-snapshots" => None,
+        _ => return Err("unknown classification mode".into()),
+    };
+    let snapshot = if journal.is_none() && after != "start" {
+        Some(after.parse()?)
+    } else {
+        None
+    };
+    let runtime_url = std::env::var("AEQUORA_SCHOOL_RUNTIME_DATABASE_URL")?;
+    let migration_url = std::env::var("AEQUORA_SCHOOL_MIGRATION_DATABASE_URL")?;
+    let backend = match std::env::var("AEQUORA_SCHOOL_DATABASE_PROFILE")?.as_str() {
+        "postgres" => {
+            SqlxPostgresBackend::connect_with_migration_url(
+                &runtime_url,
+                &migration_url,
+                PostgresPoolConfig::new(2),
+            )
+            .await
+        }
+        "neon" => SqlxPostgresBackend::connect_neon(&runtime_url, &migration_url, 2).await,
+        _ => return Err("expected postgres or neon database profile".into()),
+    }
+    .map_err(|_| "attendance classification database connection or migration failed")?;
+    if let Some(after) = journal {
+        let position = backend
+            .classify_retained_journal_page(tenant, scope, after, 128, 128, &classifier)
+            .await?;
+        println!("journal scan position: {position:?}");
+    } else {
+        let position = backend
+            .classify_retained_snapshot_page(tenant, scope, snapshot, aequora_store_postgres::historical_classification::SnapshotClassificationPageLimits { max_snapshots: 8, max_entities: 2048, max_payload_bytes: 256 * 1024 }, &classifier)
+            .await?;
+        println!("snapshot scan position: {position:?}");
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "postgres")]
+    {
+        let args: Vec<_> = std::env::args().skip(1).collect();
+        if !args.is_empty() {
+            return classify_attendance(&args).await;
+        }
+    }
     let tenant = TenantId::new();
     let teacher = ActorId::new();
     let device = DeviceId::new();
@@ -198,4 +344,231 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(accepted_value.present && !provisional);
     println!("offline attendance accepted and reconciled at sequence 1");
     Ok(())
+}
+
+#[cfg(all(test, feature = "postgres"))]
+mod classification_tests {
+    use super::*;
+    use aequora_authority::governance::DataSubjectRef;
+    use aequora_store_postgres::historical_classification::{
+        HistoricalJournalClassifier, HistoricalJournalEvent, HistoricalSnapshotClassifier,
+        JournalClassificationBoundary, SnapshotClassificationBoundary,
+    };
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL database"]
+    #[allow(clippy::too_many_lines)]
+    async fn attendance_classification_publishes_real_journal_and_snapshot_coverage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use aequora_authority::{AuthorityController, AuthorityPromotionPolicy};
+        use aequora_store::{CommitOperation, CommitOutcome};
+        use aequora_store_postgres::{PostgresBackend, SqlxPostgresBackend};
+        use aequora_types::{EntityVersion, EventId, LineageContext, Sequence};
+        let backend = if let (Ok(pooled), Ok(direct)) = (
+            std::env::var("AEQUORA_TEST_NEON_POOLED_URL"),
+            std::env::var("AEQUORA_TEST_NEON_DIRECT_URL"),
+        ) {
+            SqlxPostgresBackend::connect_neon(&pooled, &direct, 2).await?
+        } else {
+            let url = std::env::var("AEQUORA_TEST_POSTGRES_URL")?;
+            SqlxPostgresBackend::connect(&url, 2).await?
+        };
+        let authority = backend
+            .load_authority_state()
+            .await?
+            .map(|state| {
+                AuthorityController::new(state, AuthorityPromotionPolicy::default())
+                    .authorize_write()
+            })
+            .transpose()?;
+        let tenant = TenantId::new();
+        let scope = SyncScopeId::new();
+        let student = EntityId::new();
+        let teacher = ActorId::new();
+        let operation = OperationId::new();
+        let entity = EntityRef {
+            entity_type: EntityType::new(20)?,
+            entity_id: student,
+        };
+        let payload = postcard::to_stdvec(&MarkAttendance {
+            student_id: student,
+            teacher_id: teacher,
+            school_day: 20_260_809,
+            present: true,
+        })?;
+        let commit = CommitOperation {
+            authority,
+            operation_id: operation,
+            event_id: EventId::new(),
+            operation_lineage: LineageContext::root(),
+            actor_id: teacher,
+            device_id: DeviceId::new(),
+            operation_kind: MarkAttendance::KIND,
+            tenant_id: tenant,
+            scope_id: scope,
+            entity,
+            expected_version: None,
+            next_version: EntityVersion::INITIAL,
+            command_digest: *blake3::hash(&payload).as_bytes(),
+            payload,
+            change_kind: ChangeKind::Upsert,
+            timestamp: HybridTimestamp {
+                physical_ms: 100,
+                logical: 0,
+                node: NodeId::new(),
+            },
+        };
+        assert!(matches!(
+            backend.commit_operation(commit).await?,
+            CommitOutcome::Applied(_)
+        ));
+        let snapshot = backend.create_snapshot(tenant, scope, &[]).await?;
+        let journal_gap = backend
+            .scan_journal_classification_gaps(tenant, scope, Sequence(0), 128)
+            .await?
+            .uncovered
+            .into_iter()
+            .next()
+            .ok_or("missing attendance journal gap")?;
+        let snapshot_gap = backend
+            .scan_snapshot_classification_gaps_in_scope(tenant, scope, None, 8)
+            .await?
+            .uncovered
+            .into_iter()
+            .next()
+            .ok_or("missing attendance snapshot gap")?;
+        let snapshot_boundary = SnapshotClassificationBoundary {
+            tenant,
+            snapshot: snapshot_gap.snapshot,
+            publication_root: snapshot_gap
+                .publication_root
+                .ok_or("missing snapshot root")?,
+        };
+        let router = attendance_classifier(tenant, scope)?;
+        assert_eq!(
+            backend
+                .classify_retained_journal_page(tenant, scope, Sequence(0), 128, 128, &router)
+                .await?,
+            Some(Sequence(1))
+        );
+        assert_eq!(
+            backend
+                .classify_retained_snapshot_page(tenant, scope, None, aequora_store_postgres::historical_classification::SnapshotClassificationPageLimits { max_snapshots: 8, max_entities: 2048, max_payload_bytes: 256 * 1024 }, &router)
+                .await?,
+            Some(snapshot.snapshot_id)
+        );
+        let expected = [
+            DataSubjectRef::Entity(entity),
+            DataSubjectRef::Principal(teacher),
+        ];
+        backend
+            .publish_journal_subject_coverage(journal_gap, &expected)
+            .await?;
+        backend
+            .publish_snapshot_subject_coverage(snapshot_boundary, &expected)
+            .await?;
+        assert!(
+            backend
+                .publish_journal_subject_coverage(journal_gap, &expected[..1])
+                .await
+                .is_err()
+        );
+        assert!(
+            backend
+                .publish_snapshot_subject_coverage(snapshot_boundary, &expected[..1])
+                .await
+                .is_err()
+        );
+        assert!(
+            backend
+                .scan_journal_classification_gaps(tenant, scope, Sequence(0), 128)
+                .await?
+                .uncovered
+                .is_empty()
+        );
+        assert!(
+            backend
+                .scan_snapshot_classification_gaps(tenant, None, 8)
+                .await?
+                .uncovered
+                .is_empty()
+        );
+        assert_eq!(
+            backend
+                .classify_retained_journal_page(tenant, scope, Sequence(0), 128, 128, &router)
+                .await?,
+            Some(Sequence(1))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn attendance_classifies_both_subjects_and_refuses_unknown_history()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tenant = TenantId::new();
+        let scope = SyncScopeId::new();
+        let student = EntityId::new();
+        let teacher = ActorId::new();
+        let entity = EntityRef {
+            entity_type: EntityType::new(20)?,
+            entity_id: student,
+        };
+        let payload = postcard::to_stdvec(&MarkAttendance {
+            student_id: student,
+            teacher_id: teacher,
+            school_day: 1,
+            present: true,
+        })?;
+        let router = attendance_classifier(tenant, scope)?;
+        let mut event = HistoricalJournalEvent {
+            boundary: JournalClassificationBoundary {
+                tenant,
+                scope,
+                sequence: aequora_types::Sequence(1),
+                event: aequora_types::EventId::new(),
+                payload_sha256: [1; 32],
+            },
+            operation_id: OperationId::new(),
+            entity,
+            version: aequora_types::EntityVersion::INITIAL,
+            change_kind: ChangeKind::Upsert,
+        };
+        let expected = vec![
+            DataSubjectRef::Entity(entity),
+            DataSubjectRef::Principal(teacher),
+        ];
+        assert_eq!(router.classify_event(event, &payload)?, expected);
+        let boundary = SnapshotClassificationBoundary {
+            tenant,
+            snapshot: aequora_types::SnapshotId::new(),
+            publication_root: [2; 32],
+        };
+        let mut snapshot = aequora_protocol::SnapshotEntity {
+            entity,
+            version: event.version,
+            payload: payload.clone(),
+            tombstone: false,
+        };
+        assert_eq!(
+            router.classify_in_scope(boundary, scope, &snapshot)?,
+            expected
+        );
+        snapshot.tombstone = true;
+        assert!(
+            router
+                .classify_in_scope(boundary, scope, &snapshot)
+                .is_err()
+        );
+        event.change_kind = ChangeKind::Tombstone;
+        assert!(router.classify_event(event, &payload).is_err());
+        event.change_kind = ChangeKind::Upsert;
+        let mut trailing = payload.clone();
+        trailing.push(0);
+        assert!(router.classify_event(event, &trailing).is_err());
+        event.entity.entity_id = EntityId::new();
+        assert!(router.classify_event(event, &payload).is_err());
+        event.entity = entity;
+        event.boundary.scope = SyncScopeId::new();
+        assert!(router.classify_event(event, &payload).is_err());
+        Ok(())
+    }
 }
