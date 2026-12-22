@@ -383,6 +383,118 @@ async fn worker_executes_local_attempts_with_permits_timeout_and_fence()
     Ok(())
 }
 
+impl aequora_authority::jobs::FencedExternalJobHandler for CheckpointHandler {}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn external_worker_requires_external_descriptor_and_preserves_ambiguous_retry()
+-> Result<(), Box<dyn std::error::Error>> {
+    use aequora_server::jobs::ExternalJobHandler;
+    let mut registry = JobRegistry::new();
+    registry.register(descriptor())?;
+    registry.register(JobDescriptor {
+        kind: kind(2),
+        requires_external_idempotency: true,
+        ..descriptor()
+    })?;
+    let config = worker_config(30_000, [(ConcurrencyClass::DatabaseLight, 1)].into());
+    let planner = JobWorkerPlanner::new(&registry, &config)?;
+    let mut job = job(JobId::new());
+    job.kind = kind(2);
+    job.checkpoint = Some(JobCheckpoint {
+        bytes: vec![8],
+        completed_units: 1,
+        total_units: Some(2),
+    });
+    let id = job.job_id;
+    let payload = job.payload.clone();
+    let store = ClaimStore {
+        limit: Mutex::new(None),
+        finished: Mutex::new(None),
+        claims: vec![ClaimedJob {
+            job,
+            lease: JobLease {
+                job_id: id,
+                worker_id: config.worker_id,
+                fencing_token: FencingToken::new(17)?,
+                expires_at_unix_ms: 30_010,
+            },
+        }],
+    };
+    let handler = ExternalJobHandler {
+        kind: kind(2),
+        handler: &CheckpointHandler,
+    };
+    assert!(
+        planner
+            .run_one_external(
+                &store,
+                ExternalJobHandler {
+                    kind: kind(1),
+                    ..handler
+                },
+                WorkerShutdown::Running,
+                10,
+                1,
+                |_| std::future::pending()
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        *store.limit.lock().map_err(|_| JobStoreError::Unavailable)?,
+        None
+    );
+    assert_eq!(
+        planner
+            .run_one_external(&store, handler, WorkerShutdown::Running, 10, 1, |_| {
+                std::future::ready(())
+            })
+            .await?,
+        Some(id)
+    );
+    assert_eq!(
+        *store
+            .finished
+            .lock()
+            .map_err(|_| JobStoreError::Unavailable)?,
+        Some(JobRunOutcome::Retryable {
+            error: ErrorClass::ProviderTransient,
+            retry_after_ms: None
+        })
+    );
+    assert_eq!(
+        planner
+            .run_one_external(&store, handler, WorkerShutdown::Running, 10, 1, |_| {
+                std::future::pending()
+            })
+            .await?,
+        Some(id)
+    );
+    assert_eq!(
+        *store
+            .finished
+            .lock()
+            .map_err(|_| JobStoreError::Unavailable)?,
+        Some(JobRunOutcome::Completed {
+            result: Some(payload.clone())
+        })
+    );
+    let host = LoopHost(Arc::new(AtomicU8::new(0)));
+    planner.run_external_worker(&store, handler, &host).await?;
+    assert_eq!(host.shutdown(), WorkerShutdown::StopClaiming);
+    assert_eq!(
+        *store
+            .finished
+            .lock()
+            .map_err(|_| JobStoreError::Unavailable)?,
+        Some(JobRunOutcome::Completed {
+            result: Some(payload)
+        })
+    );
+    Ok(())
+}
+
 struct LoopHost(Arc<AtomicU8>);
 
 struct StopAfterRelease(Arc<AtomicU8>);
