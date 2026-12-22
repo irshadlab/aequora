@@ -1,0 +1,933 @@
+//! Private control-plane routes matching the HTTPS governance and promotion gateways.
+//! The application authenticates each request and the registered provider owns the
+//! physical effect fence. This router is independent of the public sync router.
+use aequora_authority::{
+    AuthorityRole, AuthorityRuntimeMode, PromotionOutcome,
+    governance::{ExternalGovernanceDispatch, ExternalGovernanceProvider},
+    promotion_control::{PromotionApproval, PromotionControlProvider, TrafficSwitchRequest},
+};
+use async_trait::async_trait;
+use axum::{
+    Router,
+    body::to_bytes,
+    extract::{Request, State},
+    http::{
+        HeaderMap, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+    },
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::timeout,
+};
+
+/// A typed request to authorize against the caller's authenticated control-plane identity.
+#[derive(Clone, Copy)]
+pub enum ProviderControlRequest<'a> {
+    ExecuteGovernance(&'a ExternalGovernanceDispatch),
+    LookupGovernance(&'a ExternalGovernanceDispatch),
+    FenceWriter(&'a PromotionApproval),
+    VerifyCandidate(&'a PromotionOutcome),
+    SwitchTraffic(&'a TrafficSwitchRequest),
+}
+
+/// Deployment authentication and authorization for the private provider plane.
+/// Authorization must bind the caller to the exact operation and requested action.
+#[async_trait]
+pub trait ProviderControlAuthorizer: Send + Sync {
+    async fn authorize(&self, headers: &HeaderMap, request: ProviderControlRequest<'_>) -> bool;
+}
+
+/// Dedicated credential verifier for the provider plane. A sync/device bearer
+/// is not implicitly a control-plane credential.
+#[async_trait]
+pub trait ProviderAdminCredentialVerifier: Send + Sync {
+    async fn authenticate(
+        &self,
+        credential: &crate::PresentedCredential,
+    ) -> Result<aequora_authority::admin::AdminPrincipal, crate::AuthenticationFailure>;
+}
+
+/// Exact operation authorization for authenticated provider service identities.
+/// Deployment policy must check the current grant, independent approval and route.
+#[async_trait]
+pub trait ProviderGrantPolicy: Send + Sync {
+    async fn permits(
+        &self,
+        principal: &aequora_authority::admin::AdminPrincipal,
+        request: ProviderControlRequest<'_>,
+    ) -> bool;
+}
+
+/// Bounded bearer authentication adapter for private control-plane routes.
+pub struct BearerProviderControlAuthorizer {
+    verifier: Arc<dyn ProviderAdminCredentialVerifier>,
+    policy: Arc<dyn ProviderGrantPolicy>,
+    max_credential_bytes: usize,
+    authentication_timeout: Duration,
+}
+
+impl BearerProviderControlAuthorizer {
+    /// # Errors
+    /// Rejects invalid credential and authentication bounds.
+    pub fn new(
+        verifier: Arc<dyn ProviderAdminCredentialVerifier>,
+        policy: Arc<dyn ProviderGrantPolicy>,
+        max_credential_bytes: usize,
+        authentication_timeout: Duration,
+    ) -> Result<Self, StatusCode> {
+        if max_credential_bytes == 0 || authentication_timeout.is_zero() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok(Self {
+            verifier,
+            policy,
+            max_credential_bytes,
+            authentication_timeout,
+        })
+    }
+}
+
+#[async_trait]
+impl ProviderControlAuthorizer for BearerProviderControlAuthorizer {
+    async fn authorize(&self, headers: &HeaderMap, request: ProviderControlRequest<'_>) -> bool {
+        let mut values = headers.get_all(axum::http::header::AUTHORIZATION).iter();
+        let Some(value) = values
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+        else {
+            return false;
+        };
+        if values.next().is_some()
+            || value.is_empty()
+            || value.len() > self.max_credential_bytes
+            || value.bytes().any(|b| b.is_ascii_whitespace())
+        {
+            return false;
+        }
+        let credential = crate::PresentedCredential::new(value);
+        let Ok(Ok(principal)) = timeout(
+            self.authentication_timeout,
+            self.verifier.authenticate(&credential),
+        )
+        .await
+        else {
+            return false;
+        };
+        let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+            return false;
+        };
+        let Ok(now) = u64::try_from(now.as_millis()) else {
+            return false;
+        };
+        if principal.validate(now).is_err() {
+            return false;
+        }
+        let tenant = match request {
+            ProviderControlRequest::ExecuteGovernance(dispatch)
+            | ProviderControlRequest::LookupGovernance(dispatch) => Some(dispatch.tenant),
+            _ => None,
+        };
+        if principal
+            .tenant_scope
+            .is_some_and(|scope| Some(scope) != tenant)
+        {
+            return false;
+        }
+        timeout(
+            self.authentication_timeout,
+            self.policy.permits(&principal, request),
+        )
+        .await
+        .unwrap_or(false)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProviderControlConfig {
+    pub max_request_bytes: usize,
+    pub max_response_bytes: usize,
+    pub max_in_flight: usize,
+    pub body_timeout: Duration,
+}
+
+#[derive(Clone)]
+struct ControlState {
+    governance: Option<Arc<dyn ExternalGovernanceProvider>>,
+    promotion: Option<Arc<dyn PromotionControlProvider>>,
+    authorizer: Arc<dyn ProviderControlAuthorizer>,
+    config: ProviderControlConfig,
+    slots: Arc<Semaphore>,
+}
+
+impl ControlState {
+    fn new(
+        config: ProviderControlConfig,
+        authorizer: Arc<dyn ProviderControlAuthorizer>,
+    ) -> Result<Self, StatusCode> {
+        if config.max_request_bytes == 0
+            || config.max_response_bytes == 0
+            || config.max_in_flight == 0
+            || config.max_in_flight > Semaphore::MAX_PERMITS
+            || config.body_timeout.is_zero()
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok(Self {
+            governance: None,
+            promotion: None,
+            authorizer,
+            config,
+            slots: Arc::new(Semaphore::new(config.max_in_flight)),
+        })
+    }
+
+    async fn read(
+        &self,
+        request: Request,
+    ) -> Result<(HeaderMap, String, OwnedSemaphorePermit), StatusCode> {
+        let permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let (parts, body) = request.into_parts();
+        if parts
+            .headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            != Some("application/json")
+        {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        }
+        let bytes = timeout(
+            self.config.body_timeout,
+            to_bytes(body, self.config.max_request_bytes),
+        )
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+        let text = String::from_utf8(bytes.to_vec()).map_err(|_| StatusCode::BAD_REQUEST)?;
+        Ok((parts.headers, text, permit))
+    }
+
+    async fn authorize(
+        &self,
+        headers: &HeaderMap,
+        request: ProviderControlRequest<'_>,
+    ) -> Result<(), StatusCode> {
+        if self.authorizer.authorize(headers, request).await {
+            Ok(())
+        } else {
+            Err(StatusCode::FORBIDDEN)
+        }
+    }
+
+    fn response(
+        &self,
+        json: Result<String, aequora_codec::CodecError>,
+    ) -> Result<Response, StatusCode> {
+        let json = json.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if json.len() > self.config.max_response_bytes {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        Ok((
+            [
+                (CONTENT_TYPE, "application/json"),
+                (CACHE_CONTROL, "no-store"),
+            ],
+            json,
+        )
+            .into_response())
+    }
+}
+
+/// Mount only on a deployment-authenticated private HTTPS listener. The registered
+/// provider must enforce the live physical fence and durable idempotency.
+/// # Errors
+/// Rejects invalid bounds.
+pub fn governance_control_router(
+    provider: Arc<dyn ExternalGovernanceProvider>,
+    authorizer: Arc<dyn ProviderControlAuthorizer>,
+    config: ProviderControlConfig,
+) -> Result<Router, StatusCode> {
+    let mut state = ControlState::new(config, authorizer)?;
+    state.governance = Some(provider);
+    Ok(Router::new()
+        .route("/governance/v1/execute-fenced", post(execute_governance))
+        .route("/governance/v1/lookup-fenced", post(lookup_governance))
+        .with_state(state))
+}
+
+/// Mount only on a deployment-authenticated private HTTPS listener. The registered
+/// provider must implement actual infrastructure fencing and monotonic traffic routing.
+/// # Errors
+/// Rejects invalid bounds.
+pub fn promotion_control_router(
+    provider: Arc<dyn PromotionControlProvider>,
+    authorizer: Arc<dyn ProviderControlAuthorizer>,
+    config: ProviderControlConfig,
+) -> Result<Router, StatusCode> {
+    let mut state = ControlState::new(config, authorizer)?;
+    state.promotion = Some(provider);
+    Ok(Router::new()
+        .route("/promotion/v1/fence-previous-writer", post(fence_writer))
+        .route("/promotion/v1/verify-candidate", post(verify_candidate))
+        .route("/promotion/v1/switch-traffic", post(switch_traffic))
+        .with_state(state))
+}
+
+async fn execute_governance(
+    State(state): State<ControlState>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let (headers, body, _permit) = state.read(request).await?;
+    let dispatch: ExternalGovernanceDispatch =
+        aequora_codec::from_json(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    dispatch.digest().map_err(|_| StatusCode::BAD_REQUEST)?;
+    state
+        .authorize(
+            &headers,
+            ProviderControlRequest::ExecuteGovernance(&dispatch),
+        )
+        .await?;
+    let provider = state
+        .governance
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let receipt = provider
+        .execute_fenced(&dispatch)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    receipt
+        .verify_against(&dispatch)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    state.response(aequora_codec::to_json(&receipt))
+}
+
+async fn lookup_governance(
+    State(state): State<ControlState>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let (headers, body, _permit) = state.read(request).await?;
+    let dispatch: ExternalGovernanceDispatch =
+        aequora_codec::from_json(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    dispatch.digest().map_err(|_| StatusCode::BAD_REQUEST)?;
+    state
+        .authorize(
+            &headers,
+            ProviderControlRequest::LookupGovernance(&dispatch),
+        )
+        .await?;
+    let provider = state
+        .governance
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let receipt = provider
+        .lookup_fenced(&dispatch)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if let Some(receipt) = &receipt {
+        receipt
+            .verify_against(&dispatch)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    }
+    state.response(aequora_codec::to_json(&receipt))
+}
+
+async fn fence_writer(
+    State(state): State<ControlState>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let (headers, body, _permit) = state.read(request).await?;
+    let approval: PromotionApproval =
+        aequora_codec::from_json(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if approval.operation_id.as_uuid().is_nil()
+        || !approval.plan.request.manually_approved
+        || approval.plan.evaluate().is_err()
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state
+        .authorize(&headers, ProviderControlRequest::FenceWriter(&approval))
+        .await?;
+    let provider = state
+        .promotion
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let receipt = provider
+        .fence_previous_writer(approval)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if receipt.operation_id != approval.operation_id
+        || receipt.previous != approval.plan.current
+        || receipt.evidence_digest == [0; 32]
+    {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    state.response(aequora_codec::to_json(&receipt))
+}
+
+async fn verify_candidate(
+    State(state): State<ControlState>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let (headers, body, _permit) = state.read(request).await?;
+    let candidate: PromotionOutcome =
+        aequora_codec::from_json(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if candidate.state.authority_id != candidate.transition.authority_id
+        || candidate.state.epoch != candidate.transition.new_epoch
+        || candidate.state.fence_token != candidate.transition.fence_token
+        || candidate.state.transition_id != candidate.transition.transition_id
+        || candidate.state.role != AuthorityRole::Primary
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state
+        .authorize(
+            &headers,
+            ProviderControlRequest::VerifyCandidate(&candidate),
+        )
+        .await?;
+    let provider = state
+        .promotion
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let receipt = provider
+        .verify_candidate(candidate)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if receipt.candidate != candidate
+        || receipt.evidence_digest == [0; 32]
+        || !receipt.verification.is_complete()
+    {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    state.response(aequora_codec::to_json(&receipt))
+}
+
+async fn switch_traffic(
+    State(state): State<ControlState>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let (headers, body, _permit) = state.read(request).await?;
+    let switch: TrafficSwitchRequest =
+        aequora_codec::from_json(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if switch.operation_id.as_uuid().is_nil()
+        || switch.serving.role != AuthorityRole::Primary
+        || switch.serving.runtime_mode != AuthorityRuntimeMode::Serving
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state
+        .authorize(&headers, ProviderControlRequest::SwitchTraffic(&switch))
+        .await?;
+    let provider = state
+        .promotion
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let receipt = provider
+        .switch_traffic(switch)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if receipt.operation_id != switch.operation_id
+        || receipt.serving != switch.serving
+        || receipt.evidence_digest == [0; 32]
+    {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    state.response(aequora_codec::to_json(&receipt))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aequora_authority::{
+        AuthorityPromotionPlan, AuthorityPromotionPolicy, AuthorityState, PromotionClass,
+        PromotionEvidence, PromotionRequest, RecoveryVerification, TransitionReason,
+        admin::AdminOperationId,
+        governance::{
+            ExternalGovernanceReceipt, ExternalGovernanceResult, ExternalGovernanceWork,
+            GovernanceError, IncidentBundleCustodyReceipt, IncidentBundleCustodyRequest,
+        },
+        jobs::{FencingToken, JobLease, WorkerId},
+        promotion_control::{
+            CandidateVerificationReceipt, PhysicalFenceReceipt, PromotionControlError,
+            TrafficSwitchReceipt,
+        },
+    };
+    use aequora_types::{AuthorityId, AuthorityInstanceId, JobId, OperationId, Sequence, TenantId};
+    use axum::body::Body;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    struct Authorizer;
+    #[async_trait]
+    impl ProviderControlAuthorizer for Authorizer {
+        async fn authorize(&self, headers: &HeaderMap, _: ProviderControlRequest<'_>) -> bool {
+            headers
+                .get("authorization")
+                .is_some_and(|value| value == "Bearer fixture")
+        }
+    }
+    struct ScopedVerifier(aequora_authority::admin::AdminPrincipal);
+    #[async_trait]
+    impl ProviderAdminCredentialVerifier for ScopedVerifier {
+        async fn authenticate(
+            &self,
+            credential: &crate::PresentedCredential,
+        ) -> Result<aequora_authority::admin::AdminPrincipal, crate::AuthenticationFailure>
+        {
+            if credential.expose_for_authentication() == "fixture" {
+                Ok(self.0.clone())
+            } else {
+                Err(crate::AuthenticationFailure::Invalid)
+            }
+        }
+    }
+    struct ExactGrant;
+    #[async_trait]
+    impl ProviderGrantPolicy for ExactGrant {
+        async fn permits(
+            &self,
+            _: &aequora_authority::admin::AdminPrincipal,
+            request: ProviderControlRequest<'_>,
+        ) -> bool {
+            matches!(request, ProviderControlRequest::LookupGovernance(_))
+        }
+    }
+
+    #[derive(Default)]
+    struct GovernanceFixture {
+        executions: AtomicUsize,
+        lookups: AtomicUsize,
+        corrupt_receipt: std::sync::atomic::AtomicBool,
+    }
+    #[async_trait]
+    impl ExternalGovernanceProvider for GovernanceFixture {
+        async fn execute_fenced(
+            &self,
+            dispatch: &ExternalGovernanceDispatch,
+        ) -> Result<ExternalGovernanceReceipt, GovernanceError> {
+            self.executions.fetch_add(1, Ordering::SeqCst);
+            let ExternalGovernanceWork::CreateIncidentBundle(request) = &dispatch.work else {
+                return Err(GovernanceError::InvalidPurgePlan);
+            };
+            Ok(ExternalGovernanceReceipt {
+                dispatch_digest: if self.corrupt_receipt.load(Ordering::SeqCst) {
+                    [0; 32]
+                } else {
+                    dispatch.digest()?
+                },
+                evidence_digest: [1; 32],
+                result: ExternalGovernanceResult::CreateIncidentBundle(Box::new(
+                    IncidentBundleCustodyReceipt {
+                        tenant_id: request.tenant_id,
+                        incident_id: request.incident_id,
+                        bundle_id: request.bundle_id,
+                        plan_digest: request.plan_digest,
+                        object_digest: [2; 32],
+                        ciphertext_digest: [3; 32],
+                        manifest_digest: [4; 32],
+                        recipient_key_digest: request.recipient_key_digest,
+                        sanitization_digest: [5; 32],
+                        signature_digest: None,
+                        ciphertext_bytes: 16,
+                        completed_at_unix_ms: 2,
+                        expires_at_unix_ms: request.expires_at_unix_ms,
+                    },
+                )),
+            })
+        }
+        async fn lookup_fenced(
+            &self,
+            _: &ExternalGovernanceDispatch,
+        ) -> Result<Option<ExternalGovernanceReceipt>, GovernanceError> {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+    }
+    fn config() -> ProviderControlConfig {
+        ProviderControlConfig {
+            max_request_bytes: 8192,
+            max_response_bytes: 8192,
+            max_in_flight: 2,
+            body_timeout: Duration::from_secs(2),
+        }
+    }
+    async fn post_json(
+        router: &Router,
+        path: &str,
+        payload: String,
+        authorized: bool,
+    ) -> Result<Response, Box<dyn std::error::Error>> {
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(CONTENT_TYPE, "application/json")
+            .header(
+                "authorization",
+                if authorized {
+                    "Bearer fixture"
+                } else {
+                    "Bearer denied"
+                },
+            )
+            .body(Body::from(payload))?;
+        Ok(router.clone().oneshot(request).await?)
+    }
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn governance_control_authenticates_bounds_and_separates_lookup_from_execution()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let provider = Arc::new(GovernanceFixture::default());
+        let router = governance_control_router(provider.clone(), Arc::new(Authorizer), config())
+            .map_err(|status| status.to_string())?;
+        let operation = AdminOperationId::new();
+        let plan = b"abc".to_vec();
+        let tenant = TenantId::new();
+        let request = IncidentBundleCustodyRequest {
+            tenant_id: tenant,
+            incident_id: OperationId::new().as_uuid(),
+            bundle_id: OperationId::new().as_uuid(),
+            plan_digest: [
+                0x64, 0x37, 0xb3, 0xac, 0x38, 0x46, 0x51, 0x33, 0xff, 0xb6, 0x3b, 0x75, 0x27, 0x3a,
+                0x8d, 0xb5, 0x48, 0xc5, 0x58, 0x46, 0x5d, 0x79, 0xdb, 0x03, 0xfd, 0x35, 0x9c, 0x6c,
+                0xd5, 0xbd, 0x9d, 0x85,
+            ],
+            plan,
+            recipient_key_digest: [7; 32],
+            signature_required: false,
+            max_bytes: 1024,
+            requested_at_unix_ms: 1,
+            expires_at_unix_ms: 100,
+        };
+        let mut dispatch = ExternalGovernanceDispatch {
+            operation_id: operation,
+            tenant,
+            stage_digest: [1; 32],
+            action_digest: [2; 32],
+            governance_revision: 1,
+            lease: JobLease {
+                job_id: JobId::from_uuid(operation.as_uuid()),
+                worker_id: WorkerId::new(),
+                fencing_token: FencingToken::INITIAL,
+                expires_at_unix_ms: 100,
+            },
+            work: ExternalGovernanceWork::CreateIncidentBundle(Box::new(request)),
+        };
+        let payload = aequora_codec::to_json(&dispatch)?;
+        assert_eq!(
+            post_json(
+                &router,
+                "/governance/v1/execute-fenced",
+                payload.clone(),
+                false
+            )
+            .await?
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_json(
+                &router,
+                "/governance/v1/execute-fenced",
+                "x".repeat(8193),
+                true
+            )
+            .await?
+            .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let lookup = post_json(
+            &router,
+            "/governance/v1/lookup-fenced",
+            payload.clone(),
+            true,
+        )
+        .await?;
+        assert_eq!(lookup.status(), StatusCode::OK);
+        assert_eq!(to_bytes(lookup.into_body(), 8192).await?, "null");
+        assert_eq!(provider.executions.load(Ordering::SeqCst), 0);
+        let reply = post_json(&router, "/governance/v1/execute-fenced", payload, true).await?;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let bytes = to_bytes(reply.into_body(), 8192).await?;
+        let receipt: ExternalGovernanceReceipt =
+            aequora_codec::from_json(std::str::from_utf8(&bytes)?)?;
+        receipt.verify_against(&dispatch)?;
+        let now = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_millis(),
+        )?;
+        let principal = aequora_authority::admin::AdminPrincipal {
+            principal_id: "fixture-control".into(),
+            tenant_scope: Some(tenant),
+            permissions: std::collections::BTreeSet::new(),
+            assurance: aequora_authority::admin::AssuranceLevel::Mfa,
+            authenticated_at_unix_ms: now,
+            expires_at_unix_ms: now + 60_000,
+            break_glass_session_id: None,
+        };
+        let bearer = BearerProviderControlAuthorizer::new(
+            Arc::new(ScopedVerifier(principal)),
+            Arc::new(ExactGrant),
+            64,
+            Duration::from_secs(1),
+        )
+        .map_err(|status| status.to_string())?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer fixture"),
+        );
+        assert!(
+            bearer
+                .authorize(
+                    &headers,
+                    ProviderControlRequest::LookupGovernance(&dispatch)
+                )
+                .await
+        );
+        assert!(
+            !bearer
+                .authorize(
+                    &headers,
+                    ProviderControlRequest::ExecuteGovernance(&dispatch)
+                )
+                .await
+        );
+        let mut wrong = dispatch.clone();
+        wrong.tenant = TenantId::new();
+        assert!(
+            !bearer
+                .authorize(&headers, ProviderControlRequest::LookupGovernance(&wrong))
+                .await
+        );
+        headers.append(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer fixture"),
+        );
+        assert!(
+            !bearer
+                .authorize(
+                    &headers,
+                    ProviderControlRequest::LookupGovernance(&dispatch)
+                )
+                .await
+        );
+        provider.corrupt_receipt.store(true, Ordering::SeqCst);
+        let malformed_receipt = post_json(
+            &router,
+            "/governance/v1/execute-fenced",
+            aequora_codec::to_json(&dispatch)?,
+            true,
+        )
+        .await?;
+        assert_eq!(malformed_receipt.status(), StatusCode::SERVICE_UNAVAILABLE);
+        dispatch.stage_digest = [0; 32];
+        assert_eq!(
+            post_json(
+                &router,
+                "/governance/v1/execute-fenced",
+                aequora_codec::to_json(&dispatch)?,
+                true
+            )
+            .await?
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(provider.executions.load(Ordering::SeqCst), 2);
+        assert_eq!(provider.lookups.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    struct PromotionFixture {
+        calls: AtomicUsize,
+    }
+    #[async_trait]
+    impl PromotionControlProvider for PromotionFixture {
+        async fn fence_previous_writer(
+            &self,
+            approval: PromotionApproval,
+        ) -> Result<PhysicalFenceReceipt, PromotionControlError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(PhysicalFenceReceipt {
+                operation_id: approval.operation_id,
+                previous: approval.plan.current,
+                evidence_digest: [1; 32],
+            })
+        }
+        async fn verify_candidate(
+            &self,
+            candidate: PromotionOutcome,
+        ) -> Result<CandidateVerificationReceipt, PromotionControlError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(CandidateVerificationReceipt {
+                candidate,
+                evidence_digest: [2; 32],
+                verification: RecoveryVerification {
+                    authority_metadata_valid: true,
+                    journal_consistent: true,
+                    operation_ledger_consistent: true,
+                    audit_chain_valid: true,
+                    governance_reconciled: true,
+                    scope_metadata_valid: true,
+                    snapshot_strategy_ready: true,
+                    side_effect_status_known: true,
+                    external_epoch_valid: true,
+                },
+            })
+        }
+        async fn switch_traffic(
+            &self,
+            request: TrafficSwitchRequest,
+        ) -> Result<TrafficSwitchReceipt, PromotionControlError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(TrafficSwitchReceipt {
+                operation_id: request.operation_id,
+                serving: request.serving,
+                evidence_digest: [3; 32],
+            })
+        }
+    }
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn promotion_control_checks_approval_and_serving_route()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let provider = Arc::new(PromotionFixture {
+            calls: AtomicUsize::new(0),
+        });
+        let router = promotion_control_router(provider.clone(), Arc::new(Authorizer), config())
+            .map_err(|status| status.to_string())?;
+        let current = AuthorityState::new(
+            AuthorityId::new(),
+            AuthorityInstanceId::new(),
+            AuthorityRole::Standby,
+            1,
+        );
+        let mut approval = PromotionApproval {
+            operation_id: OperationId::new(),
+            expected_witness_epoch: current.epoch,
+            plan: AuthorityPromotionPlan {
+                current,
+                policy: AuthorityPromotionPolicy::default(),
+                old_final_sequence: Some(Sequence(0)),
+                new_base_sequence: Sequence(0),
+                request: PromotionRequest {
+                    class: PromotionClass::LosslessContinuation,
+                    reason: TransitionReason::StandbyPromotion,
+                    allow_data_loss: false,
+                    manually_approved: true,
+                    new_instance_id: AuthorityInstanceId::new(),
+                    created_at_unix_ms: 2,
+                    evidence: PromotionEvidence {
+                        old_primary_externally_fenced: true,
+                        replication_lag: Some(0),
+                        journal_continuity: true,
+                        operation_ledger_continuity: true,
+                        audit_continuity: true,
+                        authority_metadata_continuity: true,
+                        scope_metadata_continuity: true,
+                        snapshot_catalog_consistent: true,
+                        governance_reconciled: true,
+                        side_effect_status_known: true,
+                    },
+                },
+            },
+        };
+        let candidate = approval.plan.evaluate()?;
+        let mut invalid = candidate;
+        invalid.state.authority_id = AuthorityId::new();
+        assert_eq!(
+            post_json(
+                &router,
+                "/promotion/v1/verify-candidate",
+                aequora_codec::to_json(&invalid)?,
+                true
+            )
+            .await?
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        assert_eq!(
+            post_json(
+                &router,
+                "/promotion/v1/fence-previous-writer",
+                aequora_codec::to_json(&approval)?,
+                true
+            )
+            .await?
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            post_json(
+                &router,
+                "/promotion/v1/verify-candidate",
+                aequora_codec::to_json(&candidate)?,
+                true
+            )
+            .await?
+            .status(),
+            StatusCode::OK
+        );
+        let mut switch = TrafficSwitchRequest {
+            operation_id: approval.operation_id,
+            serving: candidate.state,
+        };
+        assert_eq!(
+            post_json(
+                &router,
+                "/promotion/v1/switch-traffic",
+                aequora_codec::to_json(&switch)?,
+                true
+            )
+            .await?
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        switch.serving.runtime_mode = AuthorityRuntimeMode::Serving;
+        assert_eq!(
+            post_json(
+                &router,
+                "/promotion/v1/switch-traffic",
+                aequora_codec::to_json(&switch)?,
+                false
+            )
+            .await?
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_json(
+                &router,
+                "/promotion/v1/switch-traffic",
+                aequora_codec::to_json(&switch)?,
+                true
+            )
+            .await?
+            .status(),
+            StatusCode::OK
+        );
+        approval.plan.request.manually_approved = false;
+        assert_eq!(
+            post_json(
+                &router,
+                "/promotion/v1/fence-previous-writer",
+                aequora_codec::to_json(&approval)?,
+                true
+            )
+            .await?
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+        Ok(())
+    }
+}
