@@ -501,6 +501,121 @@ mod classification_tests {
         Ok(())
     }
 
+    /// A reproducible local qualification workload, using normal authority commits
+    /// and historical coverage APIs. Timings are for the supplied disposable DB.
+    #[tokio::test]
+    #[ignore = "requires a disposable local PostgreSQL database"]
+    async fn attendance_classification_bounded_workload() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use aequora_authority::{AuthorityController, AuthorityPromotionPolicy};
+        use aequora_store::{CommitOperation, CommitOutcome};
+        use aequora_store_postgres::{
+            PostgresBackend, SqlxPostgresBackend,
+            historical_classification::SnapshotClassificationPageLimits,
+        };
+        use aequora_types::{EntityVersion, EventId, LineageContext, Sequence};
+        use std::time::Instant;
+        const EVENTS: u64 = 256;
+        let url = std::env::var("AEQUORA_TEST_POSTGRES_URL")?;
+        let backend = SqlxPostgresBackend::connect(&url, 2).await?;
+        let authority = backend
+            .load_authority_state()
+            .await?
+            .map(|state| {
+                AuthorityController::new(state, AuthorityPromotionPolicy::default())
+                    .authorize_write()
+            })
+            .transpose()?;
+        let tenant = TenantId::new();
+        let scope = SyncScopeId::new();
+        let teacher = ActorId::new();
+        let device = DeviceId::new();
+        let node = NodeId::new();
+        let entity_type = EntityType::new(20)?;
+        let started = Instant::now();
+        for index in 0..EVENTS {
+            let student = EntityId::new();
+            let payload = postcard::to_stdvec(&MarkAttendance {
+                student_id: student,
+                teacher_id: teacher,
+                school_day: 20_260_809,
+                present: true,
+            })?;
+            let commit = CommitOperation {
+                authority,
+                operation_id: OperationId::new(),
+                event_id: EventId::new(),
+                operation_lineage: LineageContext::root(),
+                actor_id: teacher,
+                device_id: device,
+                operation_kind: MarkAttendance::KIND,
+                tenant_id: tenant,
+                scope_id: scope,
+                entity: EntityRef {
+                    entity_type,
+                    entity_id: student,
+                },
+                expected_version: None,
+                next_version: EntityVersion::INITIAL,
+                command_digest: *blake3::hash(&payload).as_bytes(),
+                payload,
+                change_kind: ChangeKind::Upsert,
+                timestamp: HybridTimestamp {
+                    physical_ms: 100 + i64::try_from(index)?,
+                    logical: 0,
+                    node,
+                },
+            };
+            assert!(matches!(
+                backend.commit_operation(commit).await?,
+                CommitOutcome::Applied(_)
+            ));
+        }
+        let committed = started.elapsed();
+        let router = attendance_classifier(tenant, scope)?;
+        let started = Instant::now();
+        let mut cursor = Sequence(0);
+        for expected in [128, EVENTS] {
+            cursor = backend
+                .classify_retained_journal_page(tenant, scope, cursor, 128, 128, &router)
+                .await?
+                .ok_or("missing classification page")?;
+            assert_eq!(cursor, Sequence(expected));
+        }
+        assert_eq!(
+            backend
+                .classify_retained_journal_page(tenant, scope, cursor, 128, 128, &router)
+                .await?,
+            None
+        );
+        let classified = started.elapsed();
+        let started = Instant::now();
+        let snapshot = backend.create_snapshot(tenant, scope, &[]).await?;
+        let limits = SnapshotClassificationPageLimits {
+            max_snapshots: 1,
+            max_entities: 256,
+            max_payload_bytes: 256 * 128,
+        };
+        assert_eq!(
+            backend
+                .classify_retained_snapshot_page(tenant, scope, None, limits, &router)
+                .await?,
+            Some(snapshot.snapshot_id)
+        );
+        assert!(
+            backend
+                .scan_snapshot_classification_gaps_in_scope(tenant, scope, None, 1)
+                .await?
+                .uncovered
+                .is_empty()
+        );
+        let snapshotted = started.elapsed();
+        println!(
+            "attendance qualification: {EVENTS} commits in {committed:?}; {EVENTS} journal classifications in {classified:?}; snapshot creation and classification in {snapshotted:?}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn attendance_classifies_both_subjects_and_refuses_unknown_history()
     -> Result<(), Box<dyn std::error::Error>> {
