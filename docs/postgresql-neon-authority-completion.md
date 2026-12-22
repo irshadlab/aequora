@@ -183,3 +183,21 @@ The independent hosted Stoolap HTTP lost-reply pairing passed through migration 
 The December 21 private provider and typed historical-classification batch passed `postgres_live` on local PostgreSQL and `neon_pooled_runtime_and_direct_migration_endpoints_are_real` on a fresh disposable hosted database through migration 80 (336.57 s). The hosted fixture classified exact typed journal identity and verified snapshot root before compaction. Hosted management-plane PITR, production fencing and throughput remain deployment gates.
 
 The fresh hosted Neon direct migration/pooled runtime test passed through migration 80 (336.57 s), including typed journal/snapshot classification. The hosted Stoolap 0.5.1 HTTP lost-reply pairing passed (87.55 s). The disposable database was removed. Hosted PITR and production qualification remain open.
+
+## December 22, 2026 scoped classification restore evidence
+
+Local `postgres_live` passed through migration 80 with scope-filtered snapshot classification, exact replay and end-of-scan checks. The school ERP live fixture published exact student and teacher coverage through journal and snapshot page entry points and rejected changed coverage. A disposable PostgreSQL logical `pg_dump`/`pg_restore` drill preserved counts and exact SHA-256 row digests for journal subject coverage (5), snapshot subject coverage (5), publication roots (8), applied operations (17), audit rows (17), retained sync events (14), and durable side-effect jobs (15). The restored database was removed. The hosted CLI management session was rejected by Neon with `invalid_grant`; management-plane reauthentication is required for a disposable hosted PITR drill.
+
+The dump and restored database produced the same canonical sorted JSON-row SHA-256 values:
+
+| Table | Rows | SHA-256 |
+| --- | ---: | --- |
+| `aequora_journal_subject_coverage` | 5 | `f3434d1bd82e44c3daf3a59984fa962acfb781456c899c2c7781c43fc1148651` |
+| `aequora_snapshot_subject_coverage` | 5 | `ad84ae81471befe62baba98b7bc8578758e44b9ff3c0fc7868cecd999b86680b` |
+| `aequora_snapshot_publication_roots` | 8 | `aa565f30cd497682f33c1d54e169ee61bbcd60b08d6c7568c760aa6bc1d297ee` |
+| `aequora_applied_operations` | 17 | `e64136b26c6ec51bbe44913b0faa93b46728b910d5e13347e36734d3c998f76d` |
+| `aequora_audit_log` | 17 | `ec7ce1072687e65d60e72b0de9ffd58e0af82da34522df2fd8100fe04df9bc4d` |
+| `aequora_sync_events` | 14 | `047812f1865fa55c54963302943d6d83eaae679ce03b3c0ccbaae3b5295bf782` |
+| `aequora_side_effect_jobs` | 15 | `011bd3677d349be89eee6fdf25b6f0733b015de9bc1b3248db3e4e86c49e5a90` |
+
+Fresh disposable hosted Neon direct migration/pooled runtime through migration 80 passed (324.70 s). The same database passed the real attendance subject-coverage test through direct/pooled endpoints (112.28 s), including scope-filtered journal/snapshot publication, exact replay and rejection of changed coverage, and Stoolap 0.5.1 HTTP lost-reply pairing (86.95 s). The disposable database was removed. Hosted point-in-time restore was attempted at the management-plane authentication boundary. The installed Neon CLI profile returned `invalid_grant` for its stored OAuth session, preventing project/branch discovery and disposable restore-branch creation. SQL credentials remained valid. Reauthentication is required for hosted PITR; no production branch was modified.
