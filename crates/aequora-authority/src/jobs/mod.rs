@@ -654,6 +654,11 @@ pub trait JobHandler: Send + Sync {
     ) -> Result<JobRunOutcome, JobError>;
 }
 
+/// An external-effect handler must persist the exact attempt before dispatch
+/// and reconcile ambiguous outcomes by fenced receipt lookup. Implementations
+/// must tolerate cancellation at any point without blind effect resubmission.
+pub trait FencedExternalJobHandler: JobHandler {}
+
 pub trait JobPayloadUpcaster: Send + Sync {
     fn kind(&self) -> JobKind;
     fn source_version(&self) -> JobPayloadSchemaVersion;
