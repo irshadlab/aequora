@@ -39,6 +39,55 @@ CREATE TABLE aequora_incident_custody_purges (
 
 ";
 
+/// Authority-backed preparation-only adapter for a separately hosted incident assembler.
+/// Both checks use the existing durable attempt and live database-time lease locks.
+pub struct PostgresFencedIncidentPreparer<R> {
+    admin: std::sync::Arc<PostgresAdminStore<R>>,
+    preparer: std::sync::Arc<dyn IncidentArtifactPreparer>,
+}
+impl<R: AdminBlockingRuntime> PostgresFencedIncidentPreparer<R> {
+    #[must_use]
+    pub fn new(
+        admin: std::sync::Arc<PostgresAdminStore<R>>,
+        preparer: std::sync::Arc<dyn IncidentArtifactPreparer>,
+    ) -> Self {
+        Self { admin, preparer }
+    }
+    async fn check(&self, dispatch: &ExternalGovernanceDispatch) -> Result<(), GovernanceError> {
+        let mut tx = self
+            .admin
+            .transaction()
+            .await
+            .map_err(|_| GovernanceError::ExternalEffectUnverified)?;
+        validate_live_dispatch(&mut tx, dispatch)
+            .await
+            .map_err(|_| GovernanceError::ExternalEffectUnverified)?;
+        tx.commit()
+            .await
+            .map_err(|_| GovernanceError::ExternalEffectUnverified)
+    }
+}
+#[async_trait]
+impl<R: AdminBlockingRuntime> IncidentArtifactPreparer for PostgresFencedIncidentPreparer<R> {
+    async fn prepare(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<aequora_authority::governance::PreparedIncidentArtifact, GovernanceError> {
+        let ExternalGovernanceWork::CreateIncidentBundle(request) = &dispatch.work else {
+            return Err(GovernanceError::InvalidPurgePlan);
+        };
+        self.check(dispatch).await?;
+        let artifact = self.preparer.prepare(dispatch).await?;
+        artifact.custody_evidence(request, request.requested_at_unix_ms)?;
+        self.check(dispatch).await?;
+        Ok(artifact)
+    }
+}
+impl<R: AdminBlockingRuntime> aequora_authority::governance::LiveIncidentArtifactPreparer
+    for PostgresFencedIncidentPreparer<R>
+{
+}
+
 /// A custody provider whose registered storage surface is the same PostgreSQL
 /// authority database. External backup/WAL/key-copy removal requires independently
 /// verified provider evidence before the local object is removed.
