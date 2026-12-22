@@ -119,3 +119,7 @@ The local PostgreSQL migration 80 and Stoolap 0.5.1 HTTP lost-reply pairing pass
 The hosted Neon migration 80 pairing passed on retry (82.33 s) with unchanged correctness assertions and added failure diagnostics. The disposable hosted database was removed.
 
 The fresh hosted Neon direct migration/pooled runtime test passed through migration 80 (336.57 s), including typed journal/snapshot classification. The hosted Stoolap 0.5.1 HTTP lost-reply pairing passed (87.55 s). The disposable database was removed. Hosted PITR and production qualification remain open.
+
+December 22 local Stoolap 0.5.1 HTTP lost-reply pairing with PostgreSQL authority passed (0.67 s) after scoped historical classification and distributed retention lookup changes.
+
+Fresh disposable hosted Neon direct migration/pooled runtime through migration 80 passed (324.70 s). The same database passed the real attendance subject-coverage test through direct/pooled endpoints (112.28 s), including scope-filtered journal/snapshot publication, exact replay and rejection of changed coverage, and Stoolap 0.5.1 HTTP lost-reply pairing (86.95 s). The disposable database was removed. Hosted point-in-time restore was attempted at the management-plane authentication boundary. The installed Neon CLI profile returned `invalid_grant` for its stored OAuth session, preventing project/branch discovery and disposable restore-branch creation. SQL credentials remained valid. Reauthentication is required for hosted PITR; no production branch was modified.
