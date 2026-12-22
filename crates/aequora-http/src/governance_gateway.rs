@@ -2,9 +2,10 @@
 use crate::{RequestHeaders, read_bounded};
 use aequora_authority::governance::{
     ExternalGovernanceDispatch, ExternalGovernanceProvider, ExternalGovernanceReceipt,
-    ExternalGovernanceWork, GovernanceError, IncidentOtherCopiesEvidence,
+    ExternalGovernanceWork, GovernanceError, IncidentArtifactPreparer, IncidentOtherCopiesEvidence,
     IncidentOtherCopiesVerifier, IncidentSurfaceRemovalEvidence, IncidentSurfaceRemovalRequest,
-    IncidentSurfaceRemovalVerifier, StorageSurfaceId,
+    IncidentSurfaceRemovalVerifier, PreparedIncidentArtifact, RemoteIncidentPreparation,
+    StorageSurfaceId,
 };
 use async_trait::async_trait;
 use http::{HeaderValue, header::CONTENT_TYPE};
@@ -19,6 +20,7 @@ pub struct HttpGovernanceGateway {
     lookup_endpoint: Url,
     retention_endpoint: Url,
     surface_endpoint: Url,
+    preparation_endpoint: Url,
     headers: Arc<dyn RequestHeaders>,
     limits: (usize, usize),
 }
@@ -59,12 +61,16 @@ impl HttpGovernanceGateway {
         let surface_endpoint = endpoint
             .join("/governance/v1/verify-incident-surface")
             .map_err(|_| GovernanceError::InvalidPurgePlan)?;
+        let preparation_endpoint = endpoint
+            .join("/governance/v1/prepare-incident-artifact")
+            .map_err(|_| GovernanceError::InvalidPurgePlan)?;
         Ok(Self {
             client,
             execute_endpoint,
             lookup_endpoint,
             retention_endpoint,
             surface_endpoint,
+            preparation_endpoint,
             headers,
             limits,
         })
@@ -183,5 +189,25 @@ impl IncidentSurfaceRemovalVerifier for HttpGovernanceGateway {
             self.post_payload(&self.surface_endpoint, &request).await?;
         evidence.verify_against(dispatch, surface)?;
         Ok(evidence)
+    }
+}
+
+/// Collects a protected artifact from a separately hosted live-fenced assembler.
+#[async_trait]
+impl IncidentArtifactPreparer for HttpGovernanceGateway {
+    async fn prepare(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<PreparedIncidentArtifact, GovernanceError> {
+        if !matches!(
+            dispatch.work,
+            ExternalGovernanceWork::CreateIncidentBundle(_)
+        ) {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        let response: RemoteIncidentPreparation =
+            self.post(&self.preparation_endpoint, dispatch).await?;
+        response.verify_against(dispatch)?;
+        Ok(response.artifact)
     }
 }
