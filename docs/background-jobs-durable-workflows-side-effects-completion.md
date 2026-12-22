@@ -173,9 +173,13 @@ exercises owned routing and receipt-only recovery through these handlers.
 Actual deployment registration, scheduling and provider credentials remain
 host integrations.
 
+## Registered fenced external workers
+
+`aequora_authority::jobs::FencedExternalJobHandler` defines record-before-effect and lookup-only recovery obligations. `aequora_server::jobs::JobWorkerPlanner::{run_one_external,run_external_worker}` uses the existing fenced claim and outcome path, with ambiguous external timeouts classified as `ProviderTransient`. `ReviewedExternalGovernanceHandler` implements this contract. `aequora_axum::worker_runtime::TokioWorkerGroup` validates owned registrations, shares execution-class capacity, stops new claims on shutdown or worker failure and drains admitted work. `job_workflow_side_effect_contracts` tests external completion, timeout and worker polling; Axum tests cover registration and capacity. Actual worker process deployment, tenant discovery and provider idempotency qualification remain host-owned.
+
 ## Remaining / Left & Environment Gates
 
-**Repository and host integration.** The host supplies worker runtime hooks, polling cadence and
+**Repository and host integration.** The host configures the worker group, polling cadence and
 tenant discovery, authenticated workflow event sources, provider adapters and bulkheads, tenant
 and provider routing, and concrete result command mapping and submission through its authority
 operation pipeline. Expired external jobs
