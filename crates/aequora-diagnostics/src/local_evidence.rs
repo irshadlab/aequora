@@ -465,6 +465,170 @@ impl DiagnosticProvider for TenantRuntimeInventory {
     }
 }
 
+/// Bounded, incident-specific metadata from an explicitly isolated replay sandbox.
+/// Collection only reads previously recorded reports; it never executes replay.
+pub struct TenantReplayEvidence {
+    tenant: TenantId,
+    max_incidents: usize,
+    replay_slot: Mutex<()>,
+    reports: Mutex<BTreeMap<super::IncidentId, (DiagnosticRequest, DiagnosticRecord)>>,
+}
+
+impl TenantReplayEvidence {
+    /// # Errors
+    /// Rejects invalid tenant identity or capacity.
+    pub fn new(tenant: TenantId, max_incidents: usize) -> Result<Self, DiagnosticError> {
+        if tenant.as_uuid().is_nil() || max_incidents == 0 || max_incidents > 4096 {
+            return Err(DiagnosticError::InvalidLimits);
+        }
+        Ok(Self {
+            tenant,
+            max_incidents,
+            replay_slot: Mutex::new(()),
+            reports: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    /// Executes replay in the supplied isolated sandbox and stores only derived
+    /// metadata, bound to the exact incident request and historical boundary.
+    /// # Errors
+    /// Rejects unbound, unbounded, conflicting or production-attached replay.
+    pub fn record_replay(
+        &self,
+        request: &DiagnosticRequest,
+        sandbox: &mut dyn super::ReplaySandbox,
+        manifest: &super::ReplayManifest,
+        available_handler_version: &str,
+    ) -> Result<(), DiagnosticError> {
+        request.validate(true)?;
+        if request.tenant_id != self.tenant
+            || request.incident_id.as_uuid().is_nil()
+            || !request
+                .requested_sections
+                .contains(&DiagnosticSectionId::Replay)
+            || request.boundary.is_none()
+            || manifest.handler_version.is_empty()
+            || manifest.handler_version.len() > 128
+            || available_handler_version.len() > 128
+            || manifest.expected_plan_digest == [0; 32]
+            || manifest.expected_outcome_digest == Some([0; 32])
+            || manifest.faults.len() > 256
+        {
+            return Err(DiagnosticError::InvalidManifest);
+        }
+        if sandbox.is_production_attached() {
+            return Err(DiagnosticError::ProductionReplayForbidden);
+        }
+        let total_delay = manifest
+            .faults
+            .iter()
+            .try_fold(0_u64, |total, fault| match fault {
+                super::FaultAction::DelayResponse { millis } => total.checked_add(*millis),
+                _ => Some(total),
+            })
+            .ok_or(DiagnosticError::InvalidManifest)?;
+        if total_delay > request.policy.max_time_window_ms {
+            return Err(DiagnosticError::LimitExceeded("replay fault delay"));
+        }
+        let _replay_slot = self
+            .replay_slot
+            .try_lock()
+            .map_err(|_| DiagnosticError::LimitExceeded("concurrent replay"))?;
+        {
+            let reports = self
+                .reports
+                .lock()
+                .map_err(|_| DiagnosticError::RegistryUnavailable)?;
+            if reports.contains_key(&request.incident_id) || reports.len() >= self.max_incidents {
+                return Err(DiagnosticError::LimitExceeded(
+                    "replay evidence capacity or duplicate incident",
+                ));
+            }
+        }
+        let report = super::replay_in_sandbox(sandbox, manifest, available_handler_version)?;
+        let mut fields = BTreeMap::from([
+            (
+                "expected_plan_digest".into(),
+                operational(DiagnosticValue::Digest(manifest.expected_plan_digest)),
+            ),
+            (
+                "exact_handler".into(),
+                operational(DiagnosticValue::Number(i64::from(report.exact_handler))),
+            ),
+            (
+                "plan_matches".into(),
+                operational(DiagnosticValue::Number(i64::from(report.plan_matches))),
+            ),
+            (
+                "simulated_side_effects".into(),
+                operational(DiagnosticValue::Number(
+                    i64::try_from(report.simulated_side_effect_count)
+                        .map_err(|_| DiagnosticError::InvalidManifest)?,
+                )),
+            ),
+            (
+                "fault_count".into(),
+                operational(DiagnosticValue::Number(
+                    i64::try_from(manifest.faults.len())
+                        .map_err(|_| DiagnosticError::InvalidManifest)?,
+                )),
+            ),
+        ]);
+        if let Some(matches) = report.outcome_matches {
+            fields.insert(
+                "outcome_matches".into(),
+                operational(DiagnosticValue::Number(i64::from(matches))),
+            );
+        }
+        let record = DiagnosticRecord {
+            kind: "isolated-replay-report".into(),
+            confidence: EvidenceConfidence::Derived,
+            fields,
+        };
+        let mut reports = self
+            .reports
+            .lock()
+            .map_err(|_| DiagnosticError::RegistryUnavailable)?;
+        reports.insert(request.incident_id, (request.clone(), record));
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DiagnosticProvider for TenantReplayEvidence {
+    async fn diagnostics(
+        &self,
+        request: &DiagnosticRequest,
+        section: DiagnosticSectionId,
+    ) -> Result<DiagnosticSection, DiagnosticError> {
+        request.validate(true)?;
+        if request.tenant_id != self.tenant
+            || section != DiagnosticSectionId::Replay
+            || !request.requested_sections.contains(&section)
+        {
+            return Err(DiagnosticError::InvalidSectionCount);
+        }
+        let reports = self
+            .reports
+            .lock()
+            .map_err(|_| DiagnosticError::RegistryUnavailable)?;
+        let (bound_request, record) = reports
+            .get(&request.incident_id)
+            .ok_or(DiagnosticError::RegistryUnavailable)?;
+        if bound_request != request {
+            return Err(DiagnosticError::PlanDigestMismatch);
+        }
+        let result = DiagnosticSection {
+            id: section,
+            schema_version: DIAGNOSTIC_SECTION_SCHEMA_VERSION,
+            confidence: EvidenceConfidence::Derived,
+            records: vec![record.clone()],
+            truncated_records: 0,
+        };
+        DefaultDiagnosticSanitizer.sanitize(result, &request.policy)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,6 +680,82 @@ mod tests {
             boundary: None,
             policy: DiagnosticPolicy::support_minimal(),
         }
+    }
+    struct ReplayFixture {
+        production: bool,
+        calls: usize,
+    }
+    impl crate::ReplaySandbox for ReplayFixture {
+        fn replay(
+            &mut self,
+            _: &crate::ReplayManifest,
+        ) -> Result<crate::ReplayOutcome, DiagnosticError> {
+            self.calls += 1;
+            Ok(crate::ReplayOutcome {
+                plan_digest: [1; 32],
+                outcome_digest: [2; 32],
+                simulated_side_effects: Vec::new(),
+            })
+        }
+        fn is_production_attached(&self) -> bool {
+            self.production
+        }
+    }
+    #[test]
+    fn replay_evidence_is_isolated_bounded_and_bound_to_exact_incident()
+    -> Result<(), DiagnosticError> {
+        let tenant = TenantId::new();
+        let scope = SyncScopeId::new();
+        let provider = TenantReplayEvidence::new(tenant, 1)?;
+        let mut query = request(tenant, scope, DiagnosticSectionId::Replay);
+        query.boundary = Some(crate::BundleBoundary {
+            authority_epoch: aequora_types::AuthorityEpoch::INITIAL,
+            journal_sequence: aequora_types::Sequence(1),
+        });
+        let manifest = crate::ReplayManifest {
+            level: crate::ReproductionLevel::ProtocolReplay,
+            seed: 1,
+            handler_version: "v1".into(),
+            expected_plan_digest: [1; 32],
+            expected_outcome_digest: Some([2; 32]),
+            faults: vec![crate::FaultAction::DropResponse],
+        };
+        let mut sandbox = ReplayFixture {
+            production: true,
+            calls: 0,
+        };
+        assert!(
+            provider
+                .record_replay(&query, &mut sandbox, &manifest, "v1")
+                .is_err()
+        );
+        assert_eq!(sandbox.calls, 0);
+        sandbox.production = false;
+        provider.record_replay(&query, &mut sandbox, &manifest, "v1")?;
+        let result = ready(provider.diagnostics(&query, DiagnosticSectionId::Replay))?;
+        assert_eq!(result.records.len(), 1);
+        assert_eq!(result.confidence, EvidenceConfidence::Derived);
+        assert_eq!(sandbox.calls, 1);
+        assert!(
+            provider
+                .record_replay(&query, &mut sandbox, &manifest, "v1")
+                .is_err()
+        );
+        let mut changed = query.clone();
+        changed.selectors = vec![DiagnosticSelector::Scope(SyncScopeId::new())];
+        assert!(ready(provider.diagnostics(&changed, DiagnosticSectionId::Replay)).is_err());
+        changed = query.clone();
+        changed.tenant_id = TenantId::new();
+        assert!(ready(provider.diagnostics(&changed, DiagnosticSectionId::Replay)).is_err());
+        changed = query;
+        changed.incident_id = IncidentId::new();
+        assert!(
+            provider
+                .record_replay(&changed, &mut sandbox, &manifest, "v1")
+                .is_err()
+        );
+        assert_eq!(sandbox.calls, 1);
+        Ok(())
     }
     #[test]
     fn flight_recorder_scopes_filters_sanitizes_and_bounds_current_evidence()
