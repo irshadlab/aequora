@@ -117,3 +117,5 @@ The hosted Neon pairing passed again through migration 79 (78.33 s), and the dis
 
 The local PostgreSQL migration 80 and Stoolap 0.5.1 HTTP lost-reply pairing passed.
 The hosted Neon migration 80 pairing passed on retry (82.33 s) with unchanged correctness assertions and added failure diagnostics. The disposable hosted database was removed.
+
+The fresh hosted Neon direct migration/pooled runtime test passed through migration 80 (336.57 s), including typed journal/snapshot classification. The hosted Stoolap 0.5.1 HTTP lost-reply pairing passed (87.55 s). The disposable database was removed. Hosted PITR and production qualification remain open.
