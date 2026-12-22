@@ -2,7 +2,9 @@
 use crate::{RequestHeaders, read_bounded};
 use aequora_authority::governance::{
     ExternalGovernanceDispatch, ExternalGovernanceProvider, ExternalGovernanceReceipt,
-    GovernanceError,
+    ExternalGovernanceWork, GovernanceError, IncidentOtherCopiesEvidence,
+    IncidentOtherCopiesVerifier, IncidentSurfaceRemovalEvidence, IncidentSurfaceRemovalRequest,
+    IncidentSurfaceRemovalVerifier, StorageSurfaceId,
 };
 use async_trait::async_trait;
 use http::{HeaderValue, header::CONTENT_TYPE};
@@ -15,6 +17,8 @@ pub struct HttpGovernanceGateway {
     client: Client,
     execute_endpoint: Url,
     lookup_endpoint: Url,
+    retention_endpoint: Url,
+    surface_endpoint: Url,
     headers: Arc<dyn RequestHeaders>,
     limits: (usize, usize),
 }
@@ -49,10 +53,18 @@ impl HttpGovernanceGateway {
         let lookup_endpoint = endpoint
             .join("/governance/v1/lookup-fenced")
             .map_err(|_| GovernanceError::InvalidPurgePlan)?;
+        let retention_endpoint = endpoint
+            .join("/governance/v1/verify-incident-other-copies")
+            .map_err(|_| GovernanceError::InvalidPurgePlan)?;
+        let surface_endpoint = endpoint
+            .join("/governance/v1/verify-incident-surface")
+            .map_err(|_| GovernanceError::InvalidPurgePlan)?;
         Ok(Self {
             client,
             execute_endpoint,
             lookup_endpoint,
+            retention_endpoint,
+            surface_endpoint,
             headers,
             limits,
         })
@@ -65,8 +77,16 @@ impl HttpGovernanceGateway {
         dispatch: &ExternalGovernanceDispatch,
     ) -> Result<Reply, GovernanceError> {
         dispatch.digest()?;
+        self.post_payload(endpoint, dispatch).await
+    }
+
+    async fn post_payload<Reply: serde::de::DeserializeOwned>(
+        &self,
+        endpoint: &Url,
+        payload: &impl serde::Serialize,
+    ) -> Result<Reply, GovernanceError> {
         let body =
-            aequora_codec::to_json(dispatch).map_err(|_| GovernanceError::InvalidPurgePlan)?;
+            aequora_codec::to_json(payload).map_err(|_| GovernanceError::InvalidPurgePlan)?;
         if body.len() > self.limits.0 {
             return Err(GovernanceError::LimitExceeded);
         }
@@ -122,5 +142,46 @@ impl ExternalGovernanceProvider for HttpGovernanceGateway {
             self.post(&self.execute_endpoint, dispatch).await?;
         receipt.verify_against(dispatch)?;
         Ok(receipt)
+    }
+}
+
+/// Reads independently durable external-copy evidence over the private provider plane.
+#[async_trait]
+impl IncidentOtherCopiesVerifier for HttpGovernanceGateway {
+    async fn verify_removed(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<IncidentOtherCopiesEvidence, GovernanceError> {
+        if !matches!(
+            dispatch.work,
+            ExternalGovernanceWork::PurgeIncidentBundle(_)
+        ) {
+            return Err(GovernanceError::InvalidPurgePlan);
+        }
+        let evidence: IncidentOtherCopiesEvidence =
+            self.post(&self.retention_endpoint, dispatch).await?;
+        evidence.verify_against(dispatch)?;
+        Ok(evidence)
+    }
+}
+
+/// Independent per-surface lookup transport. No request is sent for an invalid
+/// surface or dispatch; the response must bind both exactly.
+#[async_trait]
+impl IncidentSurfaceRemovalVerifier for HttpGovernanceGateway {
+    async fn verify_surface_removed(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+        surface: StorageSurfaceId,
+    ) -> Result<IncidentSurfaceRemovalEvidence, GovernanceError> {
+        let request = IncidentSurfaceRemovalRequest {
+            dispatch: dispatch.clone(),
+            surface,
+        };
+        request.verify()?;
+        let evidence: IncidentSurfaceRemovalEvidence =
+            self.post_payload(&self.surface_endpoint, &request).await?;
+        evidence.verify_against(dispatch, surface)?;
+        Ok(evidence)
     }
 }
