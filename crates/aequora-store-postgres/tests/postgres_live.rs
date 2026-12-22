@@ -442,6 +442,80 @@ async fn verify_schema(backend: &SqlxPostgresBackend) {
     assert_eq!(schema.applied_version, POSTGRES_SCHEMA_VERSION);
 }
 
+struct QualificationClassifier {
+    operation: OperationId,
+    entity: EntityRef,
+}
+impl aequora_store_postgres::historical_classification::HistoricalEntityClassifier
+    for QualificationClassifier
+{
+    fn journal(
+        &self,
+        event: aequora_store_postgres::historical_classification::HistoricalJournalEvent,
+        payload: &[u8],
+    ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, aequora_store::StoreError> {
+        assert_eq!(event.operation_id, self.operation);
+        assert_eq!(event.entity, self.entity);
+        assert_eq!(payload, b"authoritative attendance");
+        Ok(Vec::new())
+    }
+    fn snapshot(
+        &self,
+        _: aequora_store_postgres::historical_classification::SnapshotClassificationBoundary,
+        _: SyncScopeId,
+        entity: &aequora_protocol::SnapshotEntity,
+    ) -> Result<Vec<aequora_authority::governance::DataSubjectRef>, aequora_store::StoreError> {
+        assert_eq!(entity.entity, self.entity);
+        assert_eq!(entity.payload, b"authoritative attendance");
+        Ok(Vec::new())
+    }
+}
+
+async fn verify_routed_classification(
+    backend: &SqlxPostgresBackend,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    operation: OperationId,
+    entity: EntityRef,
+    snapshot: aequora_types::SnapshotId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use aequora_store_postgres::historical_classification::{
+        HistoricalClassificationRoute, HistoricalClassificationRouter,
+        SnapshotClassificationBoundary,
+    };
+    let mut router = HistoricalClassificationRouter::default();
+    router.register(
+        HistoricalClassificationRoute {
+            tenant,
+            scope,
+            entity_type: entity.entity_type,
+        },
+        std::sync::Arc::new(QualificationClassifier { operation, entity }),
+    )?;
+    assert_eq!(
+        backend
+            .classify_retained_journal_page(tenant, scope, Sequence(0), 10, 1024, &router)
+            .await?,
+        Some(Sequence(1))
+    );
+    let root: Vec<u8> = sqlx::query_scalar(
+        "SELECT root FROM aequora_snapshot_publication_roots WHERE tenant_id=$1 AND snapshot_id=$2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(snapshot.as_uuid())
+    .fetch_one(backend.pool())
+    .await?;
+    let boundary = SnapshotClassificationBoundary {
+        tenant,
+        snapshot,
+        publication_root: root.try_into().map_err(|_| "invalid snapshot root")?,
+    };
+    backend
+        .classify_retained_snapshot(boundary, 10, 1024, &router)
+        .await?;
+    Ok(())
+}
+
 async fn verify_data_path(
     backend: &SqlxPostgresBackend,
     tenant: TenantId,
@@ -472,6 +546,17 @@ async fn verify_data_path(
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(snapshot.entities.len(), 1);
     assert_eq!(snapshot.descriptor.cursor.sequence, Sequence(1));
+
+    verify_routed_classification(
+        backend,
+        tenant,
+        scope,
+        operation_id,
+        entity,
+        descriptor.snapshot_id,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{error}"));
 
     let removed = backend
         .compact_journal(tenant, scope, Sequence(1))
