@@ -135,6 +135,10 @@ WAL PITR exercise restores an exact named point and verifies nine durable-table
 digests; production independent witness and physical routing/PITR still require
 deployment qualification.
 
+## Promotion provider ingress
+
+`aequora_axum::provider_control` implements the private HTTP routes for `HttpPromotionGateway`: `fence-previous-writer`, `verify-candidate`, `switch-traffic`. Each requires separately authorized global administrative authority, an approved plan and consistent transition identity. Switch requires serving-primary evidence and matching receipt. Axum library tests cover valid dispatch and refusal before provider effects. Physical fencing, durable provider-side receipts and monotonic traffic routing still require deployment-specific implementation and qualification.
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host owns approval authentication, physical fencing,
