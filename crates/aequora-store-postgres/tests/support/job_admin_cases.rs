@@ -1178,7 +1178,8 @@ pub(super) async fn verify_fenced_incident_custody(
         jobs::JobHandler,
     };
     use aequora_store_postgres::admin_store::{
-        GovernanceWork, GovernanceWorkReceipt, GovernanceWorkSpec, PostgresIncidentCustodyProvider,
+        GovernanceWork, GovernanceWorkReceipt, GovernanceWorkSpec, PostgresFencedIncidentPreparer,
+        PostgresIncidentCustodyProvider,
     };
     let tenant = TenantId::new();
     let now = u64::try_from(
@@ -1232,9 +1233,13 @@ pub(super) async fn verify_fenced_incident_custody(
         calls: std::sync::atomic::AtomicUsize::new(0),
         bytes: protected_bytes.clone(),
     });
-    let provider = Arc::new(PostgresIncidentCustodyProvider::new(
+    let preparer = Arc::new(PostgresFencedIncidentPreparer::new(
         admin.clone(),
         source.clone(),
+    ));
+    let provider = Arc::new(PostgresIncidentCustodyProvider::new(
+        admin.clone(),
+        preparer,
     ));
     assert!(provider.lookup_fenced(&dispatch).await?.is_none());
     let mut altered = dispatch.clone();
@@ -1401,12 +1406,15 @@ async fn verify_custody_revision_race(
         dispatch_admin.reviewed_external_governance_dispatch(lease)
     })
     .await??;
-    let provider = PostgresIncidentCustodyProvider::new(
-        admin,
-        Arc::new(RevisingCustodyPreparer {
-            pool: backend.pool().clone(),
-        }),
+    let preparer = Arc::new(
+        aequora_store_postgres::admin_store::PostgresFencedIncidentPreparer::new(
+            admin.clone(),
+            Arc::new(RevisingCustodyPreparer {
+                pool: backend.pool().clone(),
+            }),
+        ),
     );
+    let provider = PostgresIncidentCustodyProvider::new(admin, preparer);
     assert!(provider.execute_fenced(&dispatch).await.is_err());
     assert!(provider.lookup_fenced(&dispatch).await?.is_none());
     let count: i64 = sqlx::query_scalar(
