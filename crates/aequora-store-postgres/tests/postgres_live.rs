@@ -481,7 +481,7 @@ async fn verify_routed_classification(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use aequora_store_postgres::historical_classification::{
         HistoricalClassificationRoute, HistoricalClassificationRouter,
-        SnapshotClassificationBoundary,
+        SnapshotClassificationPageLimits,
     };
     let mut router = HistoricalClassificationRouter::default();
     router.register(
@@ -498,21 +498,35 @@ async fn verify_routed_classification(
             .await?,
         Some(Sequence(1))
     );
-    let root: Vec<u8> = sqlx::query_scalar(
-        "SELECT root FROM aequora_snapshot_publication_roots WHERE tenant_id=$1 AND snapshot_id=$2",
-    )
-    .bind(tenant.as_uuid())
-    .bind(snapshot.as_uuid())
-    .fetch_one(backend.pool())
-    .await?;
-    let boundary = SnapshotClassificationBoundary {
-        tenant,
-        snapshot,
-        publication_root: root.try_into().map_err(|_| "invalid snapshot root")?,
+    let limits = SnapshotClassificationPageLimits {
+        max_snapshots: 1,
+        max_entities: 10,
+        max_payload_bytes: 1024,
     };
-    backend
-        .classify_retained_snapshot(boundary, 10, 1024, &router)
-        .await?;
+    assert_eq!(
+        backend
+            .classify_retained_snapshot_page(tenant, SyncScopeId::new(), None, limits, &router)
+            .await?,
+        None
+    );
+    assert_eq!(
+        backend
+            .classify_retained_snapshot_page(tenant, scope, None, limits, &router)
+            .await?,
+        Some(snapshot)
+    );
+    assert_eq!(
+        backend
+            .classify_retained_snapshot_page(tenant, scope, None, limits, &router)
+            .await?,
+        Some(snapshot)
+    );
+    assert_eq!(
+        backend
+            .classify_retained_snapshot_page(tenant, scope, Some(snapshot), limits, &router)
+            .await?,
+        None
+    );
     Ok(())
 }
 
