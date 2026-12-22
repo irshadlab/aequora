@@ -28,9 +28,10 @@ pub(crate) use audit_export::{MIGRATION_0063, MIGRATION_0064};
 pub use reviewed_governance::{
     DomainErasureApplication, DomainErasureBinding, DomainErasureRoute, DomainErasureRouter,
     ExternalGovernanceProgress, GovernanceWork, GovernanceWorkReceipt, GovernanceWorkSpec,
-    GovernanceWorkerError, MappedDomainErasureCommand, PostgresIncidentCustodyProvider,
-    ReviewedDomainErasureHandler, ReviewedExternalGovernanceHandler, incident_bundle_purge_work,
-    incident_bundle_work, register_reviewed_governance_jobs,
+    GovernanceWorkerError, MappedDomainErasureCommand, PostgresFencedIncidentPreparer,
+    PostgresIncidentCustodyProvider, ReviewedDomainErasureHandler,
+    ReviewedExternalGovernanceHandler, incident_bundle_purge_work, incident_bundle_work,
+    register_reviewed_governance_jobs,
 };
 pub(crate) use reviewed_governance::{
     MIGRATION_0075, MIGRATION_0077, MIGRATION_0080, authorize_domain_erasure_commit,
