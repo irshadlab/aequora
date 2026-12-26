@@ -181,6 +181,10 @@ host integrations.
 
 The reviewed external governance worker can use `HttpGovernanceGateway` as `IncidentArtifactPreparer` through the private preparation route. `PostgresFencedIncidentPreparer` checks the exact persisted live attempt, current authority, governance revision and database-time lease both before and after the assembler runs. The adapter does not publish anything. The original custody provider still validates the live fence before its physical receipt/bytes transaction. The fresh `postgres_jobs` test exercises normal preparation and the revision-race refusal. Deployed polling, provider credentials and physical external effects remain environment-owned (`AEQ-INV-JOB001`–`JOB009`).
 
+## Coordinated worker and HTTP deployment lifecycle
+
+`aequora_axum::worker_runtime::WorkerDeployment::serve` validates all registered local and external worker kinds, capabilities and shared capacity before serving HTTP or claiming jobs. It composes the existing `TokioWorkerGroup` and `serve_with_lifecycle`: host shutdown, regional drain, listener termination and worker termination stop both admission paths and await already admitted work. The worker host directly checks the irreversible listener lifecycle before reservation; pre-drained and immediately stopped deployments claim no work. `deployed_listener_and_worker_stop_together_on_regional_drain` exercises a real loopback listener and a store fixture with observable claims, verifies socket closure and absence of later claims. Deployment supplies the production store, registry, credentials and process scheduling. No job lease, transaction or idempotency contract changes (`AEQ-INV-JOB001`–`JOB009`).
+
 ## Remaining / Left & Environment Gates
 
 **Repository and host integration.** The host configures the worker group, polling cadence and
@@ -237,3 +241,7 @@ locally on PostgreSQL 18. The adapter unit test `recurring_backlog_respects_miss
 covers all four fixed-interval backlog policies and overflow rejection.
 
 Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through migration 80 (429.74 s), including direct migrations, pooled runtime and the new live-fenced preparation adapter. Hosted Stoolap 0.5.1 lost-reply HTTP pairing passed (77.71 s). The disposable hosted database was removed. Physical external-copy proof used a fixture; live separate storage and KMS/retention provider qualification remain open. Hosted PITR remains blocked by the Neon CLI `invalid_grant` management authentication failure.
+
+## December 26 shared host drain
+
+The Axum loopback fixture exercised coordinated worker and listener drain and refusal to claim on pre-drained and immediately stopped startup. Listener errors also begin draining and wait for admitted work. See [worker registration and verification](background-jobs-durable-workflows-side-effects-completion.md#coordinated-worker-and-http-deployment-lifecycle). Physical infrastructure switchover and production process registration remain deployment gates.
