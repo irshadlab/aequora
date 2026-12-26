@@ -181,6 +181,26 @@ pub fn encode_artifact_payload<T: Serialize>(
     Ok(bytes)
 }
 
+/// Decodes one bounded application-versioned artifact without accepting trailing bytes.
+/// # Errors
+/// Rejects oversized, malformed or concatenated artifacts.
+pub fn decode_artifact_payload<T: DeserializeOwned>(
+    bytes: &[u8],
+    max_bytes: u64,
+) -> Result<T, CodecError> {
+    if bytes.len() as u64 > max_bytes {
+        return Err(CodecError::PayloadTooLarge {
+            actual: bytes.len(),
+            maximum: usize::try_from(max_bytes).unwrap_or(usize::MAX),
+        });
+    }
+    let (value, trailing) = postcard::take_from_bytes(bytes)?;
+    if !trailing.is_empty() {
+        return Err(CodecError::Length);
+    }
+    Ok(value)
+}
+
 /// Encodes a serializable value as a checksummed Postcard Aequora frame.
 ///
 /// # Errors
@@ -443,6 +463,14 @@ pub fn to_ron<T: Serialize>(value: &T) -> Result<String, CodecError> {
         .map_err(|error| CodecError::Ron(error.to_string()))
 }
 
+/// Decodes RON diagnostic metadata.
+/// # Errors
+/// Rejects malformed RON.
+#[cfg(feature = "ron")]
+pub fn from_ron<T: DeserializeOwned>(value: &str) -> Result<T, CodecError> {
+    ron::from_str(value).map_err(|error| CodecError::Ron(error.to_string()))
+}
+
 /// Serializes a value as optional human-readable JSON for debugging, administration, or web
 /// interoperability. JSON is never used by the primary synchronization transport.
 ///
@@ -478,6 +506,20 @@ mod tests {
             super::encode_artifact_payload(&value, expected.len() as u64)?,
             expected
         );
+        assert_eq!(
+            decode_artifact_payload::<Vec<u8>>(&expected, expected.len() as u64)?,
+            value
+        );
+        assert!(matches!(
+            decode_artifact_payload::<Vec<u8>>(&expected, 32),
+            Err(CodecError::PayloadTooLarge { .. })
+        ));
+        let mut trailing = expected;
+        trailing.push(0);
+        assert!(matches!(
+            decode_artifact_payload::<Vec<u8>>(&trailing, 1024),
+            Err(CodecError::Length)
+        ));
         Ok(())
     }
 
