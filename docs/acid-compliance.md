@@ -237,3 +237,9 @@ Bounded exact protected artifact decoding and independent recipient, decrypted a
 The December 26 verification rerun passed 28 Axum, codec and server library tests, including a live listener drain, signed/unsigned envelope checks, incorrect recipient and tampering refusal. Fresh local PostgreSQL jobs/custody passed in 25.41 s. Strict all-target Clippy passed. The independent verification hook is opt-in and requires a trusted authenticated decryption provider. The tests use fixture keys. The approved recipient fingerprint, authenticated plaintext, inner and outer signatures when present, inventory, reviewed plan and sanitized sections are checked before the final PostgreSQL effect fence. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#independent-verification-before-physical-custody). Separate physical artifact publication, provider retention and KMS qualification remain open.
 
 The December 26 hosted rerun was interrupted after endpoint connection refusals and a stalled test. The recovered December 22 disposable database had one protected artifact, one attempt and zero purge receipts before the rerun. The database was removed after the stalled run. The new verification hook has fresh local coverage only. Earlier hosted migration 80 qualification remains historical. Management access again returned `invalid_grant`, blocking hosted PITR.
+
+## December 26 runtime qualification
+
+The PostgreSQL authority transaction, snapshot and compaction fixture passed with the retained-coverage diagnostic. The integrity worker finished in one attempt and recovered its admin receipt. Reviewed task coverage was published per event with source revalidation. The local lost-reply HTTP test reopened the Stoolap outbox for retry and confirmed Tx C recovery. Hosted repetition remains open.
+
+[Evidence and outstanding gates](../plan.md#december-26-runtime-qualification)
