@@ -269,9 +269,22 @@ difference between framework behavior and completed integrations.
 
 - **Environment and gates.** The December 26 hosted rerun was interrupted after endpoint connection refusals and a stalled test. The recovered December 22 disposable database had one protected artifact, one attempt and zero purge receipts before the rerun. The database was removed after the stalled run. The new verification hook has fresh local coverage only. Earlier hosted migration 80 qualification remains historical. Management access again returned `invalid_grant`, blocking hosted PITR. Architecture, database neutrality, diagnostics, jobs, admin, PostgreSQL authority, security, change feed, benchmarking, performance, cryptography and regional contracts, Axum and deployment checks passed. The loopback test required socket permission. Report links were checked across 49 active parts and three root specifications.
 
+### December 26 runtime qualification
+
+A fresh synthetic task scope had 29,552 contiguous retained events. Exact review of generated titles and notes preceded 231 bounded preview and publication pages. Repeating every publication returned zero gaps. SQL counted 29,552 coverage rows for that tenant and scope. Other data requires independent review.
+
+- [Part 14](docs/data-governance-retention-erasure-completion.md) adds reviewed task principal mapping, read-only journal and snapshot previews, and exact publication. The example covers canonical task data. Each host owns the mapping and review of its actual retained data.
+- [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) adds integrity worker registration, preflight, claim, durable receipt recovery and stop-claiming on termination. [Part 37](docs/postgresql-neon-authority-completion.md) supplies the shared migrated runtime connection.
+- [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) adds bounded coverage counters and incomplete-inventory detection. [Part 39](docs/axum-server-integration-completion.md) adds expiring, incident-bound loopback collector admission. The three live examples passed on one fresh local PostgreSQL authority.
+- [Parts 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md) and [45](docs/deployment-topologies-completion.md) exercised physical source shutdown, replication catch-up, standby promotion, client rerouting and custody on a separate filesystem. These local drills require regional repetition with application witnesses and real provider controls.
+- [Part 38](docs/stoolap-local-persistence-completion.md) passed local lost-reply recovery. [Part 47](docs/benchmarking-capacity-planning-completion.md) measured 29,552 operations in 180.89 seconds against PostgreSQL with six Stoolap clients, zero errors and 4,790/4,790 adversarial requests rejected.
+- **Hosted rerun.** Migration 80 was present. Custody timed out and the store was unavailable on retry. The client pairing encountered DNS failure and idle-in-transaction timeout. The task fixture stalled and was terminated. Neon confirmed removal of the disposable database. Management authentication returned `invalid_grant`. Hosted recovery requires renewed management access.
+
 ### Open environment and release gates
 
-- The hosted Neon authority and Stoolap lost-reply pairing passed on disposable databases through migration 80. Remaining deployed maintenance polling, tenant and device authorization, job admin, provider reconciliation, remaining policy propagation, and production qualification remain open.
+- Supply deployed application inventories and approved text reviews, collector ingress and worker supervision, independently fenced artifact operations, qualified KMS and retention providers. Exercise production fencing, traffic handoff, hosted recovery and representative sustained workloads.
+
+- Earlier hosted Neon authority and Stoolap lost-reply tests passed through migration 80. The December 26 runtime rerun remains incomplete. Remaining deployed maintenance polling, tenant and device authorization, job admin, provider reconciliation, remaining policy propagation, and production qualification remain open.
   Qualify deployment-specific HA, failover, PITR, upgrades, and restore.
 - Qualify deployed brokers for durable attempt fencing under delayed requests and lost responses.
 - Exercise physical desktop/mobile devices and filesystems, air-gapped deployments, mixed load,
