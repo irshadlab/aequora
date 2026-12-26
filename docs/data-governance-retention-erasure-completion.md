@@ -223,3 +223,7 @@ mode, backup reconciliation, and verification. Unknown copies and malicious offl
 be proven erased; completion covers registered surfaces and honest clients.
 
 Part 15 supplies cryptographic mechanics. Part 23 supplies production durable governance workers.
+
+## December 26 independent custody verification
+
+The December 26 verification rerun passed 28 Axum, codec and server library tests, including a live listener drain, signed/unsigned envelope checks, incorrect recipient and tampering refusal. Fresh local PostgreSQL jobs/custody passed in 25.41 s. Strict all-target Clippy passed. The independent verification hook is opt-in and requires a trusted authenticated decryption provider. The tests use fixture keys. The approved recipient fingerprint, authenticated plaintext, inner and outer signatures when present, inventory, reviewed plan and sanitized sections are checked before the final PostgreSQL effect fence. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#independent-verification-before-physical-custody). Separate physical artifact publication, provider retention and KMS qualification remain open.
