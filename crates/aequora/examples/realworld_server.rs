@@ -12,7 +12,7 @@ use aequora_axum::{
     router_with_authenticator,
 };
 use aequora_observability::NoopObserver;
-use aequora_protocol::clock::TestClock;
+use aequora_protocol::clock::SystemClock;
 use aequora_protocol::conflict::RejectConflicts;
 use aequora_protocol::{ChangeKind, OperationEnvelope, SessionMetadata};
 use aequora_server::{ExchangeService, SyncServer};
@@ -47,6 +47,10 @@ impl DomainOperation for TaskOperation {
     const KIND: u16 = 200;
     const CURRENT_SCHEMA: u16 = 1;
 }
+
+#[cfg(feature = "postgres")]
+#[path = "support/task_coverage.rs"]
+mod task_coverage;
 
 struct TaskScopeAuthorizer;
 
@@ -142,15 +146,81 @@ impl ReadinessProbe for ServerReadiness {
     }
 }
 
+async fn stress_service(
+    address: SocketAddr,
+) -> Result<Arc<dyn ExchangeService>, Box<dyn std::error::Error>> {
+    let mut registry = OperationRegistry::new(TaskScopeAuthorizer);
+    registry.register::<TaskOperation, _>(TaskOperationHandler)?;
+    let registry = Arc::new(registry);
+    let clock = Arc::new(SystemClock::new(NodeId::new()));
+    let runtime = env::var("AEQUORA_STRESS_POSTGRES_URL");
+    if matches!(runtime, Err(env::VarError::NotPresent)) {
+        println!("Adapter: ephemeral in-memory");
+        return Ok(Arc::new(SyncServer::new(
+            Arc::new(InMemoryAuthoritativeStore::default()),
+            registry,
+            Arc::new(RejectConflicts),
+            clock,
+        )));
+    }
+    if !address.ip().is_loopback() {
+        return Err("SQL qualification requires loopback HTTP".into());
+    }
+    #[cfg(feature = "postgres")]
+    {
+        use aequora_authority::{AuthorityController, AuthorityPromotionPolicy};
+        use aequora_store_postgres::{PostgresStore, SqlxPostgresBackend};
+        let runtime = runtime.map_err(|_| "invalid SQL harness runtime configuration")?;
+        if runtime
+            .strip_prefix("postgresql://127.0.0.1:")
+            .and_then(|s| s.strip_suffix("/aequora_stress_disposable"))
+            .and_then(|p| p.parse::<u16>().ok())
+            .is_none_or(|port| port == 0)
+        {
+            return Err(
+                "expected a dedicated loopback aequora_stress_disposable test database".into(),
+            );
+        }
+        let backend = SqlxPostgresBackend::open_existing_runtime(&runtime, 16)
+            .await
+            .map_err(|_| "SQL harness runtime unavailable")?;
+        let state = backend
+            .load_authority_state()
+            .await?
+            .ok_or("initialize disposable authority before running workload")?;
+        let authority = AuthorityController::new(state, AuthorityPromotionPolicy::default());
+        authority.authorize_write()?;
+        println!("Adapter: initialized local PostgreSQL authority");
+        Ok(Arc::new(
+            SyncServer::new(
+                Arc::new(PostgresStore::new(backend)),
+                registry,
+                Arc::new(RejectConflicts),
+                clock,
+            )
+            .with_authority(authority),
+        ))
+    }
+    #[cfg(not(feature = "postgres"))]
+    Err("database qualification requires the postgres feature".into())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "postgres")]
+    if env::args()
+        .nth(1)
+        .is_some_and(|arg| arg.starts_with("--task-"))
+    {
+        return task_coverage::run(&env::args().skip(1).collect::<Vec<_>>()).await;
+    }
     let addr = bind_address()?;
     let authentication_key = StressAuthKey::from_environment()?;
 
     println!("===============================================================");
-    println!("  Aequora local stress harness - ephemeral test server");
+    println!("  Aequora local stress harness - synthetic qualification server");
     println!("===============================================================");
-    println!("WARNING: in-memory state and plaintext local HTTP; never deploy as production.");
+    println!("WARNING: synthetic identities and plaintext local HTTP; never deploy as production.");
     println!("Binding address: http://{addr}");
     println!("Protocol: Postcard/AEQ1 over HTTP/1.1");
     println!("Health live endpoint:  http://{addr}/sync/v1/health/live");
@@ -158,33 +228,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Sync exchange endpoint: http://{addr}/sync/v1/exchange");
     println!("Bootstrap endpoint:     http://{addr}/sync/v1/bootstrap");
 
-    let node_id = NodeId::new();
-    let authoritative_store = Arc::new(InMemoryAuthoritativeStore::default());
-
-    let mut registry = OperationRegistry::new(TaskScopeAuthorizer);
-    registry.register::<TaskOperation, _>(TaskOperationHandler)?;
-
-    let service: Arc<dyn ExchangeService> = Arc::new(SyncServer::new(
-        authoritative_store.clone(),
-        Arc::new(registry),
-        Arc::new(RejectConflicts),
-        Arc::new(TestClock::new(node_id, 10_000)),
-    ));
+    let service = stress_service(addr).await?;
 
     let authenticator = Arc::new(BearerAuthenticator(authentication_key));
     let observer = Arc::new(NoopObserver);
     let readiness = Arc::new(ServerReadiness);
     let config = AxumConfig::new(MAX_BODY_BYTES);
 
-    let (app, _lifecycle) =
+    let (app, lifecycle) =
         router_with_authenticator(service, config, observer, readiness, authenticator);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Aequora Server is listening on {addr}. Ready to process client sync sessions.");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    aequora_axum::serve_with_lifecycle(listener, app, lifecycle, shutdown_signal()).await?;
 
     println!("Aequora Server shutdown completed cleanly.");
     Ok(())
