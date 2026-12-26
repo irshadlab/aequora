@@ -14,6 +14,7 @@ pub struct TokioJobWorkerHost {
     classes: BTreeMap<ConcurrencyClass, Arc<Semaphore>>,
     shutdown: watch::Receiver<WorkerShutdown>,
     group_stop: Option<watch::Receiver<WorkerShutdown>>,
+    lifecycle: Option<crate::ServerLifecycle>,
 }
 
 impl TokioJobWorkerHost {
@@ -35,6 +36,7 @@ impl TokioJobWorkerHost {
                 .collect(),
             shutdown,
             group_stop: None,
+            lifecycle: None,
         }
     }
 }
@@ -42,7 +44,12 @@ impl TokioJobWorkerHost {
 impl LocalJobWorkerHost for TokioJobWorkerHost {
     type Permit = OwnedSemaphorePermit;
     fn shutdown(&self) -> WorkerShutdown {
-        if self.shutdown.has_changed().is_err() {
+        if self
+            .lifecycle
+            .as_ref()
+            .is_some_and(crate::ServerLifecycle::is_draining)
+            || self.shutdown.has_changed().is_err()
+        {
             return WorkerShutdown::StopClaiming;
         }
         let shutdown = *self.shutdown.borrow();
@@ -179,7 +186,19 @@ impl TokioWorkerGroup {
         registry: Arc<aequora_authority::jobs::JobRegistry>,
         config: Arc<aequora_server::jobs::JobWorkerConfig>,
         store: Arc<dyn aequora_authority::jobs::JobStore>,
+        shutdown: watch::Receiver<WorkerShutdown>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.run_with_lifecycle(registry, config, store, shutdown, None)
+            .await
+    }
+
+    async fn run_with_lifecycle(
+        &self,
+        registry: Arc<aequora_authority::jobs::JobRegistry>,
+        config: Arc<aequora_server::jobs::JobWorkerConfig>,
+        store: Arc<dyn aequora_authority::jobs::JobStore>,
         mut shutdown: watch::Receiver<WorkerShutdown>,
+        lifecycle: Option<crate::ServerLifecycle>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         use aequora_server::jobs::{ExternalJobHandler, JobWorkerPlanner, LocalJobHandler};
         self.validate(&registry, &config)?;
@@ -194,6 +213,7 @@ impl TokioWorkerGroup {
         let (stop, receiver) = watch::channel(WorkerShutdown::Running);
         let mut host = TokioJobWorkerHost::new(capacities, shutdown.clone());
         host.group_stop = Some(receiver);
+        host.lifecycle = lifecycle;
         let host = Arc::new(host);
         let mut tasks = tokio::task::JoinSet::new();
         for (kind, handler) in &self.handlers {
@@ -255,6 +275,75 @@ impl TokioWorkerGroup {
             }
         }
         failure.map_or(Ok(()), Err)
+    }
+}
+
+/// Owns the configured worker group and the durable store for one deployed listener.
+pub struct WorkerDeployment {
+    pub workers: TokioWorkerGroup,
+    pub registry: Arc<aequora_authority::jobs::JobRegistry>,
+    pub config: Arc<aequora_server::jobs::JobWorkerConfig>,
+    pub store: Arc<dyn aequora_authority::jobs::JobStore>,
+}
+impl WorkerDeployment {
+    /// Serves HTTP and registered workers with a shared shutdown boundary. Invalid
+    /// registration fails before accepting HTTP or claiming a job. On a regional
+    /// drain, host stop or either task failing, both admission paths stop and
+    /// already admitted work drains before returning.
+    /// # Errors
+    /// Returns the first worker or listener failure after draining.
+    pub async fn serve(
+        &self,
+        listener: tokio::net::TcpListener,
+        router: axum::Router,
+        lifecycle: crate::ServerLifecycle,
+        shutdown: impl std::future::Future<Output = ()> + Send,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.workers.validate(&self.registry, &self.config)?;
+        if lifecycle.is_draining() {
+            lifecycle.wait_until_empty().await;
+            return Ok(());
+        }
+        let (stop, receiver) = watch::channel(WorkerShutdown::Running);
+        let server = crate::serve_with_lifecycle(
+            listener,
+            router,
+            lifecycle.clone(),
+            std::future::pending(),
+        );
+        let worker = self.workers.run_with_lifecycle(
+            self.registry.clone(),
+            self.config.clone(),
+            self.store.clone(),
+            receiver,
+            Some(lifecycle.clone()),
+        );
+        tokio::pin!(server, worker, shutdown);
+        tokio::select! {
+            biased;
+            () = async { tokio::select! { () = &mut shutdown => {}, () = lifecycle.wait_until_draining() => {} } } => {
+                let _ = lifecycle.begin_draining();
+                stop.send_replace(WorkerShutdown::StopClaiming);
+                let (server_result, worker_result) = tokio::join!(server, worker);
+                server_result?;
+                worker_result
+            }
+            result = &mut server => {
+                let _ = lifecycle.begin_draining();
+                stop.send_replace(WorkerShutdown::StopClaiming);
+                let worker_result = worker.await;
+                result?;
+                worker_result
+            }
+            result = &mut worker => {
+                let _ = lifecycle.begin_draining();
+                stop.send_replace(WorkerShutdown::StopClaiming);
+                let server_result = server.await;
+                result?;
+                server_result?;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -329,6 +418,176 @@ mod tests {
         let mut no_capacity = config.clone();
         no_capacity.class_concurrency.clear();
         assert!(group.validate(&registry, &no_capacity).is_err());
+        Ok(())
+    }
+
+    struct IdleStore {
+        claimed: tokio::sync::Notify,
+        count: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl aequora_authority::jobs::JobStore for IdleStore {
+        async fn insert(
+            &self,
+            _: aequora_authority::jobs::NewJob,
+        ) -> Result<(), aequora_authority::jobs::JobStoreError> {
+            Err(aequora_authority::jobs::JobStoreError::Unavailable)
+        }
+        async fn claim_ready(
+            &self,
+            _: aequora_authority::jobs::ClaimRequest,
+        ) -> Result<Vec<aequora_authority::jobs::ClaimedJob>, aequora_authority::jobs::JobStoreError>
+        {
+            self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.claimed.notify_one();
+            Ok(Vec::new())
+        }
+        async fn renew_lease(
+            &self,
+            _: aequora_authority::jobs::FencedUpdate,
+            _: u64,
+        ) -> Result<aequora_authority::jobs::JobLease, aequora_authority::jobs::JobStoreError>
+        {
+            Err(aequora_authority::jobs::JobStoreError::Unavailable)
+        }
+        async fn checkpoint(
+            &self,
+            _: aequora_authority::jobs::FencedUpdate,
+            _: aequora_authority::jobs::JobCheckpoint,
+        ) -> Result<(), aequora_authority::jobs::JobStoreError> {
+            Err(aequora_authority::jobs::JobStoreError::Unavailable)
+        }
+        async fn finish(
+            &self,
+            _: aequora_authority::jobs::FencedUpdate,
+            _: aequora_authority::jobs::JobRunOutcome,
+        ) -> Result<(), aequora_authority::jobs::JobStoreError> {
+            Err(aequora_authority::jobs::JobStoreError::Unavailable)
+        }
+        async fn request_cancel(
+            &self,
+            _: aequora_types::JobId,
+            _: aequora_types::TenantId,
+        ) -> Result<(), aequora_authority::jobs::JobStoreError> {
+            Err(aequora_authority::jobs::JobStoreError::Unavailable)
+        }
+        async fn admin_transition(
+            &self,
+            _: aequora_types::JobId,
+            _: aequora_types::TenantId,
+            _: aequora_authority::jobs::AdminAction,
+            _: u32,
+        ) -> Result<(), aequora_authority::jobs::JobStoreError> {
+            Err(aequora_authority::jobs::JobStoreError::Unavailable)
+        }
+        async fn status(
+            &self,
+            _: aequora_types::JobId,
+            _: aequora_types::TenantId,
+        ) -> Result<aequora_authority::jobs::JobStatus, aequora_authority::jobs::JobStoreError>
+        {
+            Err(aequora_authority::jobs::JobStoreError::Unavailable)
+        }
+    }
+    #[tokio::test]
+    async fn deployed_listener_and_worker_stop_together_on_regional_drain()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        use aequora_authority::jobs::{
+            ErrorClass, JitterPolicy, JobDescriptor, JobKind, JobPayloadSchemaVersion, JobRegistry,
+            RetryPolicy, WorkerId,
+        };
+        let kind = JobKind::new(1)?;
+        let mut registry = JobRegistry::new();
+        registry.register(JobDescriptor {
+            kind,
+            payload_versions: [JobPayloadSchemaVersion::new(1)?].into(),
+            retry_policy: RetryPolicy {
+                max_attempts: Some(3),
+                base_delay_ms: 10,
+                max_delay_ms: 100,
+                jitter: JitterPolicy::Full,
+                retryable_errors: [ErrorClass::InfrastructureTransient].into(),
+            },
+            attempt_timeout_ms: 100,
+            concurrency_class: ConcurrencyClass::DatabaseLight,
+            required_capabilities: std::collections::BTreeSet::new(),
+            requires_external_idempotency: false,
+        })?;
+        let config = aequora_server::jobs::JobWorkerConfig {
+            worker_id: WorkerId::new(),
+            capabilities: std::collections::BTreeSet::new(),
+            allowed_regions: std::collections::BTreeSet::new(),
+            lease_duration_ms: 1000,
+            maximum_claim_batch: 1,
+            class_concurrency: [(ConcurrencyClass::DatabaseLight, 1)].into(),
+            idle_backoff_ms: 10,
+            failure_backoff_ms: 10,
+        };
+        let store = Arc::new(IdleStore {
+            claimed: tokio::sync::Notify::new(),
+            count: 0.into(),
+        });
+        let mut workers = TokioWorkerGroup::default();
+        workers.register_local(kind, Arc::new(Handler))?;
+        let deployment = Arc::new(WorkerDeployment {
+            workers,
+            registry: Arc::new(registry),
+            config: Arc::new(config),
+            store: store.clone(),
+        });
+        let lifecycle = crate::ServerLifecycle::new(
+            crate::AxumConfig::new(1024),
+            Arc::new(aequora_observability::NoopObserver),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = listener.local_addr()?;
+        let task = tokio::spawn({
+            let lifecycle = lifecycle.clone();
+            let deployment = deployment.clone();
+            async move {
+                deployment
+                    .serve(
+                        listener,
+                        axum::Router::new(),
+                        lifecycle,
+                        std::future::pending(),
+                    )
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), store.claimed.notified()).await?;
+        let _ = lifecycle.begin_draining();
+        tokio::time::timeout(Duration::from_secs(2), task).await???;
+        let claims = store.count.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(claims > 0);
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        let predrained = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        deployment
+            .serve(
+                predrained,
+                axum::Router::new(),
+                lifecycle,
+                std::future::pending(),
+            )
+            .await?;
+        let stopped = crate::ServerLifecycle::new(
+            crate::AxumConfig::new(1024),
+            Arc::new(aequora_observability::NoopObserver),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        deployment
+            .serve(
+                listener,
+                axum::Router::new(),
+                stopped.clone(),
+                std::future::ready(()),
+            )
+            .await?;
+        assert!(stopped.is_draining());
+        assert_eq!(
+            store.count.load(std::sync::atomic::Ordering::SeqCst),
+            claims
+        );
         Ok(())
     }
 
