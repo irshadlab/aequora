@@ -52,6 +52,14 @@ name = "school_erp"
 required-features = ["stoolap", "testkit"]
 
 [[example]]
+name = "postgres_collector"
+required-features = ["postgres", "axum"]
+
+[[example]]
+name = "postgres_workers"
+required-features = ["postgres", "axum"]
+
+[[example]]
 name = "realworld_server"
 required-features = ["axum", "testkit"]
 
@@ -68,6 +76,8 @@ name = "derive_operation"
 required-features = ["macros"]
 
 [dev-dependencies]
+aequora-codec = { version = "0.1.1", path = "../aequora-codec", features = ["json"] }
+aequora-diagnostics = { version = "0.1.1", path = "../aequora-diagnostics" }
 aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
 aequora-testkit = { version = "0.1.1", path = "../aequora-testkit" }
 aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
