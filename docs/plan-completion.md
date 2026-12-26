@@ -286,3 +286,11 @@ Bounded exact protected artifact decoding and independent recipient, decrypted a
 The December 26 verification rerun passed 28 Axum, codec and server library tests, including a live listener drain, signed/unsigned envelope checks, incorrect recipient and tampering refusal. Fresh local PostgreSQL jobs/custody passed in 25.41 s. Strict all-target Clippy passed. The independent verification hook is opt-in and requires a trusted authenticated decryption provider. The tests use fixture keys. The approved recipient fingerprint, authenticated plaintext, inner and outer signatures when present, inventory, reviewed plan and sanitized sections are checked before the final PostgreSQL effect fence. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#independent-verification-before-physical-custody). Separate physical artifact publication, provider retention and KMS qualification remain open.
 
 The December 26 hosted rerun was interrupted after endpoint connection refusals and a stalled test. The recovered December 22 disposable database had one protected artifact, one attempt and zero purge receipts before the rerun. The database was removed after the stalled run. The new verification hook has fresh local coverage only. Earlier hosted migration 80 qualification remains historical. Management access again returned `invalid_grant`, blocking hosted PITR.
+
+## December 26 runtime qualification
+
+Parts 14, 16, 23, 25, 37, 38, 39, 45 and 47 have fresh local evidence. The worker recovered its admin receipt after a single claim. The HTTP collector rejected an unrelated incident and signaled a partial inventory. The task workload published coverage for 29,552 reviewed synthetic events across 231 pages and replayed each page with zero gaps. Local physical replication, promotion, connection switching and separate-tablespace custody were exercised.
+
+The hosted rerun reached migration 80 but failed custody and lost-reply checks. The hosted task test was terminated after a stall. Neon confirmed the disposable database was dropped. Hosted PITR requires renewed management authorization. Independent providers, fleet acceptance and production workloads remain outstanding.
+
+[Evidence and outstanding gates](../plan.md#december-26-runtime-qualification)
