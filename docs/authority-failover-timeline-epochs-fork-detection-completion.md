@@ -148,3 +148,9 @@ credential policy. SQLite store-wide epoch trust is on hold.
 **Environment.** Run the old-writer fence, restore/PITR, rollback-witness, ambiguous-ACK recovery,
 and fork-quarantine drills against the intended infrastructure. The [Part 17 report](multi-region-read-single-writer-global-completion.md)
 covers routing after the writer assignment changes.
+
+## December 26 runtime qualification
+
+Two isolated local physical PostgreSQL clusters exercised a streaming standby with a committed marker. The standby reached the source WAL position in recovery. After a fast source stop, `pg_isready` confirmed no listener. Standby promotion enabled writes. An atomic libpq service-file replacement routed a new connection to the promoted node, which returned markers 1 and 2 after a second commit. Both clusters were retired. This drill covered database operations only. Live Aequora authority epochs, infrastructure isolation across restarts, regional traffic routing and hosted PITR require end-to-end deployment evidence (`AEQ-INV-AUTH001`–`009`).
+
+See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
