@@ -39,3 +39,9 @@ hardware, an offline artifact set and an actual restore drill.
 ## December 26 shared host drain
 
 The Axum loopback fixture exercised coordinated worker and listener drain and refusal to claim on pre-drained and immediately stopped startup. Listener errors also begin draining and wait for admitted work. See [worker registration and verification](background-jobs-durable-workflows-side-effects-completion.md#coordinated-worker-and-http-deployment-lifecycle). Physical infrastructure switchover and production process registration remain deployment gates.
+
+## December 26 runtime qualification
+
+The isolated physical streaming drill stopped the writer, verified the lost listener, promoted the caught-up standby and switched a fresh client connection. A separate custody drill moved the protected artifact relation into a dedicated PostgreSQL tablespace on another filesystem. The relation path and distinct device IDs were verified. `native_job_store_preserves_atomicity_dependencies_and_leases` passed in 24.23 s, leaving one artifact record, zero protected bodies and one purge receipt. The tablespace shared the database transaction and fencing authority. Independent object-provider fencing, replica destruction, KMS qualification and regional switchover remain deployment gates (`AEQ-INV-DEPLOY001`–`010`).
+
+See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
