@@ -95,6 +95,7 @@ pub struct PostgresIncidentCustodyProvider<R> {
     admin: std::sync::Arc<PostgresAdminStore<R>>,
     preparer: std::sync::Arc<dyn IncidentArtifactPreparer>,
     retention: Option<std::sync::Arc<dyn IncidentOtherCopiesVerifier>>,
+    verifier: Option<std::sync::Arc<dyn aequora_authority::governance::IncidentArtifactVerifier>>,
 }
 
 impl<R: AdminBlockingRuntime> PostgresIncidentCustodyProvider<R> {
@@ -107,7 +108,18 @@ impl<R: AdminBlockingRuntime> PostgresIncidentCustodyProvider<R> {
             admin,
             preparer,
             retention: None,
+            verifier: None,
         }
+    }
+
+    /// Configures independent protection verification before physical custody.
+    #[must_use]
+    pub fn with_artifact_verifier(
+        mut self,
+        verifier: std::sync::Arc<dyn aequora_authority::governance::IncidentArtifactVerifier>,
+    ) -> Self {
+        self.verifier = Some(verifier);
+        self
     }
 
     /// Enables local purge only with a verifier for all other registered
@@ -145,6 +157,12 @@ impl<R: AdminBlockingRuntime> PostgresIncidentCustodyProvider<R> {
             .prepare(dispatch)
             .await
             .map_err(|_| AdminError::PostconditionNotVerified)?;
+        if let Some(verifier) = &self.verifier {
+            verifier
+                .verify(dispatch, &artifact)
+                .await
+                .map_err(|_| AdminError::PostconditionNotVerified)?;
+        }
         let mut tx = self.admin.transaction().await?;
         validate_live_dispatch(&mut tx, dispatch).await?;
         if let Some(receipt) = lookup_receipt(&mut tx, dispatch).await? {
