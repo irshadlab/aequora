@@ -127,3 +127,9 @@ Fresh disposable hosted Neon direct migration/pooled runtime through migration 8
 Local Stoolap 0.5.1 HTTP lost-reply pairing passed (0.74 s) after the new private diagnostic and preparation routes.
 
 Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through migration 80 (429.74 s), including direct migrations, pooled runtime and the new live-fenced preparation adapter. Hosted Stoolap 0.5.1 lost-reply HTTP pairing passed (77.71 s). The disposable hosted database was removed. Physical external-copy proof used a fixture; live separate storage and KMS/retention provider qualification remain open. Hosted PITR remains blocked by the Neon CLI `invalid_grant` management authentication failure.
+
+## December 26 runtime qualification
+
+`database_neutrality_live::stoolap_client_to_postgres_authority_over_http_is_real` passed in 0.96 s on a fresh local authority. The timed workload used Stoolap 0.5.1 in-memory databases behind `ClientSyncEngine`. The lost-reply case separately reopened durable state across Tx B retry and Tx C completion (`AEQ-INV-STOOLAP001`–`010`). Hosted pairing and physical-device acceptance still require successful reruns.
+
+See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
