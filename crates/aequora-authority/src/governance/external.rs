@@ -328,6 +328,17 @@ pub trait IncidentArtifactPreparer: Send + Sync {
     ) -> Result<PreparedIncidentArtifact, GovernanceError>;
 }
 
+/// Independent cryptographic and content verification of prepared protected bytes.
+/// Implementations must authenticate recipient custody and validate the exact reviewed artifact.
+#[async_trait]
+pub trait IncidentArtifactVerifier: Send + Sync {
+    async fn verify(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+        artifact: &PreparedIncidentArtifact,
+    ) -> Result<(), GovernanceError>;
+}
+
 /// An incident assembler that checks the persisted live authority and worker
 /// fence before and after preparation. No physical publication is authorized.
 pub trait LiveIncidentArtifactPreparer: IncidentArtifactPreparer {}
