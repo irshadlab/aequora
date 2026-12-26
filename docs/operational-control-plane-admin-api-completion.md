@@ -617,3 +617,9 @@ Live policy application and audit export and retention integration remain open.
 
 **Environment.** Qualify the private listener, identity and privilege policy, durable audit retention,
 and action recovery against the deployed admin executors.
+
+Independent `IncidentProtectionVerifier` and the PostgreSQL custody verification hook reject malformed, unapproved or cryptographically unverified protected artifacts before the final live-fenced physical transaction. Approved external physical custody providers and qualified KMS access remain deployment responsibilities.
+
+## December 26 independent custody verification
+
+The December 26 verification rerun passed 28 Axum, codec and server library tests, including a live listener drain, signed/unsigned envelope checks, incorrect recipient and tampering refusal. Fresh local PostgreSQL jobs/custody passed in 25.41 s. Strict all-target Clippy passed. The independent verification hook is opt-in and requires a trusted authenticated decryption provider. The tests use fixture keys. The approved recipient fingerprint, authenticated plaintext, inner and outer signatures when present, inventory, reviewed plan and sanitized sections are checked before the final PostgreSQL effect fence. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#independent-verification-before-physical-custody). Separate physical artifact publication, provider retention and KMS qualification remain open.
