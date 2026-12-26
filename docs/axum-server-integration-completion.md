@@ -74,3 +74,11 @@ resource-intensive; no repository-wide index-freshness claim is made.
 ## Private diagnostic and encrypted preparation transport
 
 `provider_control::diagnostic_control_router` binds one tenant, an explicit section set and collection-policy ceiling, with independent authenticated collection grants, request/response/concurrency and collection-time limits. It sanitizes evidence before sending the exact request-bound response. `incident_preparation_control_router` accepts only live-fenced assemblers and distinguishes preparation authorization from effect execution. `HttpDiagnosticGateway` and `HttpGovernanceGateway` match these private HTTPS endpoints. Axum and diagnostics libraries passed 26 tests; HTTP passed 8 tests. Actual private TLS listener, external collectors, and physical external custody provider integration remain deployment gates.
+
+## Shared worker and listener lifecycle
+
+`WorkerDeployment::serve` validates registrations before startup, connects the HTTP lifecycle and job admission, stops both on host shutdown, regional drain or task failure, and waits for both paths to drain. `TokioJobWorkerHost` directly observes the lifecycle before worker reservations. Local loopback regression exercises live regional drain, pre-drained startup and immediately ready host shutdown. Production process configuration and infrastructure drain/fencing qualification remain deployment gates.
+
+## December 26 shared host drain
+
+The Axum loopback fixture exercised coordinated worker and listener drain and refusal to claim on pre-drained and immediately stopped startup. Listener errors also begin draining and wait for admitted work. See [worker registration and verification](background-jobs-durable-workflows-side-effects-completion.md#coordinated-worker-and-http-deployment-lifecycle). Physical infrastructure switchover and production process registration remain deployment gates.
