@@ -56,3 +56,7 @@ stall recovery, snapshot edge hit ratio, and cross-region egress. It must inject
 region partition/loss, stale routing metadata, broker outage, same-epoch failover, new-epoch
 transition, and governance cleanup against real infrastructure. A reusable library cannot claim
 those deployment-specific results without the target regions and credentials.
+
+## December 26 shared host drain
+
+The Axum loopback fixture exercised coordinated worker and listener drain and refusal to claim on pre-drained and immediately stopped startup. Listener errors also begin draining and wait for admitted work. See [worker registration and verification](background-jobs-durable-workflows-side-effects-completion.md#coordinated-worker-and-http-deployment-lifecycle). Physical infrastructure switchover and production process registration remain deployment gates.
