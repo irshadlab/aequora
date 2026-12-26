@@ -231,3 +231,11 @@ deployment-owned.
 The December 26 verification rerun passed 28 Axum, codec and server library tests, including a live listener drain, signed/unsigned envelope checks, incorrect recipient and tampering refusal. Fresh local PostgreSQL jobs/custody passed in 25.41 s. Strict all-target Clippy passed. The independent verification hook is opt-in and requires a trusted authenticated decryption provider. The tests use fixture keys. The approved recipient fingerprint, authenticated plaintext, inner and outer signatures when present, inventory, reviewed plan and sanitized sections are checked before the final PostgreSQL effect fence. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#independent-verification-before-physical-custody). Separate physical artifact publication, provider retention and KMS qualification remain open.
 
 The December 26 hosted rerun was interrupted after endpoint connection refusals and a stalled test. The recovered December 22 disposable database had one protected artifact, one attempt and zero purge receipts before the rerun. The database was removed after the stalled run. The new verification hook has fresh local coverage only. Earlier hosted migration 80 qualification remains historical. Management access again returned `invalid_grant`, blocking hosted PITR.
+
+## December 26 runtime qualification
+
+`PostgresDiagnosticProvider::diagnostics` serves the scope-only Integrity section as `retained-subject-coverage-sample`. A single tenant-bound query checks the first 128 retained events and eight published snapshots per scope against exact payload digests, publication roots and subject digests. The next row marks the sample incomplete. Counters include journal and snapshot gaps and missing roots. A partial sample contributes to `truncated_records`, preventing its acceptance as a complete incident inventory.
+
+The live `postgres_live::authoritative_transaction_snapshot_and_compaction_are_real` case verified scope counters and cross-tenant refusal. `live_external_collector_refuses_wrong_incident_and_marks_partial_coverage` passed over HTTP with 129 events (`AEQ-INV-DIAG001`–`009`). Use Part 14 scans for exhaustive review. External service deployment and remote retention qualification remain open.
+
+See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
