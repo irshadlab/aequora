@@ -1135,6 +1135,30 @@ pub(super) async fn verify_reviewed_governance_work(
     verify_custody_revision_race(backend, jobs, authority).await
 }
 
+struct CustodyVerificationFixture {
+    allow: std::sync::atomic::AtomicBool,
+    calls: std::sync::atomic::AtomicUsize,
+}
+#[async_trait::async_trait]
+impl aequora_authority::governance::IncidentArtifactVerifier for CustodyVerificationFixture {
+    async fn verify(
+        &self,
+        dispatch: &aequora_authority::governance::ExternalGovernanceDispatch,
+        artifact: &aequora_authority::governance::PreparedIncidentArtifact,
+    ) -> Result<(), aequora_authority::governance::GovernanceError> {
+        use aequora_authority::governance::{ExternalGovernanceWork, GovernanceError};
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let ExternalGovernanceWork::CreateIncidentBundle(request) = &dispatch.work else {
+            return Err(GovernanceError::InvalidPurgePlan);
+        };
+        if !self.allow.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(GovernanceError::ExternalEffectUnverified);
+        }
+        artifact.custody_evidence(request, request.requested_at_unix_ms)?;
+        Ok(())
+    }
+}
+
 struct CustodyPreparer {
     calls: std::sync::atomic::AtomicUsize,
     bytes: Vec<u8>,
@@ -1237,22 +1261,32 @@ pub(super) async fn verify_fenced_incident_custody(
         admin.clone(),
         source.clone(),
     ));
-    let provider = Arc::new(PostgresIncidentCustodyProvider::new(
-        admin.clone(),
-        preparer,
-    ));
+    let verifier = Arc::new(CustodyVerificationFixture {
+        allow: false.into(),
+        calls: 0.into(),
+    });
+    let provider = Arc::new(
+        PostgresIncidentCustodyProvider::new(admin.clone(), preparer)
+            .with_artifact_verifier(verifier.clone()),
+    );
     assert!(provider.lookup_fenced(&dispatch).await?.is_none());
     let mut altered = dispatch.clone();
     altered.stage_digest = [9; 32];
     assert!(provider.execute_fenced(&altered).await.is_err());
     assert_eq!(source.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(provider.execute_fenced(&dispatch).await.is_err());
+    assert!(provider.lookup_fenced(&dispatch).await?.is_none());
+    verifier
+        .allow
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let receipt = provider.execute_fenced(&dispatch).await?;
     assert_eq!(provider.execute_fenced(&dispatch).await?, receipt);
+    assert_eq!(verifier.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(
         provider.lookup_fenced(&dispatch).await?,
         Some(receipt.clone())
     );
-    assert_eq!(source.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(source.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     let mut forged = receipt.clone();
     let ExternalGovernanceResult::CreateIncidentBundle(custody) = &mut forged.result else {
         return Err("expected custody receipt".into());
