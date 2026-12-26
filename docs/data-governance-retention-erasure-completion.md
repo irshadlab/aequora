@@ -227,3 +227,20 @@ Part 15 supplies cryptographic mechanics. Part 23 supplies production durable go
 ## December 26 independent custody verification
 
 The December 26 verification rerun passed 28 Axum, codec and server library tests, including a live listener drain, signed/unsigned envelope checks, incorrect recipient and tampering refusal. Fresh local PostgreSQL jobs/custody passed in 25.41 s. Strict all-target Clippy passed. The independent verification hook is opt-in and requires a trusted authenticated decryption provider. The tests use fixture keys. The approved recipient fingerprint, authenticated plaintext, inner and outer signatures when present, inventory, reviewed plan and sanitized sections are checked before the final PostgreSQL effect fence. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#independent-verification-before-physical-custody). Separate physical artifact publication, provider retention and KMS qualification remain open.
+
+## December 26 runtime qualification
+
+[TaskReview](../crates/aequora/examples/support/task_coverage.rs) routes the example’s entity type 10 by tenant and scope. It checks canonical Postcard task identity, priority, status and text bounds, then emits the entity, assignee and reviewed additional principals. Unknown payloads, unsupported deletes, missing roots and ambiguous inventories block publication.
+
+Build the `aequora` example `realworld_server` with `postgres,axum,testkit` and supply `AEQUORA_TASK_RUNTIME_URL` privately. Run one of `--task-preview-journal`, `--task-preview-snapshots`, `--task-publish-journal` or `--task-publish-snapshots` followed by tenant UUID, scope UUID, exclusive cursor and protected inventory path. Begin at sequence `0` or snapshot `start`. A review file contains one row per exact retained payload. The digest is BLAKE3 hex over the original bytes. Review title and notes explicitly and restrict write access to approved reviewers.
+
+```text
+task-v1 TENANT_UUID SCOPE_UUID DIGEST no-additional-principals
+task-v1 TENANT_UUID SCOPE_UUID DIGEST principals ACTOR_UUID [ACTOR_UUID ...]
+```
+
+`SqlxPostgresBackend::preview_journal_subjects` and `preview_snapshot_subjects` evaluate evidence without publishing. Review the counts before publishing the same page. Publication re-evaluates and rechecks each event or root in the existing publication transaction. Retry a failed page at its original position. Only use the returned scan position after success. Rescan from the beginning to find subsequent gaps. Pages cover up to 128 events or eight snapshots with a 2,048-entity and 8 MiB limit per snapshot. Scan positions are independent of sync acknowledgements.
+
+Local PostgreSQL passed `reviewed_task_coverage_previews_then_publishes_exact_subjects` and `task_review_refuses_unknown_text_history_identities_and_trailing_bytes` under `AEQ-INV-GOV001`–`009`. The six-client scope was independently checked against the task generator’s exact synthetic title pattern, allowed states and fixed notes before generating its scoped inventory. All 29,552 digests were distinct. Every one of 231 pages passed preview, publication and immediate zero-gap replay. A scoped SQL count confirmed 29,552 coverage rows. Host schemas, review authority and deployed coverage still require host evidence.
+
+See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
