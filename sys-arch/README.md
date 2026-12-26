@@ -4,6 +4,7 @@ Welcome to the **Aequora System Architecture Wiki**. This repository contains 49
 
 ---
 
+The [runtime qualification record](../plan.md#december-26-runtime-qualification) covers the PostgreSQL hosts, Stoolap workload and local drills.
 The [implementation plan](../plan.md#implementation-status) maps every active part to its report
 and remaining work. Specification checklists describe acceptance criteria. The root specifications are [ACID](../ACID.md),
 [database interoperability](../database-interoperability.md), and [enterprise](../enterprise.md). Their reports are [ACID compliance](../docs/acid-compliance.md), [database interoperability](../docs/database-interoperability-completion.md), and [enterprise completion](../docs/enterprise-completion.md).
