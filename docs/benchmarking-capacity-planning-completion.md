@@ -54,3 +54,11 @@ All repository benchmarking/performance, architecture, database-neutrality and f
 ## December 26 repeated attendance run
 
 A fresh disposable PostgreSQL 18.7 loopback run completed 74 consecutive attendance rounds in 121.71 seconds, with 18,944 authority commits, 18,944 journal classifications, 74 verified snapshots and zero failed rounds. The single-client debug workload is a bounded integration run. Production saturation, soak duration and acceptance thresholds remain deployment gates. The run used the existing ignored school ERP workload in a fresh database, stopping after 120 seconds at a completed round or 128 rounds, whichever came first. The database was removed.
+
+## December 26 runtime qualification
+
+[realworld_server](../crates/aequora/examples/realworld_server.rs) accepts `AEQUORA_STRESS_POSTGRES_URL=postgresql://127.0.0.1:PORT/aequora_stress_disposable` for loopback testing against a dedicated migrated, initialized serving authority. Use `PGUSER` for the local role and the same fresh `AEQUORA_STRESS_AUTH_KEY_HEX` in both processes. Omission selects ephemeral memory. Build with `postgres,axum,http-client,stoolap,testkit`.
+
+Set `HOST=127.0.0.1` and `PORT=48446` for this example. Local debug `realworld_stress --url http://127.0.0.1:48446 --duration 180 --concurrency 6 --batch-size 8 --adversarial-clients 1` ran for 180.89 s with 3,694 exchanges, 29,552 operations, zero errors, zero conflicts and all 4,790 adversarial requests rejected. Throughput was 163.37 operations/s. Exchange latency p50/p95/p99 was 242.00/423.47/631.61 ms with zero dropped samples. The loopback listener drained cleanly. This synthetic workload used independent keys and in-memory Stoolap clients. Production contention, network, durability, duration, tail budgets and release-mode capacity remain open (`AEQ-INV-BENCH001`–`010`).
+
+See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
