@@ -383,6 +383,213 @@ impl<P: DiagnosticProvider, A: DiagnosticAccessPolicy> ServerDiagnosticCollector
     }
 }
 
+/// Authenticated decryption result from the qualified recipient-key provider.
+/// The provider must resolve the fingerprint of the actual key used for decryption.
+pub struct DecryptedIncidentBundle {
+    pub recipient_key_digest: [u8; 32],
+    pub plaintext: Vec<u8>,
+}
+
+pub trait IncidentBundleDecryptor: Send + Sync {
+    /// # Errors
+    /// Rejects ciphertext authentication failures, unknown keys and oversized plaintext.
+    fn decrypt(
+        &self,
+        key_id: &str,
+        ciphertext: &[u8],
+        max_bytes: u64,
+    ) -> Result<DecryptedIncidentBundle, DiagnosticError>;
+}
+
+/// Verifies separately prepared bytes before allowing the custody provider to publish them.
+pub struct IncidentProtectionVerifier {
+    pub decryptor: std::sync::Arc<dyn IncidentBundleDecryptor>,
+    pub signatures: Option<std::sync::Arc<dyn BundleSignatureVerifier>>,
+}
+
+type ProtectedEnvelope = (
+    u16,
+    Vec<u8>,
+    [u8; 32],
+    String,
+    Option<String>,
+    Option<Vec<u8>>,
+);
+type ArtifactFiles = (u16, Vec<(String, Vec<u8>)>);
+
+impl IncidentProtectionVerifier {
+    /// # Errors
+    /// Rejects mismatched custody, key, signatures, archive, manifest, inventory or evidence.
+    pub fn verify_artifact(
+        &self,
+        artifact: &aequora_authority::governance::PreparedIncidentArtifact,
+        request: &IncidentBundleCustodyRequest,
+    ) -> Result<(), DiagnosticError> {
+        artifact
+            .custody_evidence(request, request.requested_at_unix_ms)
+            .map_err(|_| DiagnosticError::InvalidManifest)?;
+        let invalid = |_| DiagnosticError::InvalidManifest;
+        let (version, ciphertext, plaintext_digest, key, signature_key, signature): ProtectedEnvelope = aequora_codec::decode_artifact_payload(&artifact.bytes, request.max_bytes).map_err(invalid)?;
+        let decrypted = self
+            .decryptor
+            .decrypt(&key, &ciphertext, request.max_bytes)?;
+        if version != 1
+            || decrypted.recipient_key_digest != request.recipient_key_digest
+            || decrypted.plaintext.len() as u64 > request.max_bytes
+            || *blake3::hash(&decrypted.plaintext).as_bytes() != plaintext_digest
+        {
+            return Err(DiagnosticError::ContentDigestMismatch);
+        }
+        if let (Some(key), Some(signature)) = (signature_key.as_deref(), signature.as_deref()) {
+            self.signatures
+                .as_deref()
+                .ok_or(DiagnosticError::SignatureVerifierUnavailable)?
+                .verify_signature(key, &plaintext_digest, signature)?;
+        }
+        self.verify_archive(
+            artifact,
+            request,
+            &decrypted.plaintext,
+            &key,
+            signature_key.as_deref(),
+        )
+    }
+
+    fn verify_archive(
+        &self,
+        artifact: &aequora_authority::governance::PreparedIncidentArtifact,
+        request: &IncidentBundleCustodyRequest,
+        plaintext: &[u8],
+        key: &str,
+        signature_key: Option<&str>,
+    ) -> Result<(), DiagnosticError> {
+        let (version, files): ArtifactFiles =
+            aequora_codec::decode_artifact_payload(plaintext, request.max_bytes)
+                .map_err(|_| DiagnosticError::InvalidManifest)?;
+        let count = files.len();
+        let files: std::collections::BTreeMap<_, _> = files.into_iter().collect();
+        if version != 1
+            || count != files.len()
+            || count != if signature_key.is_some() { 4 } else { 3 }
+        {
+            return Err(DiagnosticError::UnsafeArchive);
+        }
+        let manifest_bytes = files
+            .get("manifest.ron")
+            .ok_or(DiagnosticError::InvalidManifest)?;
+        let hashes = files
+            .get("hashes.ron")
+            .ok_or(DiagnosticError::InvalidManifest)?;
+        let evidence = files
+            .get("metadata/evidence.postcard")
+            .ok_or(DiagnosticError::InvalidManifest)?;
+        if *blake3::hash(manifest_bytes).as_bytes() != artifact.manifest_digest
+            || *blake3::hash(evidence).as_bytes() != artifact.sanitization_digest
+        {
+            return Err(DiagnosticError::ContentDigestMismatch);
+        }
+        let manifest: IncidentBundleManifest = aequora_codec::from_ron(
+            std::str::from_utf8(manifest_bytes).map_err(|_| DiagnosticError::InvalidManifest)?,
+        )
+        .map_err(|_| DiagnosticError::InvalidManifest)?;
+        let inventory: HashInventory = aequora_codec::from_ron(
+            std::str::from_utf8(hashes).map_err(|_| DiagnosticError::InvalidManifest)?,
+        )
+        .map_err(|_| DiagnosticError::InvalidManifest)?;
+        let (version, bundle, plan, sections): (
+            u16,
+            IncidentBundleId,
+            BundlePlan,
+            Vec<DiagnosticSection>,
+        ) = aequora_codec::decode_artifact_payload(evidence, request.max_bytes)
+            .map_err(|_| DiagnosticError::InvalidManifest)?;
+        ReviewedArtifact {
+            plan: &plan,
+            request,
+            incident_class: manifest.incident_class,
+            created_at_unix_ms: manifest.created_at_unix_ms,
+        }
+        .validate(true, request.recipient_key_digest)?;
+        if version != 1
+            || bundle.as_uuid() != request.bundle_id
+            || manifest.bundle_id != bundle
+            || manifest.tenant_id != request.tenant_id
+            || manifest.incident_id != plan.request.incident_id
+            || manifest.expires_at_unix_ms != request.expires_at_unix_ms
+            || manifest.producer != BundleProducer::Server
+            || manifest.state != BundleState::Ready
+            || manifest.schema_version.get() != 1
+            || manifest.mode != plan.request.policy.mode
+            || manifest.selectors != plan.request.selectors
+            || manifest.boundary != plan.request.boundary
+            || manifest.completeness.requested != plan.request.requested_sections
+            || manifest.encryption_key_id.as_deref() != Some(key)
+            || manifest.signature_key_id.as_deref() != signature_key
+            || count > plan.request.policy.max_files as usize
+            || plan.request.policy.max_archive_depth < 2
+        {
+            return Err(DiagnosticError::PlanDigestMismatch);
+        }
+        if inventory.entries.len() != 1
+            || inventory.entries[0].relative_path != "metadata/evidence.postcard"
+        {
+            return Err(DiagnosticError::InvalidManifest);
+        }
+        inventory.entries[0].verify(evidence)?;
+        aequora_diagnostics::verify_bundle(
+            &BundleVerification {
+                manifest: &manifest,
+                inventory: &inventory,
+                signature: files.get("signature.bin").map(Vec::as_slice),
+            },
+            &plan.request.policy,
+            self.signatures.as_deref(),
+        )?;
+        verify_artifact_sections(&plan, sections)
+    }
+}
+fn verify_artifact_sections(
+    plan: &BundlePlan,
+    sections: Vec<DiagnosticSection>,
+) -> Result<(), DiagnosticError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for section in sections {
+        if !seen.insert(section.id)
+            || section.truncated_records != 0
+            || section
+                .records
+                .iter()
+                .flat_map(|record| record.fields.values())
+                .any(|field| !plan.sensitivity.contains(&field.classification))
+            || DefaultDiagnosticSanitizer.sanitize(section.clone(), &plan.request.policy)?
+                != section
+        {
+            return Err(DiagnosticError::InvalidCompleteness);
+        }
+    }
+    if seen != plan.request.requested_sections {
+        return Err(DiagnosticError::InvalidCompleteness);
+    }
+    Ok(())
+}
+
+#[async_trait::async_trait]
+impl aequora_authority::governance::IncidentArtifactVerifier for IncidentProtectionVerifier {
+    async fn verify(
+        &self,
+        dispatch: &aequora_authority::governance::ExternalGovernanceDispatch,
+        artifact: &aequora_authority::governance::PreparedIncidentArtifact,
+    ) -> Result<(), aequora_authority::governance::GovernanceError> {
+        use aequora_authority::governance::{ExternalGovernanceWork, GovernanceError};
+        dispatch.digest()?;
+        let ExternalGovernanceWork::CreateIncidentBundle(request) = &dispatch.work else {
+            return Err(GovernanceError::InvalidPurgePlan);
+        };
+        self.verify_artifact(artifact, request)
+            .map_err(|_| GovernanceError::ExternalEffectUnverified)
+    }
+}
+
 struct AssembledArtifactFiles {
     bytes: Vec<u8>,
     manifest_digest: [u8; 32],
@@ -525,6 +732,45 @@ mod tests {
             } else {
                 Err(DiagnosticError::RegistryUnavailable)
             }
+        }
+    }
+    struct Decryptor([u8; 32]);
+    impl IncidentBundleDecryptor for Decryptor {
+        fn decrypt(
+            &self,
+            key_id: &str,
+            ciphertext: &[u8],
+            max_bytes: u64,
+        ) -> Result<DecryptedIncidentBundle, DiagnosticError> {
+            if key_id != "fixture" || ciphertext.len() as u64 > max_bytes {
+                return Err(DiagnosticError::EncryptionFailed);
+            }
+            Ok(DecryptedIncidentBundle {
+                recipient_key_digest: self.0,
+                plaintext: ciphertext.iter().map(|byte| byte ^ 0xa5).collect(),
+            })
+        }
+    }
+    struct SignatureFixture;
+    impl BundleSigner for SignatureFixture {
+        fn sign(&self, key: &str, digest: &[u8; 32]) -> Result<Vec<u8>, DiagnosticError> {
+            if key != "fixture-signing" {
+                return Err(DiagnosticError::SignatureInvalid);
+            }
+            Ok(digest.iter().map(|byte| byte ^ 0x5a).collect())
+        }
+    }
+    impl BundleSignatureVerifier for SignatureFixture {
+        fn verify_signature(
+            &self,
+            key: &str,
+            digest: &[u8; 32],
+            signature: &[u8],
+        ) -> Result<(), DiagnosticError> {
+            if self.sign(key, digest)? != signature {
+                return Err(DiagnosticError::SignatureInvalid);
+            }
+            Ok(())
         }
     }
     struct Encryptor;
@@ -710,6 +956,62 @@ mod tests {
         );
         assert_eq!(ready.digest(), *blake3::hash(&ready.bytes).as_bytes());
         let mut artifact = ready.into_incident_artifact();
+        let verifier = IncidentProtectionVerifier {
+            decryptor: std::sync::Arc::new(Decryptor([7; 32])),
+            signatures: None,
+        };
+        verifier.verify_artifact(&artifact, &request)?;
+        let signed = collector(DiagnosticSectionId::Scope, 0, true)
+            .prepare_artifact(
+                "actor",
+                review,
+                ArtifactProtection {
+                    recipient_key: "fixture",
+                    recipient_key_digest: [7; 32],
+                    encryptor: &Encryptor,
+                    signature_key: Some("fixture-signing"),
+                    signer: Some(&SignatureFixture),
+                    verifier: Some(&SignatureFixture),
+                },
+            )
+            .await?
+            .into_incident_artifact();
+        assert!(verifier.verify_artifact(&signed, &request).is_err());
+        let signed_verifier = IncidentProtectionVerifier {
+            decryptor: std::sync::Arc::new(Decryptor([7; 32])),
+            signatures: Some(std::sync::Arc::new(SignatureFixture)),
+        };
+        signed_verifier.verify_artifact(&signed, &request)?;
+        let mut tampered = signed;
+        let mut envelope: ProtectedEnvelope =
+            aequora_codec::decode_artifact_payload(&tampered.bytes, request.max_bytes)
+                .map_err(|_| DiagnosticError::InvalidManifest)?;
+        envelope
+            .5
+            .as_mut()
+            .ok_or(DiagnosticError::SignatureRequired)?[0] ^= 1;
+        tampered.bytes = aequora_codec::encode_artifact_payload(&envelope, request.max_bytes)
+            .map_err(|_| DiagnosticError::InvalidManifest)?;
+        assert!(
+            signed_verifier
+                .verify_artifact(&tampered, &request)
+                .is_err()
+        );
+
+        let wrong_key = IncidentProtectionVerifier {
+            decryptor: std::sync::Arc::new(Decryptor([9; 32])),
+            signatures: None,
+        };
+        assert!(wrong_key.verify_artifact(&artifact, &request).is_err());
+        let original_manifest = artifact.manifest_digest;
+        artifact.manifest_digest = [9; 32];
+        assert!(verifier.verify_artifact(&artifact, &request).is_err());
+        artifact.manifest_digest = original_manifest;
+        let original_sanitization = artifact.sanitization_digest;
+        artifact.sanitization_digest = [9; 32];
+        assert!(verifier.verify_artifact(&artifact, &request).is_err());
+        artifact.sanitization_digest = original_sanitization;
+
         let evidence = artifact
             .custody_evidence(&request, 12)
             .map_err(|_| DiagnosticError::InvalidManifest)?;
