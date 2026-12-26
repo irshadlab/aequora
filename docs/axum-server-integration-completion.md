@@ -82,3 +82,17 @@ resource-intensive; no repository-wide index-freshness claim is made.
 ## December 26 shared host drain
 
 The Axum loopback fixture exercised coordinated worker and listener drain and refusal to claim on pre-drained and immediately stopped startup. Listener errors also begin draining and wait for admitted work. See [worker registration and verification](background-jobs-durable-workflows-side-effects-completion.md#coordinated-worker-and-http-deployment-lifecycle). Physical infrastructure switchover and production process registration remain deployment gates.
+
+## December 26 runtime qualification
+
+Build [postgres_collector](../crates/aequora/examples/postgres_collector.rs) with `postgres,axum`. Set `AEQUORA_COLLECTOR_RUNTIME_URL`, an explicit loopback socket in `AEQUORA_COLLECTOR_LOOPBACK`, and a private `AEQUORA_COLLECTOR_GRANT_FILE`. Its single grant uses this format.
+
+```text
+collector-v1 TENANT_UUID SCOPE_UUID INCIDENT_UUID SECTION EXPIRES_UNIX_MS TOKEN_DIGEST
+```
+
+Select one of `scope`, `integrity`, `authority` or `compatibility`. Generate 32 random bytes and hex encode them. Store the BLAKE3 digest of the exact 64 ASCII characters in the grant. Send the token through one Bearer header to `/diagnostics/v1/collect-section`. The grant binds the complete minimal-support request, expires within 15 minutes and closes admission at expiry. Use private authenticated ingress for remote access.
+
+`expired_duplicate_and_substituted_grants_are_rejected` and `live_external_collector_refuses_wrong_incident_and_marks_partial_coverage` passed, including nil identity rejection and a real loopback request (`AEQ-INV-AXUM001`–`010`). Fleet ingress, grant issuance and network isolation need deployment qualification.
+
+See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
