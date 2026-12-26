@@ -141,7 +141,10 @@ impl TokioWorkerGroup {
         Ok(())
     }
 
-    fn validate(
+    /// Validates every registration before opening admission or claiming a lease.
+    /// # Errors
+    /// Rejects missing descriptors, capabilities, capacity or incompatible effect contracts.
+    pub fn validate(
         &self,
         registry: &aequora_authority::jobs::JobRegistry,
         config: &aequora_server::jobs::JobWorkerConfig,
