@@ -465,6 +465,34 @@ impl SqlxPostgresBackend {
         max_payload_bytes: u32,
         classifier: &dyn HistoricalJournalClassifier,
     ) -> Result<(), StoreError> {
+        let (event, subjects) = self
+            .evaluate_journal_event(boundary, max_payload_bytes, classifier)
+            .await?;
+        self.publish_journal_coverage(boundary, Some(event), &subjects)
+            .await
+    }
+
+    /// Evaluates an exact journal gap without publishing evidence or moving a cursor.
+    /// # Errors
+    /// Rejects changed, unsupported, or incomplete sources.
+    pub async fn preview_journal_subjects(
+        &self,
+        boundary: JournalClassificationBoundary,
+        max_payload_bytes: u32,
+        classifier: &dyn HistoricalJournalClassifier,
+    ) -> Result<usize, StoreError> {
+        let (_, subjects) = self
+            .evaluate_journal_event(boundary, max_payload_bytes, classifier)
+            .await?;
+        Ok(selectors(&subjects)?.len())
+    }
+
+    async fn evaluate_journal_event(
+        &self,
+        boundary: JournalClassificationBoundary,
+        max_payload_bytes: u32,
+        classifier: &dyn HistoricalJournalClassifier,
+    ) -> Result<(HistoricalJournalEvent, Vec<DataSubjectRef>), StoreError> {
         if max_payload_bytes == 0 {
             return Err(StoreError::permanent(
                 "invalid historical classification byte bound",
@@ -494,8 +522,7 @@ impl SqlxPostgresBackend {
             change_kind: crate::change_kind(row.try_get("change_kind").map_err(postgres_error)?)?,
         };
         let subjects = classifier.classify_event(event, &payload)?;
-        self.publish_journal_coverage(boundary, Some(event), &subjects)
-            .await
+        Ok((event, subjects))
     }
 
     /// Processes a bounded page of retained classification gaps. The returned scan
@@ -583,6 +610,36 @@ impl SqlxPostgresBackend {
         max_payload_bytes: u64,
         classifier: &dyn HistoricalSnapshotClassifier,
     ) -> Result<(), StoreError> {
+        let subjects = self
+            .evaluate_snapshot_subjects(boundary, max_entities, max_payload_bytes, classifier)
+            .await?;
+        self.publish_snapshot_subject_coverage(boundary, &subjects)
+            .await
+    }
+
+    /// Evaluates a complete root-bound snapshot without publishing any evidence.
+    /// # Errors
+    /// Refuses unverifiable roots, resource limit violations and incomplete coverage.
+    pub async fn preview_snapshot_subjects(
+        &self,
+        boundary: SnapshotClassificationBoundary,
+        max_entities: u32,
+        max_payload_bytes: u64,
+        classifier: &dyn HistoricalSnapshotClassifier,
+    ) -> Result<usize, StoreError> {
+        let subjects = self
+            .evaluate_snapshot_subjects(boundary, max_entities, max_payload_bytes, classifier)
+            .await?;
+        Ok(selectors(&subjects)?.len())
+    }
+
+    async fn evaluate_snapshot_subjects(
+        &self,
+        boundary: SnapshotClassificationBoundary,
+        max_entities: u32,
+        max_payload_bytes: u64,
+        classifier: &dyn HistoricalSnapshotClassifier,
+    ) -> Result<Vec<DataSubjectRef>, StoreError> {
         if max_entities == 0 || max_payload_bytes == 0 {
             return Err(StoreError::permanent(
                 "invalid snapshot classification bounds",
@@ -665,8 +722,7 @@ impl SqlxPostgresBackend {
             }
         }
         tx.commit().await.map_err(postgres_error)?;
-        self.publish_snapshot_subject_coverage(boundary, &subjects.into_iter().collect::<Vec<_>>())
-            .await
+        Ok(subjects.into_iter().collect())
     }
 
     /// Records a trusted complete subject set for one exact published and verified snapshot.
