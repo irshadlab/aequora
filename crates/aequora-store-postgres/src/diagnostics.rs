@@ -148,6 +148,9 @@ impl DiagnosticProvider for PostgresDiagnosticProvider {
                 selector,
                 DiagnosticSelector::Operation(_) | DiagnosticSelector::Scope(_)
             ),
+            DiagnosticSectionId::Integrity if !scopes.is_empty() => {
+                matches!(selector, DiagnosticSelector::Scope(_))
+            }
             DiagnosticSectionId::Job | DiagnosticSectionId::Integrity => {
                 matches!(selector, DiagnosticSelector::Job(_))
             }
@@ -272,6 +275,45 @@ impl DiagnosticProvider for PostgresDiagnosticProvider {
                     &["role", "runtime_mode"][..],
                 )
             }
+            DiagnosticSectionId::Integrity if !scopes.is_empty() => {
+                // Only expose aggregate counters. A page with another row beyond
+                // the bound is explicitly partial, never a whole-scope attestation.
+                let rows = sqlx::query(
+                    r"SELECT s.scope_id, j.inspected AS journal_inspected, j.gaps AS journal_gaps,
+                        b.inspected AS snapshots_inspected, b.gaps AS snapshot_gaps, b.missing AS missing_roots,
+                        CASE WHEN j.more OR b.more THEN 1::bigint ELSE 0::bigint END AS partial_inventory
+                    FROM aequora_scope_sequences s
+                    CROSS JOIN LATERAL (
+                        SELECT least(count(*),128) AS inspected,count(*) FILTER(WHERE n<=128 AND NOT covered) AS gaps,count(*)>128 AS more
+                        FROM (SELECT row_number() OVER (ORDER BY e.sequence) n,
+                            EXISTS(SELECT 1 FROM aequora_journal_subject_coverage c WHERE c.tenant_id=e.tenant_id AND c.scope_id=e.scope_id AND c.sequence=e.sequence AND c.event_id=e.event_id AND c.payload_sha256=sha256(e.payload) AND c.subjects_digest=aequora_subject_coverage_digest(c.subjects)) covered
+                            FROM aequora_sync_events e WHERE e.tenant_id=s.tenant_id AND e.scope_id=s.scope_id ORDER BY e.sequence LIMIT 129) page
+                    ) j
+                    CROSS JOIN LATERAL (
+                        SELECT least(count(*),8) AS inspected,count(*) FILTER(WHERE n<=8 AND NOT covered) AS gaps,
+                            count(*) FILTER(WHERE n<=8 AND root IS NULL) AS missing,count(*)>8 AS more
+                        FROM (SELECT row_number() OVER (ORDER BY a.snapshot_id) n,r.root,
+                            EXISTS(SELECT 1 FROM aequora_snapshot_subject_coverage c WHERE c.tenant_id=a.tenant_id AND c.snapshot_id=a.snapshot_id AND c.publication_root=r.root AND c.subjects_digest=aequora_subject_coverage_digest(c.subjects)) covered
+                            FROM aequora_snapshots a LEFT JOIN aequora_snapshot_publication_roots r USING(tenant_id,snapshot_id)
+                            WHERE a.tenant_id=s.tenant_id AND a.scope_id=s.scope_id AND a.publication_status='published' ORDER BY a.snapshot_id LIMIT 9) page
+                    ) b
+                    WHERE s.tenant_id=$1 AND s.scope_id=ANY($2) ORDER BY s.scope_id LIMIT $3")
+                    .bind(tenant).bind(&scopes).bind(count).fetch_all(&mut *tx).await.map_err(provider_error)?;
+                (
+                    rows,
+                    "retained-subject-coverage-sample",
+                    &["scope_id"][..],
+                    &[
+                        "journal_inspected",
+                        "journal_gaps",
+                        "snapshots_inspected",
+                        "snapshot_gaps",
+                        "missing_roots",
+                        "partial_inventory",
+                    ][..],
+                    &[][..],
+                )
+            }
             DiagnosticSectionId::Integrity if !jobs.is_empty() => {
                 let rows = sqlx::query("SELECT s.job_id,s.operation_id,j.state,CASE WHEN s.result IS NULL THEN 0::bigint ELSE 1::bigint END AS receipt_present FROM aequora_admin_integrity_scans s JOIN aequora_runtime_jobs j ON j.job_id=s.job_id AND j.tenant_id=s.tenant_id WHERE s.tenant_id=$1 AND s.job_id=ANY($2) ORDER BY s.job_id LIMIT $3").bind(tenant).bind(&jobs).bind(count).fetch_all(&mut *tx).await.map_err(provider_error)?;
                 (
@@ -318,7 +360,18 @@ impl DiagnosticProvider for PostgresDiagnosticProvider {
                 ));
             }
         };
-        let truncated_records = u64::from(rows.len() > limit as usize);
+        let mut truncated_records = u64::from(rows.len() > limit as usize);
+        if kind == "retained-subject-coverage-sample" {
+            for row in rows.iter().take(limit as usize) {
+                if row
+                    .try_get::<i64, _>("partial_inventory")
+                    .map_err(provider_error)?
+                    != 0
+                {
+                    truncated_records += 1;
+                }
+            }
+        }
         let records = rows
             .iter()
             .take(limit as usize)
