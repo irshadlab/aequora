@@ -1377,6 +1377,65 @@ impl SqlxPostgresBackend {
         Ok(transaction)
     }
 
+    /// Connects a runtime-only role to an already migrated PostgreSQL authority.
+    /// A pooled Neon endpoint requires verified TLS and transaction-pool settings.
+    /// No DDL or migration credential is used. Local plaintext is limited to loopback.
+    ///
+    /// # Errors
+    /// Rejects unsafe endpoints, unavailable pools or incomplete migration history.
+    pub async fn open_existing_runtime(url: &str, capacity: u32) -> Result<Self, StoreError> {
+        let authority = url
+            .strip_prefix("postgresql://")
+            .or_else(|| url.strip_prefix("postgres://"))
+            .and_then(|s| s.split(['/', '?', '#']).next())
+            .and_then(|s| s.rsplit('@').next())
+            .unwrap_or_default();
+        if authority.is_empty() || authority.starts_with(':') {
+            return Err(corrupt("missing PostgreSQL runtime host"));
+        }
+        let mut runtime = parse_connect_options(url, false)?;
+        let host = runtime
+            .get_host()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let local = host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+        if runtime.get_socket().is_some() || host.is_empty() {
+            return Err(corrupt("expected explicit PostgreSQL runtime hostname"));
+        }
+        if !local {
+            runtime = runtime.ssl_mode(PgSslMode::VerifyFull);
+        }
+        let pooled = host
+            .split('.')
+            .next()
+            .is_some_and(|name| name.ends_with("-pooler"));
+        let config = PostgresAdapterConfig {
+            pool: if pooled {
+                PostgresPoolConfig::neon(capacity)
+            } else {
+                PostgresPoolConfig::new(capacity)
+            },
+            ..PostgresAdapterConfig::default()
+        };
+        config.validate().map_err(corrupt)?;
+        let pool = pool_options(config, pooled)
+            .connect_with(runtime)
+            .await
+            .map_err(postgres_error)?;
+        let mut backend = Self::from_pool(pool);
+        backend.transaction_pooling = pooled;
+        backend.transaction_config = config.transaction;
+        backend.journal_config = config.journal;
+        if !backend.schema_status().await?.is_current() {
+            return Err(corrupt(
+                "classification requires the current PostgreSQL schema",
+            ));
+        }
+        Ok(backend)
+    }
+
     /// Wraps an application-owned pool. Call [`Self::migrate`] before serving traffic.
     #[must_use]
     pub fn from_pool(pool: PgPool) -> Self {
@@ -4640,6 +4699,19 @@ mod tests {
     use aequora_store::{StoreErrorKind, StoreErrorReason};
     use aequora_types::{Sequence, SyncScopeId, TenantId};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn runtime_requires_an_explicit_endpoint_before_pool_creation() {
+        for url in [
+            "postgres:///implicit",
+            "postgresql://user@:5432/implicit",
+            "postgres://?host=localhost",
+            "postgresql://%2Ftmp/runtime",
+        ] {
+            let result = super::SqlxPostgresBackend::open_existing_runtime(url, 1).await;
+            assert!(matches!(result, Err(error) if error.kind == StoreErrorKind::Permanent));
+        }
+    }
 
     #[test]
     fn part_36_manifest_is_structurally_valid_and_explicit() {
