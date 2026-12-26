@@ -50,3 +50,7 @@ The ignored `attendance_classification_bounded_workload` example fixture runs th
 Environment fingerprint for the synthetic workload: local x86_64 Intel Core i3-1115G4, 2 physical cores / 4 threads, 7.5 GiB RAM, PostgreSQL 18.7 on loopback, Rust 1.99.1 debug test profile, pool size 2, single sequential client. Concurrent build/verification tasks ran on the host; no production sizing or resource-isolation claim is made.
 
 All repository benchmarking/performance, architecture, database-neutrality and focused correctness gates passed. Hosted custody and Stoolap pairing elapsed times (429.74 s and 77.71 s) measure functional qualification including setup, with production throughput and long soak remaining external gates.
+
+## December 26 repeated attendance run
+
+A fresh disposable PostgreSQL 18.7 loopback run completed 74 consecutive attendance rounds in 121.71 seconds, with 18,944 authority commits, 18,944 journal classifications, 74 verified snapshots and zero failed rounds. The single-client debug workload is a bounded integration run. Production saturation, soak duration and acceptance thresholds remain deployment gates. The run used the existing ignored school ERP workload in a fresh database, stopping after 120 seconds at a completed round or 128 rounds, whichever came first. The database was removed.
