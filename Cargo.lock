@@ -20,6 +20,8 @@ dependencies = [
  "aequora-authority",
  "aequora-axum",
  "aequora-client",
+ "aequora-codec",
+ "aequora-diagnostics",
  "aequora-http",
  "aequora-macros",
  "aequora-observability",
