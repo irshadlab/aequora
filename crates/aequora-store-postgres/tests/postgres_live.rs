@@ -216,6 +216,24 @@ async fn verify_diagnostic_physical_provider(
             .len(),
         1
     );
+    request.requested_sections = [DiagnosticSectionId::Integrity].into();
+    let sample = provider
+        .diagnostics(&request, DiagnosticSectionId::Integrity)
+        .await?;
+    assert_eq!(sample.records.len(), 1);
+    assert_eq!(
+        sample.records[0].fields["journal_gaps"].value,
+        aequora_diagnostics::DiagnosticValue::Number(1)
+    );
+    assert_eq!(sample.records[0].fields.len(), 7);
+    let mut foreign = request.clone();
+    foreign.tenant_id = TenantId::new();
+    assert!(
+        provider
+            .diagnostics(&foreign, DiagnosticSectionId::Integrity)
+            .await
+            .is_err()
+    );
     request.requested_sections = [DiagnosticSectionId::Compatibility].into();
     assert_eq!(
         provider
