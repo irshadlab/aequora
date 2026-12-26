@@ -245,3 +245,11 @@ Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through mig
 ## December 26 shared host drain
 
 The Axum loopback fixture exercised coordinated worker and listener drain and refusal to claim on pre-drained and immediately stopped startup. Listener errors also begin draining and wait for admitted work. See [worker registration and verification](background-jobs-durable-workflows-side-effects-completion.md#coordinated-worker-and-http-deployment-lifecycle). Physical infrastructure switchover and production process registration remain deployment gates.
+
+## December 26 runtime qualification
+
+[postgres_workers](../crates/aequora/examples/postgres_workers.rs) binds a local `IntegrityScanHandler` to one reviewed job kind. Use the `postgres,axum` example with a private `AEQUORA_WORKER_RUNTIME_URL`. Supply `--check FILE AUTHORITY_UUID INSTANCE_UUID EPOCH REGION` to validate without claiming, then `--run` with the same arguments to poll. FILE is the trusted registry’s canonical Postcard `JobDescriptor` for this scan only (16 KiB maximum, payload v1, no external effects or required capabilities, attempt timeout 1–300000 ms). Admission verifies the serving database identity and limits claims to the selected region and one job at a time. SIGINT and Unix SIGTERM stop new claims and drain admitted work.
+
+`registered_worker_claims_a_reviewed_scan_and_commits_its_receipt` passed with a fresh local PostgreSQL authority, including rejection before schema initialization, a single successful claim and recovery of the completed admin receipt. `admission_refuses_foreign_effect_capabilities_schema_and_trailing_data` rejected trailing bytes, unsupported versions and external effects (`AEQ-INV-JOB001`–`009`). Fleet registration, a trusted descriptor distribution channel and supervision remain host responsibilities.
+
+See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
