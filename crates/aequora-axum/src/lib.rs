@@ -739,16 +739,19 @@ pub async fn serve_with_lifecycle(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let signal_lifecycle = lifecycle.clone();
-    axum::serve(listener, router)
+    let result = axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             tokio::select! {
                 () = shutdown => { let _ = signal_lifecycle.begin_draining(); }
                 () = signal_lifecycle.wait_until_draining() => {}
             }
         })
-        .await?;
+        .await;
+    if !lifecycle.is_draining() {
+        let _ = lifecycle.begin_draining();
+    }
     lifecycle.wait_until_empty().await;
-    Ok(())
+    result
 }
 
 /// Builds the public sync, bootstrap, liveness, and readiness routes.
