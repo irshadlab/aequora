@@ -35,3 +35,7 @@ APIs.
 **Environment.** Qualify HA, regional lag and failover, edge interruption, DNS/TLS and
 upgrade/rollback on the intended topology. Air-gapped acceptance requires isolated target
 hardware, an offline artifact set and an actual restore drill.
+
+## December 26 shared host drain
+
+The Axum loopback fixture exercised coordinated worker and listener drain and refusal to claim on pre-drained and immediately stopped startup. Listener errors also begin draining and wait for admitted work. See [worker registration and verification](background-jobs-durable-workflows-side-effects-completion.md#coordinated-worker-and-http-deployment-lifecycle). Physical infrastructure switchover and production process registration remain deployment gates.
