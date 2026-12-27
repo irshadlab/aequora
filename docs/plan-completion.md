@@ -294,3 +294,11 @@ Parts 14, 16, 23, 25, 37, 38, 39, 45 and 47 have fresh local evidence. The worke
 The hosted rerun reached migration 80 but failed custody and lost-reply checks. The hosted task test was terminated after a stall. Neon confirmed the disposable database was dropped. Hosted PITR requires renewed management authorization. Independent providers, fleet acceptance and production workloads remain outstanding.
 
 [Evidence and outstanding gates](../plan.md#december-26-runtime-qualification)
+
+## December 27 signed host admission
+
+Signed task publication, role-specific collector and integrity worker registration, writer checks, process drain and credential-backed unit definitions are available. Local PostgreSQL streaming promotion preserved 124,605 events. Two signed pages classified 256 synthetic task events and replayed without extra receipts. A post-purge logical restore preserved custody evidence and the empty body. Six clients with 16 hot keys passed at a 125 ms interval. The unpaced trial failed the zero-transient policy. Production registration, real data, independent providers, regional traffic, sustained release workloads and hosted PITR remain open.
+
+The strict host example suites passed ten tests. Three separate database fixtures passed on the promoted node, followed by the native job and governance fixture. The independent provider and regional acceptance gates require host evidence.
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
