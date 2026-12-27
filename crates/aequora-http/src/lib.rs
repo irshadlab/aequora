@@ -12,6 +12,8 @@ use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 
 pub mod broker_gateway;
+#[cfg(feature = "custody")]
+pub mod custody;
 pub mod diagnostic_gateway;
 pub mod governance_gateway;
 pub mod identity_introspection;
