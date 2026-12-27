@@ -623,3 +623,9 @@ Independent `IncidentProtectionVerifier` and the PostgreSQL custody verification
 ## December 26 independent custody verification
 
 The December 26 verification rerun passed 28 Axum, codec and server library tests, including a live listener drain, signed/unsigned envelope checks, incorrect recipient and tampering refusal. Fresh local PostgreSQL jobs/custody passed in 25.41 s. Strict all-target Clippy passed. The independent verification hook is opt-in and requires a trusted authenticated decryption provider. The tests use fixture keys. The approved recipient fingerprint, authenticated plaintext, inner and outer signatures when present, inventory, reviewed plan and sanitized sections are checked before the final PostgreSQL effect fence. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#independent-verification-before-physical-custody). Separate physical artifact publication, provider retention and KMS qualification remain open.
+
+## December 27 provider custody and recovery
+
+`SignedRetentionSurface` provides external-copy evidence through the existing closed inventory. Its signed proof is strictly linked to the original governed dispatch and lease. A changed fencing token, revision, missing provider or retained copy blocks acceptance. The PostgreSQL admin executor still owns the final live effect check, conditional body removal and durable result. Lookups cannot request a second purge. The local jobs fixture and post-removal WAL recovery passed separately from the TLS receipt drill. The production operator must still attest the external provider's actual effect and all storage coverage. See [signed inventory](diagnostics-forensics-reproducible-incident-bundles-completion.md#december-27-provider-custody-and-recovery) (AEQ-INV-ADMIN001–009).
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
