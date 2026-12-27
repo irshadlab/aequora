@@ -243,3 +243,9 @@ The December 26 hosted rerun was interrupted after endpoint connection refusals 
 The PostgreSQL authority transaction, snapshot and compaction fixture passed with the retained-coverage diagnostic. The integrity worker finished in one attempt and recovered its admin receipt. Reviewed task coverage was published per event with source revalidation. The local lost-reply HTTP test reopened the Stoolap outbox for retry and confirmed Tx C recovery. Hosted repetition remains open.
 
 [Evidence and outstanding gates](../plan.md#december-26-runtime-qualification)
+
+## December 27 signed host admission
+
+The signed host reads the reviewed bytes once, checks the exact approval route, rechecks expiry before each publication and uses the existing evidence transaction. Cursor and principal substitution failed before publication. A repeat of each reviewed page preserved the exact row count. The promoted PostgreSQL authority also passed the worker receipt and incident purge fixtures.
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
