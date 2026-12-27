@@ -139,3 +139,9 @@ See the [batch record and outstanding gates](../plan.md#december-26-runtime-qual
 The loopback load generator checks for pending, sending and retry states before offering another device batch. The final drain uses the same exchange, conflict and latency accounting and retries queued operations with bounded delays. The qualification test rejects missing samples and incomplete adversarial traffic. The paced 16-key run completed 4,206 acknowledgements with zero transient errors. Device endurance still requires physical persistent clients (AEQ-INV-STOOLAP001–010).
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+Six in-memory Stoolap 0.5.1 engines ran the 300-second synthetic hot-key workload with a dedicated PostgreSQL writer. Every successful exchange had a latency sample. All workers drained their active outboxes before termination. The journal grew by 27,742 acknowledgements during the measured workload. The control client also completed the functional check. The dropped-reply and persistent desktop recovery records remain separate from the in-memory qualification. See [the workload profile](benchmarking-capacity-planning-completion.md#december-27-provider-custody-and-recovery). Durable deployment-specific device and filesystem soak remains open.
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
