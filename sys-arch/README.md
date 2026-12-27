@@ -4,6 +4,8 @@ Welcome to the **Aequora System Architecture Wiki**. This repository contains 49
 
 ---
 
+The [signed admission and failover record](../plan.md#december-27-signed-host-admission-and-cutover) tracks host controls, restored evidence and capacity limits.
+The [signed admission and switchover record](../plan.md#december-27-signed-host-admission-and-cutover) covers the new role registrations, data approvals and local recovery evidence.
 The [runtime qualification record](../plan.md#december-26-runtime-qualification) covers the PostgreSQL hosts, Stoolap workload and local drills.
 The [implementation plan](../plan.md#implementation-status) maps every active part to its report
 and remaining work. Specification checklists describe acceptance criteria. The root specifications are [ACID](../ACID.md),
