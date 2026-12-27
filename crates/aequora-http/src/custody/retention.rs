@@ -1,0 +1,296 @@
+//! Signed, lookup-only removal evidence. The independent storage operator must
+//! fence its own destructive action and durably retain the original receipt.
+use super::{client, origin, pinned_key};
+use crate::{RequestHeaders, read_bounded};
+use aequora_authority::governance::{
+    ExternalGovernanceDispatch, ExternalGovernanceWork, GovernanceError,
+    IncidentSurfaceRemovalEvidence, IncidentSurfaceRemovalVerifier, StorageSurfaceId,
+};
+use aequora_security::crypto::{
+    KeyProvider, KeyPurpose, PublicKeyBytes, SignatureBytes, SigningKeyId, canonical_bytes,
+    domain_digest,
+};
+use async_trait::async_trait;
+use ed25519_dalek::{Signature, VerifyingKey};
+use reqwest::{Client, ClientBuilder, Url};
+use serde::{Deserialize, Serialize};
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const DENIED: GovernanceError = GovernanceError::ExternalEffectUnverified;
+
+fn now() -> Result<u64, GovernanceError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| DENIED)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| DENIED)
+}
+
+fn current(dispatch: &ExternalGovernanceDispatch, now: u64) -> Result<(), GovernanceError> {
+    let ExternalGovernanceWork::PurgeIncidentBundle(request) = &dispatch.work else {
+        return Err(GovernanceError::InvalidPurgePlan);
+    };
+    if now < request.expires_at_unix_ms || !dispatch.lease.is_current_at(now) {
+        return Err(DENIED);
+    }
+    Ok(())
+}
+
+/// A receipt from a separately operated backup, replica, archive or key-service witness.
+/// The dispatch digest binds the operation, review revision, lease fence and exact object.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedSurfaceReceipt {
+    /// Canonical evidence from the provider's durable lookup.
+    pub removal: IncidentSurfaceRemovalEvidence,
+    /// Pinned immutable version of the removal witness.
+    pub key_id: SigningKeyId,
+    /// Database-independent observation time, after expiration and before lease expiry.
+    pub observed_at_unix_ms: u64,
+    /// Strict Ed25519 signature of the domain-separated receipt digest.
+    pub signature: SignatureBytes,
+}
+
+impl SignedSurfaceReceipt {
+    fn digest(&self) -> Result<[u8; 32], GovernanceError> {
+        let bytes = canonical_bytes(&(self.key_id, self.observed_at_unix_ms, &self.removal))
+            .map_err(|_| DENIED)?;
+        Ok(domain_digest("AEQUORA:INCIDENT-SURFACE-REMOVAL:v1", &bytes))
+    }
+
+    /// Reads the independently registered verifier. This method never requests deletion.
+    ///
+    /// # Errors
+    /// Refuses partial, stale, retained, unrelated or unverifiable provider evidence.
+    pub async fn observe(
+        lookup: &dyn IncidentSurfaceRemovalVerifier,
+        dispatch: &ExternalGovernanceDispatch,
+        surface: StorageSurfaceId,
+        signer: &dyn KeyProvider,
+        key_id: SigningKeyId,
+    ) -> Result<Self, GovernanceError> {
+        dispatch.digest()?;
+        current(dispatch, now()?)?;
+        if surface.get() == 0 || key_id.as_uuid().is_nil() {
+            return Err(DENIED);
+        }
+        let removal = lookup.verify_surface_removed(dispatch, surface).await?;
+        removal.verify_against(dispatch, surface)?;
+        let timestamp = now()?;
+        current(dispatch, timestamp)?;
+        let mut receipt = Self {
+            removal,
+            key_id,
+            observed_at_unix_ms: timestamp,
+            signature: SignatureBytes(Vec::new()),
+        };
+        receipt.signature = signer
+            .sign(KeyPurpose::ServerArtifactSigning, key_id, receipt.digest()?)
+            .await
+            .map_err(|_| DENIED)?;
+        current(dispatch, now()?)?;
+        Ok(receipt)
+    }
+}
+
+/// A separately pinned lookup endpoint for one and only one registered storage surface.
+pub struct SignedRetentionSurface {
+    client: Client,
+    base: Url,
+    surface: StorageSurfaceId,
+    key_id: SigningKeyId,
+    key: VerifyingKey,
+    headers: Arc<dyn RequestHeaders>,
+}
+
+impl SignedRetentionSurface {
+    /// Serves immutable receipt lookups from a dedicated, review-controlled HTTPS origin.
+    /// # Errors
+    /// Fails on ambiguous routing, nil registration or invalid public key.
+    pub fn new(
+        builder: ClientBuilder,
+        endpoint: &Url,
+        headers: Arc<dyn RequestHeaders>,
+        surface: StorageSurfaceId,
+        key_id: SigningKeyId,
+        public: PublicKeyBytes,
+    ) -> Result<Self, GovernanceError> {
+        if !origin(endpoint) || surface.get() == 0 || key_id.as_uuid().is_nil() {
+            return Err(DENIED);
+        }
+        let base = endpoint
+            .join(&format!("v1/retention/incident/{}/", surface.get()))
+            .map_err(|_| DENIED)?;
+        Ok(Self {
+            client: client(builder).map_err(|_| DENIED)?,
+            base,
+            surface,
+            key_id,
+            key: pinned_key(public).map_err(|_| DENIED)?,
+            headers,
+        })
+    }
+
+    fn endpoint(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<(Url, http::HeaderMap), GovernanceError> {
+        current(dispatch, now()?)?;
+        let digest = dispatch.digest()?;
+        let mut name = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write;
+            write!(&mut name, "{byte:02x}").map_err(|_| DENIED)?;
+        }
+        let endpoint = self.base.join(&name).map_err(|_| DENIED)?;
+        let headers = self.headers.headers().map_err(|_| DENIED)?;
+        if headers.contains_key(http::header::HOST) || headers.contains_key(http::header::RANGE) {
+            return Err(DENIED);
+        }
+        Ok((endpoint, headers))
+    }
+
+    async fn retrieve(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+    ) -> Result<SignedSurfaceReceipt, GovernanceError> {
+        let (endpoint, headers) = self.endpoint(dispatch)?;
+        let response = self
+            .client
+            .get(endpoint)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|_| DENIED)?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(DENIED);
+        }
+        let bytes = read_bounded(response, 16_384).await.map_err(|_| DENIED)?;
+        let receipt = aequora_codec::from_json(std::str::from_utf8(&bytes).map_err(|_| DENIED)?)
+            .map_err(|_| DENIED)?;
+        Ok(receipt)
+    }
+
+    /// Publishes an already signed observation with create-only semantics.
+    /// Use a provider-only writer credential. The authority lookup role needs GET only.
+    /// After an ambiguous outcome, repeat the lookup with the same dispatch.
+    ///
+    /// # Errors
+    /// Requires a current signed statement, a conditional create or existing
+    /// record, and independent readback of the same provider evidence.
+    pub async fn publish_once(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+        receipt: &SignedSurfaceReceipt,
+    ) -> Result<IncidentSurfaceRemovalEvidence, GovernanceError> {
+        self.verify(receipt.clone(), dispatch, now()?)?;
+        let (url, mut headers) = self.endpoint(dispatch)?;
+        let payload = aequora_codec::to_json(receipt).map_err(|_| DENIED)?;
+        if payload.len() > 16_384 {
+            return Err(DENIED);
+        }
+        headers.insert(
+            http::header::IF_NONE_MATCH,
+            http::HeaderValue::from_static("*"),
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let response = self
+            .client
+            .put(url)
+            .headers(headers)
+            .body(payload)
+            .send()
+            .await
+            .map_err(|_| DENIED)?;
+        if !matches!(
+            response.status(),
+            reqwest::StatusCode::CREATED | reqwest::StatusCode::PRECONDITION_FAILED
+        ) {
+            return Err(DENIED);
+        }
+        drop(response);
+        let stored = self.retrieve(dispatch).await?;
+        if stored.removal != receipt.removal {
+            return Err(DENIED);
+        }
+        self.verify(stored, dispatch, now()?)
+    }
+
+    fn verify(
+        &self,
+        receipt: SignedSurfaceReceipt,
+        dispatch: &ExternalGovernanceDispatch,
+        now: u64,
+    ) -> Result<IncidentSurfaceRemovalEvidence, GovernanceError> {
+        if self.key_id != receipt.key_id || receipt.observed_at_unix_ms > now {
+            return Err(DENIED);
+        }
+        current(dispatch, receipt.observed_at_unix_ms)?;
+        current(dispatch, now)?;
+        receipt.removal.verify_against(dispatch, self.surface)?;
+        let digest = receipt.digest()?;
+        let signature = Signature::from_slice(&receipt.signature.0).map_err(|_| DENIED)?;
+        self.key
+            .verify_strict(&digest, &signature)
+            .map_err(|_| DENIED)?;
+        // Carry the signed statement identity into the existing closed-inventory
+        // digest. The immutable original is retained in the provider's ledger.
+        let mut result = receipt.removal;
+        result.evidence.verification_digest = digest;
+        Ok(result)
+    }
+}
+
+#[async_trait]
+impl IncidentSurfaceRemovalVerifier for SignedRetentionSurface {
+    async fn verify_surface_removed(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+        surface: StorageSurfaceId,
+    ) -> Result<IncidentSurfaceRemovalEvidence, GovernanceError> {
+        if surface != self.surface {
+            return Err(DENIED);
+        }
+        let statement = self.retrieve(dispatch).await?;
+        self.verify(statement, dispatch, now()?)
+    }
+}
+
+/// Builds the closed inventory using a different pinned witness for each
+/// registered surface. Key aliases must not collapse independent trust roots.
+///
+/// # Errors
+/// Fails on missing, duplicate or unexpected registrations and reused pins.
+pub fn signed_inventory(
+    required: &std::collections::BTreeSet<StorageSurfaceId>,
+    registrations: impl IntoIterator<Item = SignedRetentionSurface>,
+) -> Result<aequora_authority::governance::IncidentRetentionInventory, GovernanceError> {
+    let mut keys = std::collections::BTreeSet::new();
+    let mut ids = std::collections::BTreeSet::new();
+    let mut origins = std::collections::BTreeSet::new();
+    let mut providers = Vec::new();
+    for surface in registrations {
+        if !required.contains(&surface.surface)
+            || !origins.insert(surface.base.origin().ascii_serialization())
+            || !ids.insert(surface.key_id)
+            || !keys.insert(surface.key.to_bytes())
+            || providers.len() >= 256
+        {
+            return Err(DENIED);
+        }
+        let surface_id = surface.surface;
+        let verifier: Arc<dyn IncidentSurfaceRemovalVerifier> = Arc::new(surface);
+        providers.push((surface_id, verifier));
+    }
+    aequora_authority::governance::IncidentRetentionInventory::new(required, providers)
+}
+
+#[cfg(test)]
+mod tests;
