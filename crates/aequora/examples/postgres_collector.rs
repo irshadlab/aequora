@@ -1,5 +1,7 @@
 //! Short-lived single-incident metadata collector. Mount only behind an authenticated
 //! private TLS proxy. The grant file is provisioned out of band by the approving host.
+#[path = "support/registration.rs"]
+mod registration;
 use aequora_axum::provider_control::{
     ProviderControlAuthorizer, ProviderControlConfig, ProviderControlRequest,
     diagnostic_control_router,
@@ -144,21 +146,63 @@ async fn main() -> Result<(), Failure> {
         .take(513)
         .read_to_string(&mut line)?;
     let grant = ApprovedCollection::load(&line, unix_ms()?)?;
-    let backend =
-        SqlxPostgresBackend::open_existing_runtime(&env::var("AEQUORA_COLLECTOR_RUNTIME_URL")?, 2)
-            .await
-            .map_err(|_| "collector runtime database unavailable")?;
+    let approval =
+        registration::Registration::for_authority("collector", &addr.to_string(), line.as_bytes())?;
+    let mode = env::args().skip(1).collect::<Vec<_>>();
+    match mode.as_slice() {
+        [arg] if arg == "--request" => {
+            approval.request();
+            return Ok(());
+        }
+        [arg] if arg == "--check" || arg == "--run" => {}
+        [] => {}
+        _ => return Err("expected --request, --check or --run".into()),
+    }
+    approval.authorize()?;
+    let mut grant = grant;
+    grant.expiry = grant.expiry.min(approval.until);
+    let backend = SqlxPostgresBackend::open_existing_runtime(
+        &registration::runtime_url("AEQUORA_COLLECTOR_RUNTIME_URL")?,
+        2,
+    )
+    .await
+    .map_err(|_| "collector runtime database unavailable")?;
+    let expected = registration::target_authority()?;
+    let authority = backend
+        .load_authority_state()
+        .await?
+        .ok_or("uninitialized review authority")?;
+    if authority.authority_id != expected {
+        return Err("registration authority mismatch".into());
+    }
+    if !backend.readiness().await?.is_ready() {
+        return Err("collector requires current authority metadata on the writer".into());
+    }
+    approval.remaining()?;
     let remaining = grant
         .expiry
         .checked_sub(unix_ms()?)
         .ok_or("collector approval expired")?;
     let app = build(&backend, grant)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    if mode.first().is_some_and(|arg| arg == "--check") {
+        println!("Collector registration verified.");
+        return Ok(());
+    }
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let terminate = async move {
+        #[cfg(unix)]
+        term.recv().await;
+        #[cfg(not(unix))]
+        std::future::pending::<()>().await;
+    };
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_millis(remaining)) => {},
                 _ = tokio::signal::ctrl_c() => {},
+                () = terminate => {},
             }
         })
         .await?;
