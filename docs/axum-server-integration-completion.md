@@ -96,3 +96,11 @@ Select one of `scope`, `integrity`, `authority` or `compatibility`. Generate 32 
 `expired_duplicate_and_substituted_grants_are_rejected` and `live_external_collector_refuses_wrong_incident_and_marks_partial_coverage` passed, including nil identity rejection and a real loopback request (`AEQ-INV-AXUM001`–`010`). Fleet ingress, grant issuance and network isolation need deployment qualification.
 
 See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
+
+## December 27 signed host admission
+
+`postgres_collector --request` emits the exact authorization request bound to the authority, normalized loopback socket and grant file. Use the [review policy](cryptographic-integrity-key-management-e2e-completion.md#december-27-signed-host-admission) with `--check` for writer readiness and a test bind. `--run` rechecks the scope, endpoint, grant and signature. The earlier of grant or approval expiry closes admission. Unix SIGTERM also requests graceful shutdown.
+
+The local signed service rejected substitution of the loopback port and a worker signature, bound a real socket, and closed it at expiry. Explicit SIGTERM closed the listener on the promoted endpoint. [Service configuration](deployment-topologies-completion.md#december-27-signed-host-admission) still needs the deployed proxy and role policy (AEQ-INV-AXUM001–010).
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
