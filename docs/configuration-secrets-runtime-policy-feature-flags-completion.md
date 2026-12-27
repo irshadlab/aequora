@@ -71,3 +71,11 @@ full GraphRAG scan was stopped after prolonged processing to preserve bounded la
 This does not affect source, build, or test verification. Environment-bound production secret
 stores and signed remote policy distribution remain application/deployment evidence and are not
 fabricated by this repository.
+
+## December 27 provider custody and recovery
+
+`transit_review` consumes `AEQUORA_TRANSIT_TOKEN_FILE` (up to 4,096 bytes), `AEQUORA_APPROVER_KEY_FILE` (32 raw bytes), `AEQUORA_TRANSIT_ORIGIN`, `AEQUORA_TRANSIT_VERSION` and an optional private PEM root through `AEQUORA_TRANSIT_CA_FILE`. A configured CA replaces the default trust store. The reviewer disables proxies. `AEQUORA_REVIEW_OUTPUT` selects create-new plus sync for the signature. Without that option the caller receives the binary signature on stdout. Existing staging files must be independently processed before reuse.
+
+The [unit](../deploy/systemd/aequora-review@.service) uses separate service-manager credentials for the token, pin, CA, original material and request. Three TLS-backed role trials refused altered input and existing output paths. Revoked credentials failed. Pin and approval file provisioning, renewal and access logs must be protected by an independent operator.
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
