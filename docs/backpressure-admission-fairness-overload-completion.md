@@ -54,3 +54,9 @@ their background, blob, and snapshot workers.
 
 **Environment.** Validate configured limits and workload fairness with production-shaped mixed
 traffic, connection surges, slow consumers, storage/pool saturation, and soak runs.
+
+## December 27 signed host admission
+
+Six unpaced clients over 16 hot keys triggered `Overloaded` with a one-second retry hint. The 45-second run observed 75 transport retries and 2,892 scheduler deferrals. The otherwise equivalent `--interval-ms 125` run observed zero of each. Per-device pacing measures a minimum start interval, caps the last sleep at the stop time and avoids catch-up bursts. The adapter retained its admission limits throughout. Reproduce the pair in [Part 47](benchmarking-capacity-planning-completion.md#december-27-signed-host-admission). The saturated zero-retry objective remains unmet (AEQ-INV-LOAD001–009).
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
