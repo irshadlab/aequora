@@ -239,3 +239,9 @@ The December 26 hosted rerun was interrupted after endpoint connection refusals 
 The live `postgres_live::authoritative_transaction_snapshot_and_compaction_are_real` case verified scope counters and cross-tenant refusal. `live_external_collector_refuses_wrong_incident_and_marks_partial_coverage` passed over HTTP with 129 events (`AEQ-INV-DIAG001`–`009`). Use Part 14 scans for exhaustive review. External service deployment and remote retention qualification remain open.
 
 See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
+
+## December 27 signed host admission
+
+The signed [collector registration](axum-server-integration-completion.md#december-27-signed-host-admission) passed the incident-bound collector test again on the promoted server. The [post-purge restore](postgresql-neon-authority-completion.md#december-27-signed-host-admission) preserved custody and purge evidence. Independent provider deletion, other copies and qualified retention remain open.
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
