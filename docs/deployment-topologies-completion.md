@@ -67,3 +67,26 @@ In the worker environment set `AUTHORITY`, `INSTANCE`, `EPOCH` and `REGION` per 
 Local evidence included separate signed launches with service-manager style credential directories, an actual PostgreSQL writer, real process termination signals, and `systemd-analyze verify` on both templates with the executable prefix pointed at local binaries. The service manager still needs installation, access policy, monitoring and well-timed renewal on the target fleet (AEQ-INV-DEPLOY001–010).
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+The [independent reviewer unit](../deploy/systemd/aequora-review@.service) runs once per externally authorized decision. All three role templates passed `systemd-analyze verify` with the executable directory set to the local binaries. Each role’s detached signature passed local host admission on PostgreSQL. The installation boundary is the system manager on the operator’s separately protected approval host.
+
+Build with `cargo build --release --locked -p aequora-http --features custody --example transit_review`. Install `transit_review` in `/usr/libexec/aequora/`. For each role use an independent Transit key named `host-approval-ROLE` with its own short-lived credential allowed only to sign with that exact key. Provision the corresponding pin to the host through a separate trusted channel.
+
+| Reviewer input | Definition |
+| --- | --- |
+| `/etc/aequora/reviews/ROLE/policy.env` | `AEQUORA_TRANSIT_ORIGIN` (bare HTTPS origin), `AEQUORA_TRANSIT_VERSION` (pinned positive version), `REVIEWED_ROUTE` (trusted authority-prefixed route), `AEQUORA_APPROVED_FROM_MS` and `AEQUORA_APPROVED_UNTIL_MS`. |
+| `approver.ed25519` and `transit-ca.pem` | The reviewed 32-byte raw public pin and the provider CA in PEM format. |
+| `transit-token` | Short-lived role-specific signing credential. Provision inside the private role directory. |
+| `request` and `reviewed` | Exact request bytes including the trailing newline, and the independently reviewed task file, collector grant or canonical worker descriptor. |
+
+Use instances `aequora-review@integrity-worker.service`, `aequora-review@collector.service` or `aequora-review@task-review.service`. Start a single approved instance after the approver checks both the original evidence and the requested route. The unit stages a new signature under `/var/lib/aequora-review-ROLE/approval.sig`. The application must receive the verified signature through the deployment operator's promotion process. Archive the finished decision separately before the next review. An occupied output path causes refusal. The reviewer never holds a database URL. The worker and collector have separate runtime credentials.
+
+For a manual review use `transit_review ROLE AUTHORITY/ROUTE ISSUED_MS UNTIL_MS REVIEWED_FILE REQUEST`. The credential variables are defined in [Part 43](configuration-secrets-runtime-policy-feature-flags-completion.md#december-27-provider-custody-and-recovery). Operation requires an approved operator station, a production role registry, trusted policies, managed keys, staged rollout and supervised operation. No unit was installed into a system manager during the drill.
+
+**Approval routes.** Set `REVIEWED_ROUTE` from a protected independent registry. The worker uses `AUTHORITY/AUTHORITY/INSTANCE/EPOCH/REGION` because the host prefixes the four checked arguments with the approved authority. The collector uses `AUTHORITY/IP:PORT` with the exact canonical loopback listener. The task operator uses `AUTHORITY/--task-publish-journal/TENANT/SCOPE/CURSOR` or its snapshot counterpart. Compare the entire original inventory to independent business evidence. Preserve the request’s trailing newline and exact file bytes. The detached approval is delivered outside the reviewer workflow by the deployment operator.
+
+The reviewer must be isolated from both runtime roles. The qualification used live role-specific TLS signing, raw pins, three signed command admissions and a private staging file. The fleet owner must still promote each approved role, configure expirations and supply process-manager evidence.
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
