@@ -170,3 +170,9 @@ Stoolap 0.5.1 and local PostgreSQL passed the real HTTP lost-reply test. Six cli
 The local PostgreSQL and Stoolap workload emitted complete latency samples and counted transport, storage and scheduler retries. The paced six-client hot-key and eight-client independent-key runs passed. Unpaced contention failed the zero-retry objective. Hosted Neon recovery and provider acceptance remain open.
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+The PostgreSQL writer and six Stoolap 0.5.1 clients ran a 300-second local hot-key workload with 27,742 acknowledgements and zero transient retries. A separate physical backup was verified and restored via archived WAL to a named point. The managed Neon restore and lost-reply rerun remain blocked by distinct management and prior SQL failures. See [recovery evidence](postgresql-neon-authority-completion.md#december-27-provider-custody-and-recovery).
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
