@@ -148,7 +148,7 @@ difference between framework behavior and completed integrations.
   requires both test endpoints and exercises Tx B and the Stoolap recovery path.
 - Part 16 provides PostgreSQL witness-backed orchestration for all promotion classes and a portable HTTPS control-plane adapter for physical fencing, candidate verification and traffic switching. The deployment still needs authenticated approvals, real fence/routing endpoints and independent witness provisioning. Part 18 still needs host-specific pressure sources
   and worker execution over the shared dispatch API.
-- Part 23 still needs host runtime composition, polling cadence and tenant discovery,
+- Part 23 provides a signed single-role integrity worker and a systemd unit. The production host still owns fleet renewal, supervision and tenant discovery,
   authenticated workflow event sources, concrete
   provider adapters and routing, and application command mappings for authoritative results.
   PostgreSQL provides bounded projection reads, fenced dispatch and reconciliation, and stable
@@ -280,9 +280,30 @@ A fresh synthetic task scope had 29,552 contiguous retained events. Exact review
 - [Part 38](docs/stoolap-local-persistence-completion.md) passed local lost-reply recovery. [Part 47](docs/benchmarking-capacity-planning-completion.md) measured 29,552 operations in 180.89 seconds against PostgreSQL with six Stoolap clients, zero errors and 4,790/4,790 adversarial requests rejected.
 - **Hosted rerun.** Migration 80 was present. Custody timed out and the store was unavailable on retry. The client pairing encountered DNS failure and idle-in-transaction timeout. The task fixture stalled and was terminated. Neon confirmed removal of the disposable database. Management authentication returned `invalid_grant`. Hosted recovery requires renewed management access.
 
+### December 27 signed host admission and cutover
+
+| Work | Evidence from the disposable PostgreSQL pair | Deployment decision |
+| --- | --- | --- |
+| 1. Task text decisions | [Part 14](docs/data-governance-retention-erasure-completion.md) binds canonical payload digests and scoped principal decisions to a signed review. | Supply real domain mappings and authorized reviewers. |
+| 2. Journal approval and replay | Two pages of 128 reviewed synthetic events across a physical switchover. Read-only previews and exact replay left counts stable. Changed cursors and text decisions were refused. | Reconcile the host's deployed inventory, including historical snapshots. |
+| 3. Approval and key custody | [Part 15](docs/cryptographic-integrity-key-management-e2e-completion.md) verifies detached signatures, key pins, role, authority, route, input and time. Test keys were temporary. | Qualify signing, revocation and KMS custody. |
+| 4. Worker registration | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md) verifies a signed descriptor and serving identity before admission. A changed region was refused. | Supply the host job registry and a supervised fleet. |
+| 5. Collector registration | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md) enforces signed incident grant, listener, authority and expiry. A substituted address and another role’s signature were refused. | Supply incident authorization, remote ingress and fleet registration. |
+| 6. Deployment configuration | [Part 45](docs/deployment-topologies-completion.md) adds two verified systemd units with isolated credentials, startup checks and stop handling. Both binaries ran against local PostgreSQL. | Install and observe the units on approved service hosts. |
+| 7. Standby fence | [Part 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md) refused worker preflight on a physical read-only standby. | Verify restart-resistant infrastructure fencing. |
+| 8. Source shutdown and client switch | Drained the signed worker, stopped and isolated the old writer, promoted the replica and atomically replaced the runtime URL. All 124,605 synthetic events remained visible. | Exercise regional ingress, witnesses and provider fencing. |
+| 9. Custody and recovery | [Part 37](docs/postgresql-neon-authority-completion.md) exercised the custody job on the promoted writer. A separate logical restore retained the receipt digest, purge dispatch and absence of protected bytes. | Qualify independent storage, historical copies, retention and PITR. |
+| 10. Workload acceptance | [Part 47](docs/benchmarking-capacity-planning-completion.md) measures throughput, complete latency samples, retries, rejected adversarial traffic and explicit pass/fail criteria. | Establish release thresholds and production capacity. |
+| 11. Hot-key overload | [Part 18](docs/backpressure-admission-fairness-overload-completion.md) recorded server overload and retry backoff. A 125 ms client interval passed the paced trial. Saturated contention still fails the zero-transient gate. | Measure the real workload and its supported admission envelope. |
+| 12. Retry and drain | [Part 38](docs/stoolap-local-persistence-completion.md) retains pending intents during retries, measures the final drain and verifies an empty active outbox. | Run durable device and sustained production workloads. |
+
+**Hosted status.** Management access still returned `invalid_grant`. Run `neon auth` in the operator terminal to renew access before hosted restore. The December 26 direct/pooled SQL failures remain open. The [deployment report](docs/deployment-topologies-completion.md#december-27-signed-host-admission) specifies registration inputs.
+
+**Verification.** Ten focused tests and three explicitly enabled PostgreSQL fixtures passed. The promoted node also passed the native job, custody and purge fixture (24.45 s). Both service templates passed static verification against the compiled executables. Strict Clippy, formatting, architecture, database neutrality, PostgreSQL, Stoolap, jobs, diagnostics, admin, Axum, deployment, benchmarking, performance and security gates passed. The SQLite workstream remains on hold.
+
 ### Open environment and release gates
 
-- Supply deployed application inventories and approved text reviews, collector ingress and worker supervision, independently fenced artifact operations, qualified KMS and retention providers. Exercise production fencing, traffic handoff, hosted recovery and representative sustained workloads.
+- Supply production domain inventories, authorized principal mappings, role-specific trust pins, remote collector ingress and worker supervision, independently fenced artifact operations, qualified KMS and retention providers. Exercise production fencing, traffic handoff, hosted recovery and representative sustained workloads.
 
 - Earlier hosted Neon authority and Stoolap lost-reply tests passed through migration 80. The December 26 runtime rerun remains incomplete. Remaining deployed maintenance polling, tenant and device authorization, job admin, provider reconciliation, remaining policy propagation, and production qualification remain open.
   Qualify deployment-specific HA, failover, PITR, upgrades, and restore.
