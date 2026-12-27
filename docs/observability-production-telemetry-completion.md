@@ -46,3 +46,9 @@ the integration contract.
 
 **Environment.** Validate live telemetry delivery and redaction, capacity and failure isolation
 under the destination's actual resource limits, plus alert routing and operator response.
+
+## December 27 provider custody and recovery
+
+The workload sample schema retains separate scheduler, local store and transport retry counts. The provider probe logs only elapsed time, sample count and aggregate latency. In the isolated 300-second run, samples every minute observed 14 database sessions including the sampler, with 5,488, 10,885, 16,526, 22,141 and 27,744 journal events. Database size went from 24,622,783 bytes at minute one to 68,671,167 at minute five. The observations include functional verification and background database activity. They do not isolate per-event storage cost. Production dashboards, provider audit correlation, alerts and hour-scale trend acceptance remain open.
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
