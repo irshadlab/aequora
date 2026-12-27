@@ -154,3 +154,11 @@ covers routing after the writer assignment changes.
 Two isolated local physical PostgreSQL clusters exercised a streaming standby with a committed marker. The standby reached the source WAL position in recovery. After a fast source stop, `pg_isready` confirmed no listener. Standby promotion enabled writes. An atomic libpq service-file replacement routed a new connection to the promoted node, which returned markers 1 and 2 after a second commit. Both clusters were retired. This drill covered database operations only. Live Aequora authority epochs, infrastructure isolation across restarts, regional traffic routing and hosted PITR require end-to-end deployment evidence (`AEQ-INV-AUTH001`–`009`).
 
 See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
+
+## December 27 signed host admission
+
+A physical streaming standby rejected the signed worker’s writer preflight. Both nodes had replayed the chosen flush LSN and exposed 124,605 synthetic events. The operator drained the worker, stopped the source, checked the unavailable listener and moved the stopped data directory out of its startup path. After promotion, atomic runtime credential replacement routed a fresh signed preflight to the new writer in 0.562 s from the start of shutdown. The promoted store exposed the same event count. A fresh worker, collector and task publication fixture then passed.
+
+The drill used a single local host, one logical authority and its existing instance and epoch. Regional network partition, independently durable source fencing, application epoch promotion, witness recovery and live fleet traffic still need a full exercise (AEQ-INV-AUTH001–009).
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
