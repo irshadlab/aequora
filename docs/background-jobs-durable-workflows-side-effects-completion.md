@@ -261,3 +261,9 @@ See the [batch record and outstanding gates](../plan.md#december-26-runtime-qual
 Unit tests covered route, input, interval and role substitution. Binary drills refused a changed region and standby endpoint, then passed preflight against the promoted PostgreSQL server. SIGTERM drained the active process. `registered_worker_claims_a_reviewed_scan_and_commits_its_receipt` passed again after promotion. See the [service registration](deployment-topologies-completion.md#december-27-signed-host-admission). Fleet rollout and non-integrity job roles require application configuration (AEQ-INV-JOB001–009).
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+The worker preflight accepted a detached provider signature on the reviewed integrity descriptor, authority, instance, epoch, region and validity window. The independent process refused changed input and an occupied staging file. The role-scoped token failed after revocation. The server loaded the runtime URL separately and checked writer admission. The live fixture used the job identity and descriptor from a disposable local PostgreSQL authority. See [role installation](deployment-topologies-completion.md#december-27-provider-custody-and-recovery). Deployed scans still require a real operator registry, supervisor and reviewed routing (AEQ-INV-JOB001–009).
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
