@@ -62,3 +62,18 @@ A fresh disposable PostgreSQL 18.7 loopback run completed 74 consecutive attenda
 Set `HOST=127.0.0.1` and `PORT=48446` for this example. Local debug `realworld_stress --url http://127.0.0.1:48446 --duration 180 --concurrency 6 --batch-size 8 --adversarial-clients 1` ran for 180.89 s with 3,694 exchanges, 29,552 operations, zero errors, zero conflicts and all 4,790 adversarial requests rejected. Throughput was 163.37 operations/s. Exchange latency p50/p95/p99 was 242.00/423.47/631.61 ms with zero dropped samples. The loopback listener drained cleanly. This synthetic workload used independent keys and in-memory Stoolap clients. Production contention, network, durability, duration, tail budgets and release-mode capacity remain open (`AEQ-INV-BENCH001`–`010`).
 
 See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
+
+## December 27 signed host admission
+
+The [loopback harness](../crates/aequora/examples/realworld_stress.rs) accepts `--qualify MIN_OPERATIONS_PER_SECOND MAX_P99_MS`. Build both examples as in the December 26 record. Start the server with the explicit disposable database URL, provide the same freshly generated authentication key to the workers and set `--url` to the listener. The policy requires functional verification, acknowledgements, full-duration measurement, complete successful exchange samples, zero unhandled or transient failures, and rejection of all attempted adversarial requests. Configured adversarial workers must produce traffic. JSON schema `aequora.loopback.v1` records the policy, observations and verdict before threshold rejection. Throughput counts acknowledged operations. Latency measures successful exchanges. Conflict, deferral and retry counts are separate. Conflict dispositions count toward acknowledged operations. They are reported separately from throughput and do not imply a business mutation. All runs below used the isolated local PostgreSQL authority, synthetic data, in-memory Stoolap clients and one adversarial client. The figures use debug builds.
+
+| Requested seconds | Clients × batch | Hot keys | Minimum interval per client | Acknowledged | Operations/s | p99 ms | Transient | Result |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 300 | 8 × 8 | 0 | Unpaced | 56,296 | 186.52 | 812.17 | 0 | Pass |
+| 45 | 6 × 4 | 16 | Unpaced | 6,016 | 129.30 | 137.61 | 2,967 | Fail |
+| 45 | 6 × 4 | 16 | 125 ms | 4,206 | 93.15 | 165.56 | 0 | Pass |
+| 90 | 8 × 8 | 0 | 125 ms | 16,104 | 177.80 | 813.60 | 0 | Pass |
+
+Reproduce the contention pair with `--duration 45 --concurrency 6 --batch-size 4 --hot-keys 16 --adversarial-clients 1 --qualify 10 4000`, then add `--interval-ms 125`. The scheduler and transport diagnostics informed the pacing trial. Only pacing differed between the two 45-second cases. The eight-client runs used `--qualify 60 3000`. The 301.83-second observation contained 7,037 exchanges and rejected all 7,110 attacks. The paced contention run recorded 4,190 conflicts and rejected all 1,765 attacks. The paced eight-client run rejected 2,194/2,194. No samples were dropped. These thresholds apply to this local experiment. The 300-second harness ceiling leaves hour-scale soak, regional load and production capacity open (AEQ-INV-BENCH001–010).
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
