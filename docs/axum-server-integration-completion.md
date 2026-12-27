@@ -104,3 +104,9 @@ See the [batch record and outstanding gates](../plan.md#december-26-runtime-qual
 The local signed service rejected substitution of the loopback port and a worker signature, bound a real socket, and closed it at expiry. Explicit SIGTERM closed the listener on the promoted endpoint. [Service configuration](deployment-topologies-completion.md#december-27-signed-host-admission) still needs the deployed proxy and role policy (AEQ-INV-AXUM001–010).
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+The loopback collector accepted a detached Ed25519 grant signed by the separate Transit reviewer for the exact incident input and listener. Mutation, credential revocation and staging collisions failed. The operator process receives the key pin independently and installs the detached output before starting `postgres_collector --check`. The KMS test exercised admission only. The actual private ingress, mutual authentication, authorized incident workflow and supervision need fleet acceptance. See [reviewer unit](deployment-topologies-completion.md#december-27-provider-custody-and-recovery).
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
