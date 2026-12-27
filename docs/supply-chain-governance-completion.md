@@ -148,3 +148,17 @@ lockfile managed. The codec owns formatting and remains the replacement
 boundary. The artifact assembly, codec, diagnostics, architecture and
 database-neutrality gates cover the capability; there is no new locked
 package or direct server dependency.
+
+## December 27 provider custody and recovery
+
+The optional HTTP `custody` feature adds strict Ed25519 verification, standard Base64 for Transit, and the existing provider-neutral crypto contract. The reviewer example hashes the separately authorized input with the existing BLAKE3 implementation. These edges reuse workspace packages already present in `Cargo.lock`. No new package versions were introduced. The transport owner is responsible for protocol support and can replace the adapter behind `KeyProvider` and the governance verifier interfaces.
+
+| Locked crates.io source and reviewed license | Dependency effect and replacement boundary |
+| --- | --- |
+| [base64 0.22.1](https://github.com/marshallpierce/rust-base64) · MIT OR Apache-2.0 | Standard padded Transit wire values. Pure Rust, no build script or native linkage. Replace behind request encoding and bounded response decoding, rerunning canonical and malformed reply tests. |
+| [ed25519-dalek 2.2.0](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek) · BSD-3-Clause | Existing strict verifier for independent public-key checks. Existing curve25519-dalek and digest stack, no new system library or direct build script. Crypto owners must preserve strict key/point checks, rotations and cross-domain rejection on replacement. |
+| [blake3 1.8.7](https://github.com/BLAKE3-team/BLAKE3) · CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | Review example only as a direct dev dependency. Retains the existing cc build and target-specific SIMD selection. The host approval wire commits to BLAKE3, so a replacement needs versioned cross-host test vectors. |
+
+The opt-in transport enables the workspace security crate's existing crypto feature. Its already locked algorithm and random-source stack stays inside the existing dependency boundary. The test engine, temporary CA and test HTTP storage services are outside the Cargo deliverable. Protected signing and independent release provenance remain separate release obligations (AEQ-INV-SUPPLY001–010).
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
