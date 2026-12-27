@@ -194,3 +194,9 @@ The runnable integrity worker consumes a host-reviewed descriptor. The private e
 Signed task publication, role-specific collector and integrity worker registration, writer checks, process drain and credential-backed unit definitions are available. Local PostgreSQL streaming promotion preserved 124,605 events. Two signed pages classified 256 synthetic task events and replayed without extra receipts. A post-purge logical restore preserved custody evidence and the empty body. Six clients with 16 hot keys passed at a 125 ms interval. The unpaced trial failed the zero-transient policy. Production registration, real data, independent providers, regional traffic, sustained release workloads and hosted PITR remain open.
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+The opt-in HTTP custody feature verifies pinned Transit signing and closed signed evidence for incident copies. Independent sign-only roles delivered receipts to the PostgreSQL worker, loopback collector and synthetic task publication path. A new local PostgreSQL PITR drill matched exact post-purge evidence and excluded a subsequent write. The five-minute paced contention run and six-client signer qualification passed. The environment still needs approved customer inventory, deployed fleet supervision, independent storage effect fencing, production provider controls, longer saturation and recovery exercises, regional cutover and hosted management access. Static unit verification and disposable TLS fixtures supply local evidence.
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
