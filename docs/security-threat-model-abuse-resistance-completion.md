@@ -87,3 +87,9 @@ The later PostgreSQL device-revocation batch passed the focused security gate wi
 the current typed CLI dispatcher and executable example-policy validation. The
 local PostgreSQL feed suite verified the registered-device fence, binding generation
 checks, and revocation recovery.
+
+## December 27 provider custody and recovery
+
+The custody feature rejects HTTP, embedded credentials, unsafe origins, ambiguous key paths, duplicate credentials, unsafe pins and unexpected versions. The adapter limits connection setup to three seconds, total HTTP time to ten seconds and successful responses to 16 KiB. It disables redirects, redacts credentials, and verifies provider output strictly against pinned Ed25519 keys. `cargo xtask check security` now includes the offline custody contracts. The TLS provider cases remain explicitly enabled environmental checks. Trusted host configuration still owns endpoint selection, egress policy, independent identity and access revocation.
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
