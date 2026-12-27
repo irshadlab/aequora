@@ -54,6 +54,7 @@ readme = "README.md"
 async-trait = "0.1.89"
 argon2 = "0.5.3"
 axum = "0.8.4"
+base64 = "0.22.1"
 blake3 = "1.8.2"
 bytes = "1.10.1"
 criterion = { version = "=0.5.1", features = ["async_tokio"] }
