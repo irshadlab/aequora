@@ -186,3 +186,9 @@ The December 26 hosted rerun was interrupted after endpoint connection refusals 
 The examples, six-client PostgreSQL and Stoolap run and isolated streaming promotion supply local engineering evidence. Release acceptance still requires a deployed inventory, qualified independent providers, supervised workers and collectors, infrastructure fencing and regional switchover, approved production load and soak thresholds, and hosted PITR. The latest direct and pooled Neon checks remain incomplete.
 
 [Evidence and outstanding gates](../plan.md#december-26-runtime-qualification)
+
+## December 27 signed host admission
+
+Signed task publication, role-specific collector and integrity worker registration, writer checks, process drain and credential-backed unit definitions are available. Local PostgreSQL streaming promotion preserved 124,605 events. Two signed pages classified 256 synthetic task events and replayed without extra receipts. A post-purge logical restore preserved custody evidence and the empty body. Six clients with 16 hot keys passed at a 125 ms interval. The unpaced trial failed the zero-transient policy. Production registration, real data, independent providers, regional traffic, sustained release workloads and hosted PITR remain open.
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
