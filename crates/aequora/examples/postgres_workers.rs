@@ -1,5 +1,7 @@
 //! Single-role PostgreSQL maintenance process for a reviewed integrity scan descriptor.
 //! Register the exact same descriptor on the operator API and on this worker.
+#[path = "support/registration.rs"]
+mod registration;
 use aequora_authority::{
     AuthorityController, AuthorityPromotionPolicy,
     jobs::{JobDescriptor, JobPayloadSchemaVersion, JobRegistry, WorkerId},
@@ -68,6 +70,9 @@ async fn deployment(
             .await
             .map_err(|_| "worker runtime database or schema unavailable")?,
     );
+    if !backend.readiness().await?.is_ready() {
+        return Err("worker requires a ready PostgreSQL writer".into());
+    }
     let state = backend
         .load_authority_state()
         .await?
@@ -116,27 +121,64 @@ async fn deployment(
         store,
     })
 }
+fn descriptor() -> Result<JobDescriptor, Failure> {
+    use aequora_authority::jobs::{
+        ConcurrencyClass, ErrorClass, JitterPolicy, JobKind, RetryPolicy,
+    };
+    Ok(JobDescriptor {
+        kind: JobKind::new(3)?,
+        payload_versions: [JobPayloadSchemaVersion::new(1)?].into(),
+        retry_policy: RetryPolicy {
+            max_attempts: Some(3),
+            base_delay_ms: 10,
+            max_delay_ms: 1000,
+            jitter: JitterPolicy::Full,
+            retryable_errors: [ErrorClass::InfrastructureTransient].into(),
+        },
+        attempt_timeout_ms: 30_000,
+        concurrency_class: ConcurrencyClass::DatabaseLight,
+        required_capabilities: std::collections::BTreeSet::new(),
+        requires_external_idempotency: false,
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Failure> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args == ["--example-descriptor"] {
+        use std::io::Write;
+        std::io::stdout().write_all(&postcard::to_stdvec(&descriptor()?)?)?;
+        return Ok(());
+    }
     let [mode, descriptor_path, ids @ ..] = args.as_slice() else {
-        return Err("expected --check or --run and reviewed descriptor file".into());
+        return Err("expected --request, --check or --run and a reviewed descriptor file".into());
     };
-    if !matches!(mode.as_str(), "--check" | "--run") {
+    if !matches!(mode.as_str(), "--check" | "--run" | "--request") {
         return Err("unknown maintenance command".into());
     }
     let identity = Identity::parse(ids)?;
+    if identity.authority != registration::target_authority()? {
+        return Err("unexpected deployment authority".into());
+    }
     let mut bytes = Vec::new();
     std::fs::File::open(descriptor_path)?
         .take(16385)
         .read_to_end(&mut bytes)?;
     let descriptor = reviewed_descriptor(&bytes)?;
+    let approval =
+        registration::Registration::for_authority("integrity-worker", &ids.join("/"), &bytes)?;
+    if mode == "--request" {
+        approval.request();
+        return Ok(());
+    }
+    approval.authorize()?;
     let host = deployment(
-        &env::var("AEQUORA_WORKER_RUNTIME_URL")?,
+        &registration::runtime_url("AEQUORA_WORKER_RUNTIME_URL")?,
         identity,
         descriptor,
     )
     .await?;
+    let lease = approval.remaining()?;
     if mode == "--check" {
         println!("Integrity scan registration verified. No job claimed.");
         return Ok(());
@@ -150,10 +192,14 @@ async fn main() -> Result<(), Failure> {
         #[cfg(unix)]
         tokio::select! {
             result = tokio::signal::ctrl_c() => result,
+            () = tokio::time::sleep(lease) => Ok(()),
             _ = term.recv() => Ok(()),
         }
         #[cfg(not(unix))]
-        tokio::signal::ctrl_c().await
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            () = tokio::time::sleep(lease) => Ok(()),
+        }
     };
     tokio::select! {
         result = &mut run => result,
@@ -175,7 +221,7 @@ mod tests {
             AdminAction, AdminCommand, AdminError, AdminOperationId, AdminPrincipal,
             AdminReasonCode, AdminService, AssuranceLevel, PermissionId,
         },
-        jobs::{ConcurrencyClass, ErrorClass, JitterPolicy, JobKind, JobState, RetryPolicy},
+        jobs::{JobKind, JobState},
     };
     use aequora_protocol::integrity::{IntegrityGeneration, PartitionScheme};
     use aequora_store::{CommitOperation, CommitOutcome};
@@ -196,23 +242,6 @@ mod tests {
         ) -> Result<T, AdminError> {
             self.0.block_on(work)
         }
-    }
-    fn descriptor() -> Result<JobDescriptor, Failure> {
-        Ok(JobDescriptor {
-            kind: JobKind::new(3)?,
-            payload_versions: [JobPayloadSchemaVersion::new(1)?].into(),
-            retry_policy: RetryPolicy {
-                max_attempts: Some(3),
-                base_delay_ms: 10,
-                max_delay_ms: 1000,
-                jitter: JitterPolicy::Full,
-                retryable_errors: [ErrorClass::InfrastructureTransient].into(),
-            },
-            attempt_timeout_ms: 30_000,
-            concurrency_class: ConcurrencyClass::DatabaseLight,
-            required_capabilities: std::collections::BTreeSet::new(),
-            requires_external_idempotency: false,
-        })
     }
     #[test]
     fn admission_refuses_foreign_effect_capabilities_schema_and_trailing_data()
