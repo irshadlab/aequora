@@ -7,7 +7,13 @@ license.workspace = true
 description.workspace = true
 repository.workspace = true
 
+[features]
+custody = ["dep:aequora-security", "dep:base64", "dep:ed25519-dalek"]
+
 [dependencies]
+aequora-security = { version = "0.1.1", path = "../aequora-security", features = ["crypto"], optional = true }
+base64 = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
 aequora-diagnostics = { version = "0.1.1", path = "../aequora-diagnostics" }
 aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
 aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
@@ -20,7 +26,12 @@ reqwest.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
+[[example]]
+name = "transit_review"
+required-features = ["custody"]
+
 [dev-dependencies]
+blake3.workspace = true
 aequora-axum = { version = "0.1.1", path = "../aequora-axum" }
 aequora-server = { version = "0.1.1", path = "../aequora-server" }
 aequora-types = { version = "0.1.1", path = "../aequora-types" }
