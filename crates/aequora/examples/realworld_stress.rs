@@ -65,6 +65,8 @@ struct HarnessConfig {
     hot_keys: usize,
     adversarial_clients: usize,
     skip_functional: bool,
+    interval_ms: Option<u16>,
+    qualification: Option<(u32, u32)>,
 }
 
 impl HarnessConfig {
@@ -77,6 +79,8 @@ impl HarnessConfig {
             hot_keys: 0,
             adversarial_clients: 0,
             skip_functional: false,
+            interval_ms: None,
+            qualification: None,
         };
         let mut arguments = env::args().skip(1);
         while let Some(argument) = arguments.next() {
@@ -123,10 +127,32 @@ impl HarnessConfig {
                         MAX_ADVERSARIAL_CLIENTS,
                     )?;
                 }
+                "--interval-ms" => {
+                    let interval =
+                        next_value(&mut arguments, "minimum exchange interval")?.parse()?;
+                    ensure(
+                        config.interval_ms.is_none() && (1..=10000).contains(&interval),
+                        "expected one interval of 1–10000 ms",
+                    )?;
+                    config.interval_ms = Some(interval);
+                }
+                "--qualify" => {
+                    if config.qualification.is_some() {
+                        return Err(invalid_input("duplicate qualification policy"));
+                    }
+                    let minimum = next_value(&mut arguments, "minimum operations/s")?.parse()?;
+                    let maximum = next_value(&mut arguments, "maximum p99 ms")?.parse()?;
+                    ensure(minimum > 0 && maximum > 0, "thresholds must be positive")?;
+                    config.qualification = Some((minimum, maximum));
+                }
                 "--skip-functional" => config.skip_functional = true,
                 _ => return Err(invalid_input("unknown stress-harness argument")),
             }
         }
+        ensure(
+            config.qualification.is_none() || !config.skip_functional,
+            "qualification requires functional verification",
+        )?;
         Ok(config)
     }
 }
@@ -467,10 +493,37 @@ struct Counters {
     exchanges: AtomicU64,
     unhandled_errors: AtomicU64,
     transient_errors: AtomicU64,
+    transport_retries: AtomicU64,
+    store_retries: AtomicU64,
+    scheduler_retries: AtomicU64,
     conflicts: AtomicU64,
     attacks: AtomicU64,
     blocked_attacks: AtomicU64,
     dropped_latency_samples: AtomicU64,
+}
+
+impl Counters {
+    fn record_transient(&self, error: &aequora_client::ClientError) {
+        use aequora_client::ClientError;
+        let count = match error {
+            ClientError::Transport(_) => &self.transport_retries,
+            ClientError::Store(_) => &self.store_retries,
+            _ => &self.scheduler_retries,
+        };
+        if count.fetch_add(1, Ordering::Relaxed) == 0 {
+            match error {
+                ClientError::Transport(reason) => eprintln!(
+                    "First transport retry: {:?}, delay {:?}",
+                    reason.code, reason.retry_after
+                ),
+                ClientError::SchedulerDeferred { reason } => {
+                    eprintln!("First scheduler deferral: {reason:?}");
+                }
+                _ => {}
+            }
+        }
+        self.transient_errors.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 fn spawn_legitimate_worker(
@@ -527,19 +580,40 @@ async fn run_legitimate_worker(
 
     let mut sequence = 1_u64;
     while Instant::now() < shared.stop_time {
-        offer_batch(
-            &engine,
-            identity,
-            client_index,
-            config,
-            &shared.hot_keys,
-            &mut sequence,
-            &shared.counters,
-        )?;
+        let offered_at = Instant::now();
+        // Retry queued intents before admitting another batch on this device.
+        if pending_outbox(engine.store().backend()).map_err(|_| ())? == 0 {
+            offer_batch(
+                &engine,
+                identity,
+                client_index,
+                config,
+                &shared.hot_keys,
+                &mut sequence,
+                &shared.counters,
+            )?;
+        }
         exchange_once(&engine, &shared.counters, &shared.latencies).await;
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        let pause = config.interval_ms.map_or(Duration::from_millis(3), |ms| {
+            Duration::from_millis(u64::from(ms)).saturating_sub(offered_at.elapsed())
+        });
+        tokio::time::sleep(pause.min(shared.stop_time.saturating_duration_since(Instant::now())))
+            .await;
     }
-    drain_worker(&engine, &shared.counters).await
+    // Keep the original IDs and let the SDK honor its retry scheduler. A
+    // deferred response is not a drained outbox, even after the timer ends.
+    for attempt in 0..FINAL_DRAIN_ATTEMPTS {
+        if pending_outbox(engine.store().backend()).map_err(|_| ())? == 0 {
+            return Ok(());
+        }
+        let backoff = 20_u64 << attempt.min(6);
+        tokio::time::sleep(Duration::from_millis(backoff)).await;
+        exchange_once(&engine, &shared.counters, &shared.latencies).await;
+    }
+    if pending_outbox(engine.store().backend()).map_err(|_| ())? == 0 {
+        return Ok(());
+    }
+    Err(())
 }
 
 #[derive(Clone, Copy)]
@@ -644,38 +718,13 @@ async fn exchange_once(engine: &HarnessEngine, counters: &Counters, latencies: &
             }
         }
         Err(error) if error.is_transient() => {
-            counters.transient_errors.fetch_add(1, Ordering::Relaxed);
+            counters.record_transient(&error);
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
         Err(error) => {
             record_unhandled(counters, "sync exchange", &error);
         }
     }
-}
-
-async fn drain_worker(engine: &HarnessEngine, counters: &Counters) -> Result<(), ()> {
-    for _ in 0..FINAL_DRAIN_ATTEMPTS {
-        engine.request_work_class(WorkClass::Interactive);
-        match engine.run_once().await {
-            Ok(outcome) => {
-                counters.operations.fetch_add(
-                    u64::try_from(outcome.acknowledged).unwrap_or(u64::MAX),
-                    Ordering::Relaxed,
-                );
-            }
-            Err(error) if error.is_transient() => {
-                counters.transient_errors.fetch_add(1, Ordering::Relaxed);
-            }
-            Err(error) => {
-                record_unhandled(counters, "final outbox drain", &error);
-            }
-        }
-        if pending_outbox(engine.store().backend()).map_err(|_| ())? == 0 {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    Err(())
 }
 
 fn pending_outbox(database: &StoolapDatabase) -> Result<i64, DynError> {
@@ -817,10 +866,11 @@ async fn run_stress(
             counters.unhandled_errors.fetch_add(1, Ordering::Relaxed);
         }
     }
-    report_and_validate(started.elapsed(), &counters, &latencies).await
+    report_and_validate(config, started.elapsed(), &counters, &latencies).await
 }
 
 async fn report_and_validate(
+    config: &HarnessConfig,
     elapsed: Duration,
     counters: &Counters,
     latencies: &Mutex<Vec<f64>>,
@@ -856,6 +906,42 @@ async fn report_and_validate(
     );
     println!("==========================================================================");
 
+    if let Some((minimum, maximum)) = config.qualification {
+        let throughput = u64_as_f64(operations) / elapsed_seconds;
+        let qualified = operations > 0
+            && errors == 0
+            && transient == 0
+            && dropped_samples == 0
+            && !samples.is_empty()
+            && samples.len() as u64 == exchanges
+            && elapsed >= config.duration
+            && throughput >= f64::from(minimum)
+            && percentile(99) <= f64::from(maximum)
+            && attacks == blocked
+            && (config.adversarial_clients == 0 || attacks > 0);
+        println!(
+            "{}",
+            serde_json::json!({
+                "schema":"aequora.loopback.v1", "seconds":elapsed_seconds,
+                "requested_seconds":config.duration.as_secs(), "clients":config.concurrency,
+                "batch":config.batch_size, "hot_keys":config.hot_keys,"interval_ms":config.interval_ms,
+                "adversarial_clients":config.adversarial_clients, "attempts":attacks,
+                "blocked":blocked, "operations":operations, "exchanges":exchanges,
+                "errors":errors,"transient":transient,
+                "transport_retries":counters.transport_retries.load(Ordering::Relaxed),
+                "store_retries":counters.store_retries.load(Ordering::Relaxed),
+                "scheduler_retries":counters.scheduler_retries.load(Ordering::Relaxed),"conflicts":conflicts,
+                "samples":samples.len(),"dropped":dropped_samples,
+                "ops_per_second":throughput,"minimum_ops_per_second":minimum,
+                "p50_ms":percentile(50),"p95_ms":percentile(95),"p99_ms":percentile(99),
+                "maximum_p99_ms":maximum,"passed":qualified
+            })
+        );
+        ensure(
+            qualified,
+            "loopback workload missed the qualification policy",
+        )?;
+    }
     ensure(errors == 0, "the harness observed unhandled failures")?;
     ensure(operations > 0, "the harness committed no operations")?;
     ensure(
@@ -901,6 +987,43 @@ async fn main() -> Result<(), DynError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn qualification_requires_complete_samples_and_real_attack_traffic()
+    -> Result<(), DynError> {
+        let config = HarnessConfig {
+            base_url: validate_target("http://127.0.0.1:8443")?,
+            concurrency: 1,
+            duration: Duration::from_secs(1),
+            batch_size: 1,
+            hot_keys: 0,
+            adversarial_clients: 1,
+            skip_functional: false,
+            interval_ms: None,
+            qualification: Some((1, 50)),
+        };
+        let counters = Counters::default();
+        counters.operations.store(1, Ordering::Relaxed);
+        counters.exchanges.store(1, Ordering::Relaxed);
+        let samples = Mutex::new(vec![50.0]);
+        let check = || report_and_validate(&config, config.duration, &counters, &samples);
+        assert!(check().await.is_err());
+        counters.attacks.store(1, Ordering::Relaxed);
+        assert!(check().await.is_err());
+        counters.blocked_attacks.store(1, Ordering::Relaxed);
+        check().await?;
+        counters.dropped_latency_samples.store(1, Ordering::Relaxed);
+        assert!(check().await.is_err());
+        counters.dropped_latency_samples.store(0, Ordering::Relaxed);
+        counters.transient_errors.store(1, Ordering::Relaxed);
+        assert!(check().await.is_err());
+        counters.transient_errors.store(0, Ordering::Relaxed);
+        samples.lock().await[0] = 50.01;
+        assert!(check().await.is_err());
+        samples.lock().await.clear();
+        assert!(check().await.is_err());
+        Ok(())
+    }
 
     #[test]
     fn target_and_numeric_bounds_fail_closed() {
