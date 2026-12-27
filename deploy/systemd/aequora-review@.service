@@ -1,0 +1,35 @@
+[Unit]
+Description=Aequora separate Transit reviewer for %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+EnvironmentFile=/etc/aequora/reviews/%i/policy.env
+LoadCredential=token:/etc/aequora/reviews/%i/transit-token
+LoadCredential=approver:/etc/aequora/reviews/%i/approver.ed25519
+LoadCredential=ca:/etc/aequora/reviews/%i/transit-ca.pem
+LoadCredential=request:/etc/aequora/reviews/%i/request
+LoadCredential=original:/etc/aequora/reviews/%i/reviewed
+Environment=AEQUORA_APPROVER_KEY_FILE=%d/approver
+Environment=AEQUORA_TRANSIT_TOKEN_FILE=%d/token
+Environment=AEQUORA_TRANSIT_CA_FILE=%d/ca
+StateDirectory=aequora-review-%i
+StateDirectoryMode=0700
+Environment=AEQUORA_REVIEW_OUTPUT=/var/lib/aequora-review-%i/approval.sig
+ExecStart=/usr/libexec/aequora/transit_review %i ${REVIEWED_ROUTE} ${AEQUORA_APPROVED_FROM_MS} ${AEQUORA_APPROVED_UNTIL_MS} %d/original %d/request
+TimeoutStartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+CapabilityBoundingSet=
+UMask=0077
