@@ -60,3 +60,9 @@ traffic, connection surges, slow consumers, storage/pool saturation, and soak ru
 Six unpaced clients over 16 hot keys triggered `Overloaded` with a one-second retry hint. The 45-second run observed 75 transport retries and 2,892 scheduler deferrals. The otherwise equivalent `--interval-ms 125` run observed zero of each. Per-device pacing measures a minimum start interval, caps the last sleep at the stop time and avoids catch-up bursts. The adapter retained its admission limits throughout. Reproduce the pair in [Part 47](benchmarking-capacity-planning-completion.md#december-27-signed-host-admission). The saturated zero-retry objective remains unmet (AEQ-INV-LOAD001–009).
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+The same hot-key profile that exceeded the unpaced admission allowance ran for 300 seconds with six clients paced at 125 ms, four operations per batch, 16 shared keys and one adversarial client. All 10,986 adversarial requests were refused. Zero transient faults, zero unhandled errors, zero dropped latency samples and 27,726 explicit conflicts were observed. The prior saturated run remains failed under its original zero-retry policy. See [workload evidence](benchmarking-capacity-planning-completion.md#december-27-provider-custody-and-recovery) for thresholds. Production admission headroom remains a deployment gate.
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
