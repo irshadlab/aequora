@@ -249,3 +249,9 @@ The PostgreSQL authority transaction, snapshot and compaction fixture passed wit
 The signed host reads the reviewed bytes once, checks the exact approval route, rechecks expiry before each publication and uses the existing evidence transaction. Cursor and principal substitution failed before publication. A repeat of each reviewed page preserved the exact row count. The promoted PostgreSQL authority also passed the worker receipt and incident purge fixtures.
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+Exact evidence retrieval and witness publication are outside the authority write transaction. A signature alone cannot delete a retained body. The PostgreSQL provider still checks the live reviewed dispatch and lease in the final transaction, removes exact protected bytes conditionally and commits the administrative receipt with the postcondition evidence. A named post-purge restore point retained the exact receipt digest and no protected body. The later marker was excluded. Independent providers must separately qualify the destructive effect. See [copy evidence](diagnostics-forensics-reproducible-incident-bundles-completion.md#december-27-provider-custody-and-recovery).
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
