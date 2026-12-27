@@ -68,4 +68,5 @@
     Match(pattern: "CommandName::Security => security_command", paths: ["crates/aequora-cli/src/lib.rs"]),
     Match(pattern: "\"aequora-security\"", paths: ["crates/aequora-dev/src/main.rs"]),
     Cargo(args: ["run", "-q", "-p", "aequora-cli", "--locked", "--", "security", "validate", "config/security.ron"], quiet: true),
+    Cargo(args: ["test", "-q", "-p", "aequora-http", "--offline", "--locked", "--features", "custody", "--lib", "custody::"]),
 ]
