@@ -164,3 +164,9 @@ The December 26 hosted rerun was interrupted after endpoint connection refusals 
 Stoolap 0.5.1 and local PostgreSQL passed the real HTTP lost-reply test. Six clients sent 29,552 operations over 3,694 HTTP exchanges in the measured 180.89-second interval. The latest Neon rerun failed during resolution and transaction processing. The hosted pairing still needs a clean run.
 
 [Evidence and outstanding gates](../plan.md#december-26-runtime-qualification)
+
+## December 27 signed host admission
+
+The local PostgreSQL and Stoolap workload emitted complete latency samples and counted transport, storage and scheduler retries. The paced six-client hot-key and eight-client independent-key runs passed. Unpaced contention failed the zero-retry objective. Hosted Neon recovery and provider acceptance remain open.
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
