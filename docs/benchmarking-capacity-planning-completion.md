@@ -77,3 +77,22 @@ The [loopback harness](../crates/aequora/examples/realworld_stress.rs) accepts `
 Reproduce the contention pair with `--duration 45 --concurrency 6 --batch-size 4 --hot-keys 16 --adversarial-clients 1 --qualify 10 4000`, then add `--interval-ms 125`. The scheduler and transport diagnostics informed the pacing trial. Only pacing differed between the two 45-second cases. The eight-client runs used `--qualify 60 3000`. The 301.83-second observation contained 7,037 exchanges and rejected all 7,110 attacks. The paced contention run recorded 4,190 conflicts and rejected all 1,765 attacks. The paced eight-client run rejected 2,194/2,194. No samples were dropped. These thresholds apply to this local experiment. The 300-second harness ceiling leaves hour-scale soak, regional load and production capacity open (AEQ-INV-BENCH001–010).
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+**Hot-key trial.** The local PostgreSQL writer and six in-memory Stoolap clients exercised a 16-key working set, batch size four, minimum interval 125 ms, and one adversarial client. Run `realworld_stress --duration 300 --concurrency 6 --batch-size 4 --hot-keys 16 --adversarial-clients 1 --interval-ms 125 --qualify 10 4000` against the previously described loopback SQL harness.
+
+| Sample | Observed result |
+| --- | --- |
+| Elapsed, throughput | 300.895 s including drain, 27,742 acknowledged operations, 92.20 operations/s |
+| Successful exchanges | 13,867 samples, zero dropped |
+| Exchange latency | p50 47.286 ms, p95 86.918 ms, p99 173.024 ms |
+| Conflicts | 27,726 reported separately. Throughput measures acknowledgements. |
+| Retry and drain | Zero unhandled errors, zero transport, scheduler and store retries, clean server shutdown |
+| Adversarial traffic | 10,986 of 10,986 rejected |
+
+The independent service trial `six_clients_complete_a_bounded_provider_run` completed 6,000 Ed25519 signatures with one shared TLS client and six asynchronous callers. It used the active pinned version after disabling the earlier version. Every response verified. The run took 33.045 s, about 181.57 signatures/s. Per-request p50, p95 and p99 were 33.404, 47.131 and 58.697 ms. The endpoint and load generator shared one machine. These two experiments ran separately.
+
+The unpaced hot-key retry failure still counts against saturation qualification. Production sign-service quotas, target hardware, independent load generation, real key distribution, sustained mixed workloads, failover under load and the owner’s accepted thresholds remain outstanding (AEQ-INV-BENCH001–010).
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
