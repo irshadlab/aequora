@@ -252,3 +252,9 @@ Publication now requires a signed decision on the [task inventory](../crates/aeq
 `review_backend` checks authority identity. Publication also checks writer readiness. Each artifact requires time left on the grant before the existing source-bound transaction begins. After expiry, review the remaining gaps and use a new grant. Existing publication remains idempotent per source. The application’s synthetic task generator supplied two pages of 128 distinct payloads. Verified titles and notes used the generator's exact text. Preview held the count constant. A different cursor and substituted text decision were rejected. The first publication and replay produced 128 coverage rows. After physical promotion a second page and replay brought the total to 256. The application owner still supplies production subjects and approves historical text (AEQ-INV-GOV001–009).
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+The synthetic application reviewed a fresh page of 128 exact tasks from the paced workload. Each payload was checked against the generator's title and note patterns before principal review. The `task-review` signer used an independent sign-only Transit token. `realworld_server --task-publish-journal` moved the coverage count from zero to 128 and replay preserved 128. An operator-supplied change to the original file failed approval. No production records were read. Designate the tenant’s authorized human reviewer, provision the role-specific trust pin, review text and mappings, and reconcile every retained page and snapshot (AEQ-INV-GOV001–009). See [host registration](deployment-topologies-completion.md#december-27-provider-custody-and-recovery).
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
