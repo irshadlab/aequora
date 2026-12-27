@@ -133,3 +133,9 @@ Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through mig
 `database_neutrality_live::stoolap_client_to_postgres_authority_over_http_is_real` passed in 0.96 s on a fresh local authority. The timed workload used Stoolap 0.5.1 in-memory databases behind `ClientSyncEngine`. The lost-reply case separately reopened durable state across Tx B retry and Tx C completion (`AEQ-INV-STOOLAP001`–`010`). Hosted pairing and physical-device acceptance still require successful reruns.
 
 See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
+
+## December 27 signed host admission
+
+The loopback load generator checks for pending, sending and retry states before offering another device batch. The final drain uses the same exchange, conflict and latency accounting and retries queued operations with bounded delays. The qualification test rejects missing samples and incomplete adversarial traffic. The paced 16-key run completed 4,206 acknowledgements with zero transient errors. Device endurance still requires physical persistent clients (AEQ-INV-STOOLAP001–010).
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
