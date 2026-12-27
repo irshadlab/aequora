@@ -223,3 +223,9 @@ The December 26 hosted rerun was interrupted after endpoint connection refusals 
 The Neon rerun reached migration 80. Direct and pooled custody timed out, then failed on retry. Pairing hit DNS and idle-transaction failures. The reviewed task fixture stalled for over 13 minutes. The disposable database was dropped. Renew the management session with `neon auth` before a hosted recovery drill. Repeat direct migration, pooled runtime, purge receipt and lost-reply checks on a fresh disposable database.
 
 See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
+
+## December 27 signed host admission
+
+After the [local switchover](authority-failover-timeline-epochs-fork-detection-completion.md#december-27-signed-host-admission), the PostgreSQL jobs fixture passed in 24.45 s. It left one artifact row, zero protected bodies and one purge receipt. A custom-format dump after purge restored into a fresh database in a single transaction. The source and restore matched on custody operation ID, receipt digest, purge operation and dispatch digest. The body was absent on both. Dump, fresh database creation, restore and comparison took 0.581 s. Pre-purge backup erasure, independent provider retention and hosted point-in-time restore need separate evidence. The management session still returned `invalid_grant`.
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
