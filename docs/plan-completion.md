@@ -302,3 +302,9 @@ Signed task publication, role-specific collector and integrity worker registrati
 The strict host example suites passed ten tests. Three separate database fixtures passed on the promoted node, followed by the native job and governance fixture. The independent provider and regional acceptance gates require host evidence.
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+The opt-in HTTP custody feature verifies pinned Transit signing and closed signed evidence for incident copies. Independent sign-only roles delivered receipts to the PostgreSQL worker, loopback collector and synthetic task publication path. A new local PostgreSQL PITR drill matched exact post-purge evidence and excluded a subsequent write. The five-minute paced contention run and six-client signer qualification passed. The environment still needs approved customer inventory, deployed fleet supervision, independent storage effect fencing, production provider controls, longer saturation and recovery exercises, regional cutover and hosted management access. Static unit verification and disposable TLS fixtures supply local evidence.
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
