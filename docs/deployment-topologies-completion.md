@@ -45,3 +45,25 @@ The Axum loopback fixture exercised coordinated worker and listener drain and re
 The isolated physical streaming drill stopped the writer, verified the lost listener, promoted the caught-up standby and switched a fresh client connection. A separate custody drill moved the protected artifact relation into a dedicated PostgreSQL tablespace on another filesystem. The relation path and distinct device IDs were verified. `native_job_store_preserves_atomicity_dependencies_and_leases` passed in 24.23 s, leaving one artifact record, zero protected bodies and one purge receipt. The tablespace shared the database transaction and fencing authority. Independent object-provider fencing, replica destruction, KMS qualification and regional switchover remain deployment gates (`AEQ-INV-DEPLOY001`–`010`).
 
 See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
+
+## December 27 signed host admission
+
+The [worker unit](../deploy/systemd/aequora-worker.service) and [collector unit](../deploy/systemd/aequora-collector.service) use dynamic users, protected filesystems, service-manager credentials and separate registration checks before startup. Build both examples with `cargo build --release --locked -p aequora --features postgres,axum --example postgres_workers --example postgres_collector`. Install the executables in `/usr/libexec/aequora/` on an approved Linux host with systemd credential support.
+
+Under `/etc/aequora/worker` or `/etc/aequora/collector`, provision the following files from trusted host configuration. Keep each directory private to the service manager. Set the public key independently of the submitting operator.
+
+| File | Expected contents |
+| --- | --- |
+| `runtime-url` | Role-specific PostgreSQL runtime URL, up to 8,192 bytes. The host delivers this via `LoadCredential`. Supplying the role’s development URL variable as well fails admission. |
+| `registration.env` | `AEQUORA_APPROVED_AUTHORITY` (authority UUID), `AEQUORA_APPROVED_FROM_MS` and `AEQUORA_APPROVED_UNTIL_MS` (Unix milliseconds), plus the role inputs below. |
+| `approver.ed25519` | Independently pinned 32-byte raw public key for the role. |
+| `approval.sig` | Detached 64-byte Ed25519 signature of the exact request including its final LF. |
+| `scan.postcard` or `grant` | Reviewed worker descriptor or incident grant, respectively. |
+
+Install the role-specific files before enabling the units. Leave `AEQUORA_WORKER_RUNTIME_URL` and `AEQUORA_COLLECTOR_RUNTIME_URL` unset when systemd supplies the credential.
+
+In the worker environment set `AUTHORITY`, `INSTANCE`, `EPOCH` and `REGION` per [Part 23](background-jobs-durable-workflows-side-effects-completion.md#december-27-signed-host-admission). In the collector environment set `AEQUORA_COLLECTOR_LOOPBACK` as in [Part 39](axum-server-integration-completion.md#december-27-signed-host-admission). Stage complete, reviewed files before starting the matching unit. Unit preflight uses `--check`. The active process verifies its inputs again. Refresh approval by replacing the reviewed credentials and deliberately restarting the role. Pay attention to renewal intervals. Expiry stops service and calls for a new approval.
+
+Local evidence included separate signed launches with service-manager style credential directories, an actual PostgreSQL writer, real process termination signals, and `systemd-analyze verify` on both templates with the executable prefix pointed at local binaries. The service manager still needs installation, access policy, monitoring and well-timed renewal on the target fleet (AEQ-INV-DEPLOY001–010).
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
