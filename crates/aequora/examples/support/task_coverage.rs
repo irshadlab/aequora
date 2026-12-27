@@ -159,30 +159,80 @@ impl HistoricalEntityClassifier for TaskReview {
     }
 }
 
+fn load_inventory(file: &str) -> Result<String, Failure> {
+    let mut inventory = String::new();
+    std::fs::File::open(file)?
+        .take(1_048_577)
+        .read_to_string(&mut inventory)?;
+    Ok(inventory)
+}
+
+fn reviewed_publication(
+    route: &str,
+    inventory: &str,
+    request: bool,
+) -> Result<Option<super::registration::Registration>, Failure> {
+    let grant = super::registration::Registration::for_authority(
+        "task-review",
+        route,
+        inventory.as_bytes(),
+    )?;
+    if request {
+        grant.request();
+        return Ok(None);
+    }
+    grant.authorize()?;
+    Ok(Some(grant))
+}
+
+async fn review_backend(publish: bool) -> Result<SqlxPostgresBackend, Failure> {
+    let backend = SqlxPostgresBackend::open_existing_runtime(
+        &super::registration::runtime_url("AEQUORA_TASK_RUNTIME_URL")?,
+        2,
+    )
+    .await?;
+    let expected = super::registration::target_authority()?;
+    let authority = backend
+        .load_authority_state()
+        .await?
+        .ok_or("uninitialized review authority")?;
+    if authority.authority_id != expected {
+        return Err("registration authority mismatch".into());
+    }
+    if publish && !backend.readiness().await?.is_ready() {
+        return Err("publication requires a ready PostgreSQL writer".into());
+    }
+    Ok(backend)
+}
+
 pub(super) async fn run(args: &[String]) -> Result<(), Failure> {
     let [mode, tenant, scope, after, file] = args else {
         return Err("expected mode, tenant, scope, cursor and reviewed inventory".into());
     };
     let tenant: TenantId = tenant.parse()?;
     let scope: SyncScopeId = scope.parse()?;
-    let mut inventory = String::new();
-    std::fs::File::open(file)?
-        .take(1_048_577)
-        .read_to_string(&mut inventory)?;
+    let inventory = load_inventory(file)?;
     let router = TaskReview::parse(tenant, scope, &inventory)?.router()?;
+    let request = mode.strip_prefix("--task-request-");
+    let mode = request.map_or_else(|| mode.clone(), |kind| format!("--task-publish-{kind}"));
     let journal = match mode.as_str() {
         "--task-preview-journal" | "--task-publish-journal" => Some(Sequence(after.parse()?)),
         "--task-preview-snapshots" | "--task-publish-snapshots" => None,
         _ => return Err("invalid task command".into()),
     };
-    let snapshot = if journal.is_none() && after != "start" {
-        Some(after.parse()?)
+    let snapshot = (journal.is_none() && after != "start")
+        .then(|| after.parse())
+        .transpose()?;
+    let approval = if mode.starts_with("--task-publish-") {
+        let route = format!("{mode}/{tenant}/{scope}/{after}");
+        let Some(grant) = reviewed_publication(&route, &inventory, request.is_some())? else {
+            return Ok(());
+        };
+        Some(grant)
     } else {
         None
     };
-    let backend =
-        SqlxPostgresBackend::open_existing_runtime(&std::env::var("AEQUORA_TASK_RUNTIME_URL")?, 2)
-            .await?;
+    let backend = review_backend(approval.is_some()).await?;
     if let Some(after) = journal {
         let scan = backend
             .scan_journal_classification_gaps(tenant, scope, after, 128)
@@ -192,8 +242,9 @@ pub(super) async fn run(args: &[String]) -> Result<(), Failure> {
                 .preview_journal_subjects(*boundary, 4608, &router)
                 .await?;
         }
-        if mode == "--task-publish-journal" {
+        if let Some(grant) = approval {
             for boundary in &scan.uncovered {
+                grant.remaining()?;
                 backend
                     .classify_retained_journal_event(*boundary, 4608, &router)
                     .await?;
@@ -230,8 +281,9 @@ pub(super) async fn run(args: &[String]) -> Result<(), Failure> {
                 .await?;
             candidates.push(boundary);
         }
-        if mode == "--task-publish-snapshots" {
+        if let Some(grant) = approval {
             for boundary in candidates {
+                grant.remaining()?;
                 backend
                     .classify_retained_snapshot(
                         boundary,
