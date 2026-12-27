@@ -121,3 +121,19 @@ truthfully claimed by a database-neutral library without deployment credentials 
 ## December 26 independent custody verification
 
 The December 26 verification rerun passed 28 Axum, codec and server library tests, including a live listener drain, signed/unsigned envelope checks, incorrect recipient and tampering refusal. Fresh local PostgreSQL jobs/custody passed in 25.41 s. Strict all-target Clippy passed. The independent verification hook is opt-in and requires a trusted authenticated decryption provider. The tests use fixture keys. The approved recipient fingerprint, authenticated plaintext, inner and outer signatures when present, inventory, reviewed plan and sanitized sections are checked before the final PostgreSQL effect fence. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#independent-verification-before-physical-custody). Separate physical artifact publication, provider retention and KMS qualification remain open.
+
+## December 27 signed host admission
+
+The example [host registration verifier](../crates/aequora/examples/support/registration.rs) uses the workspace Ed25519 provider's strict verification for an operator approval. Host configuration supplies the trusted public key and deployment identity separately. Set `AEQUORA_APPROVED_AUTHORITY`, `AEQUORA_APPROVED_FROM_MS` and `AEQUORA_APPROVED_UNTIL_MS`. Issue times are positive Unix milliseconds. The inclusive start and exclusive end span at most 24 hours.
+
+Use each role’s request command and review the full route and BLAKE3 digest against the intended original input. The signer must independently check the authority, route, time interval and digest against the original bytes. A request alone provides no reviewer identity. Sign the exact ASCII output including the terminating line feed with Ed25519. The command accepts a raw public key via `AEQUORA_APPROVER_KEY_FILE` and a raw signature via `AEQUORA_APPROVAL_FILE`. Each role should have a separately provisioned, administrator-controlled key pin. An operator with control of the binary, pins or service configuration controls this trust boundary.
+
+```text
+aequora-host-v1 ROLE AUTHORITY_UUID/ROUTE ISSUED_MS UNTIL_MS INPUT_BLAKE3_HEX
+```
+
+For the worker the approver signs a route containing the textual authority, instance, epoch and region joined by slashes under `integrity-worker`. For the collector the approver signs the parsed socket address for `collector`. Task review binds the publication mode, tenant, scope and exclusive scan position under `task-review`. The authority UUID prefixes each route. A reviewer must validate the descriptor, grant or inventory that generated the digest before signing.
+
+The existing workspace `ed25519-dalek` dependency supplies detached verification in the example targets. `serde_json` encodes the loopback report. Both are development dependencies. `registration_is_bound_to_role_route_input_and_interval` covers substitutions, malformed material, another key and inactive intervals. Disposable signing fixtures exercised the actual commands. The grant is replayable within its approved route and window. Short lifetimes bound registration. The host owns key issuance, revocation, trusted time, production KMS testing and audit retention (AEQ-INV-CRYPTO001–009).
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
