@@ -253,3 +253,11 @@ The Axum loopback fixture exercised coordinated worker and listener drain and re
 `registered_worker_claims_a_reviewed_scan_and_commits_its_receipt` passed with a fresh local PostgreSQL authority, including rejection before schema initialization, a single successful claim and recovery of the completed admin receipt. `admission_refuses_foreign_effect_capabilities_schema_and_trailing_data` rejected trailing bytes, unsupported versions and external effects (`AEQ-INV-JOB001`–`009`). Fleet registration, a trusted descriptor distribution channel and supervision remain host responsibilities.
 
 See the [batch record and outstanding gates](../plan.md#december-26-runtime-qualification).
+
+## December 27 signed host admission
+
+`postgres_workers --example-descriptor` writes the example scan descriptor in canonical Postcard to standard output. Check that its kind and payload version match the deployed operator registry. Generate a request with `--request FILE AUTHORITY INSTANCE EPOCH REGION`. Use the resulting bytes only when the operator registry assigns kind 3 to the same scan. Use an explicit production descriptor for a different allocation. The reviewed registration covers the exact bytes and ordered route arguments. Configure [the signature pin](cryptographic-integrity-key-management-e2e-completion.md#december-27-signed-host-admission) and run the existing `--check` and `--run` modes. Preflight verifies the write endpoint, authority instance, epoch, region and registration without claiming work. Expiry starts claim shutdown and allows admitted work to drain.
+
+Unit tests covered route, input, interval and role substitution. Binary drills refused a changed region and standby endpoint, then passed preflight against the promoted PostgreSQL server. SIGTERM drained the active process. `registered_worker_claims_a_reviewed_scan_and_commits_its_receipt` passed again after promotion. See the [service registration](deployment-topologies-completion.md#december-27-signed-host-admission). Fleet rollout and non-integrity job roles require application configuration (AEQ-INV-JOB001–009).
+
+See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
