@@ -162,3 +162,9 @@ A physical streaming standby rejected the signed worker’s writer preflight. Bo
 The drill used a single local host, one logical authority and its existing instance and epoch. Regional network partition, independently durable source fencing, application epoch promotion, witness recovery and live fleet traffic still need a full exercise (AEQ-INV-AUTH001–009).
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
+
+## December 27 provider custody and recovery
+
+A named point-in-time recovery replayed the committed WAL prefix from before the custody jobs through a post-purge boundary. A later marker was present only on the original cluster. The recovered server remained paused in read-only recovery and accepted no traffic. Digest and zero-body checks passed on the copy. A production restore still requires the approved timeline decision, writer fencing, target identity, new serving epoch, registry checks and routing rehearsal. See [the PostgreSQL recovery drill](postgresql-neon-authority-completion.md#december-27-provider-custody-and-recovery).
+
+[Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
