@@ -49,6 +49,11 @@ impl DomainOperation for TaskOperation {
 }
 
 #[cfg(feature = "postgres")]
+type Failure = Box<dyn std::error::Error>;
+#[cfg(feature = "postgres")]
+#[path = "support/registration.rs"]
+mod registration;
+#[cfg(feature = "postgres")]
 #[path = "support/task_coverage.rs"]
 mod task_coverage;
 
