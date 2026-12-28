@@ -122,6 +122,20 @@ impl Registration {
         Ok(Duration::from_millis(self.until - now))
     }
 
+    // Reserve the full unit startup timeout after staging. The real start still
+    // verifies the signature, current time, database and listener independently.
+    pub(super) fn check_renewal(&self, role_expiry: u64) -> Result<(), Failure> {
+        self.check_renewal_at(role_expiry, now_ms()?)
+    }
+
+    fn check_renewal_at(&self, role_expiry: u64, now: u64) -> Result<(), Failure> {
+        self.remaining_at(now)?;
+        if self.until.min(role_expiry).saturating_sub(now) <= 60_000 {
+            return Err("renewal leaves insufficient startup time".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn remaining(&self) -> Result<Duration, Failure> {
         self.remaining_at(now_ms()?)
     }
@@ -131,6 +145,18 @@ impl Registration {
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn renewal_requires_a_full_startup_window_for_both_grants() -> Result<(), Failure> {
+        let approval = Registration::create("collector", "a", b"grant", 100, 61_000)?;
+        approval.check_renewal_at(60_101, 100)?;
+        assert!(approval.check_renewal_at(60_100, 100).is_err());
+        assert!(approval.check_renewal_at(99, 100).is_err());
+        assert!(approval.check_renewal_at(u64::MAX, 99).is_err());
+        assert!(approval.check_renewal_at(u64::MAX, 1000).is_err());
+        assert!(approval.check_renewal_at(u64::MAX, 61_000).is_err());
+        Ok(())
+    }
 
     #[test]
     fn registration_is_bound_to_role_route_input_and_interval() -> Result<(), Failure> {
