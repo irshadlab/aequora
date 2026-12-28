@@ -155,3 +155,9 @@ Six in-memory Stoolap clients ran for 361.128 seconds including outbox drain. Co
 The ignored `stoolap_client_to_neon_authority_over_http_is_real` case completed lost-response recovery in 77.09 seconds on the initial trial, 85.42 seconds on the fresh drill writer and 110.73 seconds via the recovered route. The database authority, snapshot target and replay evidence are recorded in [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts).
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Signed attendance pages, receipt rotation and release trials
+
+Release-profile, in-memory Stoolap clients exercised normal HTTP exchanges against PostgreSQL. A six-client paced workload drained 37,196 acknowledged operations. A shorter shared-key workload acknowledged 4,292 with 4,276 separate conflicts. Target-device endurance and production capacity remain outstanding. See [Part 47](benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
+
+[Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
