@@ -74,7 +74,7 @@ The [loopback harness](../crates/aequora/examples/realworld_stress.rs) accepts `
 | 45 | 6 × 4 | 16 | 125 ms | 4,206 | 93.15 | 165.56 | 0 | Pass |
 | 90 | 8 × 8 | 0 | 125 ms | 16,104 | 177.80 | 813.60 | 0 | Pass |
 
-Reproduce the contention pair with `--duration 45 --concurrency 6 --batch-size 4 --hot-keys 16 --adversarial-clients 1 --qualify 10 4000`, then add `--interval-ms 125`. The scheduler and transport diagnostics informed the pacing trial. Only pacing differed between the two 45-second cases. The eight-client runs used `--qualify 60 3000`. The 301.83-second observation contained 7,037 exchanges and rejected all 7,110 attacks. The paced contention run recorded 4,190 conflicts and rejected all 1,765 attacks. The paced eight-client run rejected 2,194/2,194. No samples were dropped. These thresholds apply to this local experiment. The 300-second harness ceiling leaves hour-scale soak, regional load and production capacity open (AEQ-INV-BENCH001–010).
+Reproduce the contention pair with `--duration 45 --concurrency 6 --batch-size 4 --hot-keys 16 --adversarial-clients 1 --qualify 10 4000`, then add `--interval-ms 125`. The scheduler and transport diagnostics informed the pacing trial. Only pacing differed between the two 45-second cases. The eight-client runs used `--qualify 60 3000`. The 301.83-second observation contained 7,037 exchanges and rejected all 7,110 attacks. The paced contention run recorded 4,190 conflicts and rejected all 1,765 attacks. The paced eight-client run rejected 2,194/2,194. No samples were dropped. These thresholds apply to this local experiment. The December 26 harness had a 300-second ceiling. Pending work includes hour-scale soak, regional load and production capacity open (AEQ-INV-BENCH001–010).
 
 See [local verification and production gates](../plan.md#december-27-signed-host-admission-and-cutover).
 
@@ -96,3 +96,13 @@ The independent service trial `six_clients_complete_a_bounded_provider_run` comp
 The unpaced hot-key retry failure still counts against saturation qualification. Production sign-service quotas, target hardware, independent load generation, real key distribution, sustained mixed workloads, failover under load and the owner’s accepted thresholds remain outstanding (AEQ-INV-BENCH001–010).
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+`HarnessConfig::validate_soak` admits loopback trials up to 3,600 seconds. Beyond 300 seconds, supply positive pacing and qualification thresholds and run functional verification. The harness rejects duplicate durations and projected sample loss. Each client's budget includes the ceiling of duration over interval and all 20 drain attempts. The existing 200,000-sample cap and final outbox drain still apply. `extended_runs_require_pacing_and_complete_sample_capacity` admits six clients at 125 ms for an hour and rejects seven. The older 300-second ceiling describes the preceding revision.
+
+The local debug run used a disposable PostgreSQL writer and six in-memory Stoolap clients on one machine. The command was `realworld_stress --duration 360 --concurrency 6 --batch-size 4 --hot-keys 16 --adversarial-clients 1 --interval-ms 125 --qualify 10 4000` with a private loopback URL. It passed in 361.128 s including drain. All 14,531 successful exchanges had latency samples. p50, p95 and p99 were 60.796, 183.476 and 318.136 ms. The engine acknowledged 29,070 operations at 80.50/s and reported 29,054 conflicts separately. The adversarial client made 11,280 attempts, all rejected. Errors, transient failures, dropped samples and transport, scheduler and store retries were zero. The listener drained and exited 0. Other builds were active on this host.
+
+**Remaining and environment gates.** The hour limit has configuration coverage. The executed six-minute run uses a conflict-heavy synthetic workload. The earlier unpaced failure remains relevant. Production acceptance requires representative mutation rates, physical storage, network conditions, tail budgets, saturation, sustained duration and recovery on the release build (AEQ-INV-BENCH001).
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
