@@ -6,13 +6,15 @@ use aequora_store::StoreError;
 use aequora_store_postgres::{
     SqlxPostgresBackend,
     historical_classification::{
-        HistoricalClassificationRoute, HistoricalClassificationRouter, HistoricalEntityClassifier,
-        HistoricalJournalEvent, SnapshotClassificationBoundary, SnapshotClassificationPageLimits,
+        CoverageAdmission, HistoricalClassificationRoute, HistoricalClassificationRouter,
+        HistoricalEntityClassifier, HistoricalJournalEvent, SnapshotClassificationBoundary,
+        SnapshotClassificationPageLimits,
     },
 };
 use aequora_types::{ActorId, EntityRef, EntityType, Sequence, SyncScopeId, TenantId};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write,
     io::Read,
     sync::Arc,
 };
@@ -167,25 +169,26 @@ fn load_inventory(file: &str) -> Result<String, Failure> {
     Ok(inventory)
 }
 
-fn reviewed_publication(
-    route: &str,
-    inventory: &str,
-    request: bool,
-) -> Result<Option<super::registration::Registration>, Failure> {
-    let grant = super::registration::Registration::for_authority(
-        "task-review",
-        route,
-        inventory.as_bytes(),
-    )?;
-    if request {
-        grant.request();
-        return Ok(None);
-    }
-    grant.authorize()?;
-    Ok(Some(grant))
+fn page_route(
+    state: aequora_authority::AuthorityState,
+    mode: &str,
+    tenant: TenantId,
+    scope: SyncScopeId,
+    cursor: &str,
+    page: &str,
+) -> String {
+    format!(
+        "{mode}/{tenant}/{scope}/{cursor}/{}/{}/{}/{}",
+        state.instance_id,
+        state.epoch.get(),
+        state.fence_token.get(),
+        blake3::hash(page.as_bytes())
+    )
 }
 
-async fn review_backend(publish: bool) -> Result<SqlxPostgresBackend, Failure> {
+async fn review_backend(
+    publish: bool,
+) -> Result<(SqlxPostgresBackend, aequora_authority::AuthorityState), Failure> {
     let backend = SqlxPostgresBackend::open_existing_runtime(
         &super::registration::runtime_url("AEQUORA_TASK_RUNTIME_URL")?,
         2,
@@ -202,7 +205,109 @@ async fn review_backend(publish: bool) -> Result<SqlxPostgresBackend, Failure> {
     if publish && !backend.readiness().await?.is_ready() {
         return Err("publication requires a ready PostgreSQL writer".into());
     }
-    Ok(backend)
+    Ok((backend, authority))
+}
+
+fn reviewed_page(
+    state: aequora_authority::AuthorityState,
+    mode: &str,
+    identity: (TenantId, SyncScopeId),
+    after: &str,
+    inventory: &str,
+    page: &str,
+    request: bool,
+) -> Result<Option<(super::registration::Registration, CoverageAdmission)>, Failure> {
+    let role_route = page_route(state, mode, identity.0, identity.1, after, page);
+    if !mode.starts_with("--task-publish-") {
+        eprintln!("source_digest={}", blake3::hash(page.as_bytes()));
+        eprint!("{page}");
+        return Ok(None);
+    }
+    if page.is_empty() {
+        return Err("empty task coverage page".into());
+    }
+    let approval = super::registration::Registration::for_authority(
+        "task-review",
+        &role_route,
+        inventory.as_bytes(),
+    )?;
+    if request {
+        approval.request();
+        return Ok(None);
+    }
+    approval.authorize()?;
+    let writer = aequora_authority::AuthorityController::new(
+        state,
+        aequora_authority::AuthorityPromotionPolicy::default(),
+    )
+    .authorize_write()?;
+    let admission = CoverageAdmission {
+        writer,
+        issued_ms: approval.issued,
+        until_ms: approval.until,
+    };
+    Ok(Some((approval, admission)))
+}
+
+type PagePosition = (
+    String,
+    bool,
+    Option<Sequence>,
+    Option<aequora_types::SnapshotId>,
+);
+fn page_position(mode: &str, after: &str) -> Result<PagePosition, Failure> {
+    let request = mode.strip_prefix("--task-request-");
+    let mode = request.map_or_else(|| mode.to_owned(), |kind| format!("--task-publish-{kind}"));
+    let journal = match mode.as_str() {
+        "--task-preview-journal" | "--task-publish-journal" => Some(Sequence(after.parse()?)),
+        "--task-preview-snapshots" | "--task-publish-snapshots" => None,
+        _ => return Err("invalid task command".into()),
+    };
+    let snapshot = (journal.is_none() && after != "start")
+        .then(|| after.parse())
+        .transpose()?;
+    if journal.is_some_and(|v| v.0.to_string() != after)
+        || snapshot.is_some_and(|id: aequora_types::SnapshotId| {
+            id.as_uuid().is_nil() || id.to_string() != after
+        })
+    {
+        return Err("noncanonical review cursor".into());
+    }
+    Ok((mode, request.is_some(), journal, snapshot))
+}
+
+async fn review_snapshots(
+    backend: &SqlxPostgresBackend,
+    tenant: TenantId,
+    gaps: &[aequora_store_postgres::historical_classification::UncoveredSnapshot],
+    bounds: &SnapshotClassificationPageLimits,
+    router: &HistoricalClassificationRouter,
+    page: &mut String,
+) -> Result<Vec<SnapshotClassificationBoundary>, Failure> {
+    let mut candidates = Vec::new();
+    for gap in gaps {
+        let boundary = SnapshotClassificationBoundary {
+            tenant,
+            snapshot: gap.snapshot,
+            publication_root: gap.publication_root.ok_or("publication root missing")?,
+        };
+        backend
+            .preview_snapshot_subjects(
+                boundary,
+                bounds.max_entities,
+                bounds.max_payload_bytes,
+                router,
+            )
+            .await?;
+        writeln!(
+            page,
+            "snapshot {} {}",
+            boundary.snapshot,
+            hex::encode(boundary.publication_root)
+        )?;
+        candidates.push(boundary);
+    }
+    Ok(candidates)
 }
 
 pub(super) async fn run(args: &[String]) -> Result<(), Failure> {
@@ -213,42 +318,49 @@ pub(super) async fn run(args: &[String]) -> Result<(), Failure> {
     let scope: SyncScopeId = scope.parse()?;
     let inventory = load_inventory(file)?;
     let router = TaskReview::parse(tenant, scope, &inventory)?.router()?;
-    let request = mode.strip_prefix("--task-request-");
-    let mode = request.map_or_else(|| mode.clone(), |kind| format!("--task-publish-{kind}"));
-    let journal = match mode.as_str() {
-        "--task-preview-journal" | "--task-publish-journal" => Some(Sequence(after.parse()?)),
-        "--task-preview-snapshots" | "--task-publish-snapshots" => None,
-        _ => return Err("invalid task command".into()),
+    let (mode, request, journal, snapshot) = page_position(mode, after)?;
+    let publish = mode.starts_with("--task-publish-");
+    let (backend, state) = review_backend(publish).await?;
+    let reviewed = |page: &str| {
+        reviewed_page(
+            state,
+            &mode,
+            (tenant, scope),
+            after,
+            &inventory,
+            page,
+            request,
+        )
     };
-    let snapshot = (journal.is_none() && after != "start")
-        .then(|| after.parse())
-        .transpose()?;
-    let approval = if mode.starts_with("--task-publish-") {
-        let route = format!("{mode}/{tenant}/{scope}/{after}");
-        let Some(grant) = reviewed_publication(&route, &inventory, request.is_some())? else {
-            return Ok(());
-        };
-        Some(grant)
-    } else {
-        None
-    };
-    let backend = review_backend(approval.is_some()).await?;
-    if let Some(after) = journal {
+    let mut page = String::new();
+    if let Some(position) = journal {
         let scan = backend
-            .scan_journal_classification_gaps(tenant, scope, after, 128)
+            .scan_journal_classification_gaps(tenant, scope, position, 128)
             .await?;
         for boundary in &scan.uncovered {
+            writeln!(
+                page,
+                "event {} {} {}",
+                boundary.sequence.0,
+                boundary.event,
+                hex::encode(boundary.payload_sha256)
+            )?;
             backend
                 .preview_journal_subjects(*boundary, 4608, &router)
                 .await?;
         }
-        if let Some(grant) = approval {
+        if let Some((grant, admission)) = reviewed(&page)? {
             for boundary in &scan.uncovered {
                 grant.remaining()?;
                 backend
-                    .classify_retained_journal_event(*boundary, 4608, &router)
+                    .classify_retained_journal_event_under_approval(
+                        admission, *boundary, 4608, &router,
+                    )
                     .await?;
             }
+        }
+        if request {
+            return Ok(());
         }
         println!(
             "mode={mode} gaps={} last_scanned={:?}",
@@ -264,28 +376,21 @@ pub(super) async fn run(args: &[String]) -> Result<(), Failure> {
             max_entities: 2048,
             max_payload_bytes: 8 * 1024 * 1024,
         };
-        let mut candidates = Vec::new();
-        for gap in &scan.uncovered {
-            let boundary = SnapshotClassificationBoundary {
-                tenant,
-                snapshot: gap.snapshot,
-                publication_root: gap.publication_root.ok_or("publication root missing")?,
-            };
-            backend
-                .preview_snapshot_subjects(
-                    boundary,
-                    bounds.max_entities,
-                    bounds.max_payload_bytes,
-                    &router,
-                )
-                .await?;
-            candidates.push(boundary);
-        }
-        if let Some(grant) = approval {
+        let candidates = review_snapshots(
+            &backend,
+            tenant,
+            &scan.uncovered,
+            &bounds,
+            &router,
+            &mut page,
+        )
+        .await?;
+        if let Some((grant, admission)) = reviewed(&page)? {
             for boundary in candidates {
                 grant.remaining()?;
                 backend
-                    .classify_retained_snapshot(
+                    .classify_retained_snapshot_under_approval(
+                        admission,
                         boundary,
                         bounds.max_entities,
                         bounds.max_payload_bytes,
@@ -293,6 +398,9 @@ pub(super) async fn run(args: &[String]) -> Result<(), Failure> {
                     )
                     .await?;
             }
+        }
+        if request {
+            return Ok(());
         }
         println!(
             "mode={mode} gaps={} last_scanned={:?}",
@@ -323,6 +431,35 @@ mod tests {
             blake3::hash(bytes).to_hex()
         )
     }
+    #[test]
+    fn task_authorization_follows_one_page_and_writer_generation() {
+        use aequora_authority::{AuthorityRole, AuthorityState};
+        use aequora_types::{AuthorityId, AuthorityInstanceId};
+        let mut writer = AuthorityState::new(
+            AuthorityId::new(),
+            AuthorityInstanceId::new(),
+            AuthorityRole::Primary,
+            1,
+        );
+        let tenant = TenantId::new();
+        let scope = SyncScopeId::new();
+        let route = |writer, position, body| {
+            page_route(
+                writer,
+                "--task-publish-journal",
+                tenant,
+                scope,
+                position,
+                body,
+            )
+        };
+        let original = route(writer, "0", "event A");
+        assert_ne!(original, route(writer, "1", "event A"));
+        assert_ne!(original, route(writer, "0", "event B"));
+        writer.instance_id = AuthorityInstanceId::new();
+        assert_ne!(original, route(writer, "0", "event A"));
+    }
+
     #[test]
     fn task_review_refuses_unknown_text_history_identities_and_trailing_bytes()
     -> Result<(), Failure> {
