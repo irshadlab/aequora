@@ -97,6 +97,13 @@ impl SignedSurfaceReceipt {
     }
 }
 
+struct PreviousWitness {
+    id: SigningKeyId,
+    key: VerifyingKey,
+    cutover_ms: u64,
+    retire_ms: u64,
+}
+
 /// A separately pinned lookup endpoint for one and only one registered storage surface.
 pub struct SignedRetentionSurface {
     client: Client,
@@ -104,6 +111,7 @@ pub struct SignedRetentionSurface {
     surface: StorageSurfaceId,
     key_id: SigningKeyId,
     key: VerifyingKey,
+    previous: Option<PreviousWitness>,
     headers: Arc<dyn RequestHeaders>,
 }
 
@@ -130,9 +138,65 @@ impl SignedRetentionSurface {
             base,
             surface,
             key_id,
+            previous: None,
             key: pinned_key(public).map_err(|_| DENIED)?,
             headers,
         })
+    }
+
+    /// Permit immutable pre-cutover evidence to drain under the previous pin.
+    /// The current registration is the sole publishing key from cutover onward.
+    /// This is planned overlap only. Omit the old pin on compromise or revocation.
+    ///
+    /// # Errors
+    /// Rejects ambiguous identities, replaced schedules and invalid intervals or pins.
+    pub fn with_previous_witness(
+        mut self,
+        id: SigningKeyId,
+        public: PublicKeyBytes,
+        cutover_ms: u64,
+        retire_ms: u64,
+    ) -> Result<Self, GovernanceError> {
+        let key = pinned_key(public).map_err(|_| DENIED)?;
+        if self.previous.is_some()
+            || id.as_uuid().is_nil()
+            || id == self.key_id
+            || key == self.key
+            || cutover_ms == 0
+            || cutover_ms >= retire_ms
+        {
+            return Err(DENIED);
+        }
+        self.previous = Some(PreviousWitness {
+            id,
+            key,
+            cutover_ms,
+            retire_ms,
+        });
+        Ok(self)
+    }
+
+    fn witness(
+        &self,
+        receipt: &SignedSurfaceReceipt,
+        at: u64,
+    ) -> Result<&VerifyingKey, GovernanceError> {
+        let observed = receipt.observed_at_unix_ms;
+        if observed > at {
+            return Err(DENIED);
+        }
+        if let Some(old) = &self.previous {
+            if receipt.key_id == old.id && observed < old.cutover_ms && at < old.retire_ms {
+                return Ok(&old.key);
+            }
+            if observed < old.cutover_ms {
+                return Err(DENIED);
+            }
+        }
+        if receipt.key_id != self.key_id {
+            return Err(DENIED);
+        }
+        Ok(&self.key)
     }
 
     fn endpoint(
@@ -188,6 +252,14 @@ impl SignedRetentionSurface {
         receipt: &SignedSurfaceReceipt,
     ) -> Result<IncidentSurfaceRemovalEvidence, GovernanceError> {
         self.verify(receipt.clone(), dispatch, now()?)?;
+        if receipt.key_id != self.key_id {
+            // A retired issuer can only reconcile its own exact, existing statement.
+            let stored = self.retrieve(dispatch).await?;
+            if stored.digest()? != receipt.digest()? {
+                return Err(DENIED);
+            }
+            return self.verify(stored, dispatch, now()?);
+        }
         let (url, mut headers) = self.endpoint(dispatch)?;
         let payload = aequora_codec::to_json(receipt).map_err(|_| DENIED)?;
         if payload.len() > 16_384 {
@@ -229,15 +301,13 @@ impl SignedRetentionSurface {
         dispatch: &ExternalGovernanceDispatch,
         now: u64,
     ) -> Result<IncidentSurfaceRemovalEvidence, GovernanceError> {
-        if self.key_id != receipt.key_id || receipt.observed_at_unix_ms > now {
-            return Err(DENIED);
-        }
+        let witness = self.witness(&receipt, now)?;
         current(dispatch, receipt.observed_at_unix_ms)?;
         current(dispatch, now)?;
         receipt.removal.verify_against(dispatch, self.surface)?;
         let digest = receipt.digest()?;
         let signature = Signature::from_slice(&receipt.signature.0).map_err(|_| DENIED)?;
-        self.key
+        witness
             .verify_strict(&digest, &signature)
             .map_err(|_| DENIED)?;
         // Carry the signed statement identity into the existing closed-inventory
@@ -282,6 +352,11 @@ pub fn signed_inventory(
             || !ids.insert(surface.key_id)
             || !keys.insert(surface.key.to_bytes())
             || providers.len() >= 256
+        {
+            return Err(DENIED);
+        }
+        if let Some(old) = &surface.previous
+            && (!ids.insert(old.id) || !keys.insert(old.key.to_bytes()))
         {
             return Err(DENIED);
         }
