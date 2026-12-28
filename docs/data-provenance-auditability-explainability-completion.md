@@ -62,3 +62,9 @@ anchor signing and immutable-storage verification, key rotation, backup/restore 
 large-tenant query/export controls, historical identity display policy, localization, and domain
 review of field coverage. Part 14 owns the deeper lifecycle conflicts among retention, legal hold,
 erasure, journals, tombstones, replay bundles, snapshots, imports, archives, and backups.
+
+## Signed attendance pages, receipt rotation and release trials
+
+The attendance page inventory binds the current subject mapping, authority route, event identities and payload hashes or published snapshot roots. Its review inventory contains identifiers and should receive restricted handling. A new page requires a new detached approval. Retain controller decisions outside the worker and review production identities independently. See [Part 14](data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 15](cryptographic-integrity-key-management-e2e-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
+
+[Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
