@@ -126,7 +126,7 @@ Fresh disposable hosted Neon direct migration/pooled runtime through migration 8
 
 Local Stoolap 0.5.1 HTTP lost-reply pairing passed (0.74 s) after the new private diagnostic and preparation routes.
 
-Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through migration 80 (429.74 s), including direct migrations, pooled runtime and the new live-fenced preparation adapter. Hosted Stoolap 0.5.1 lost-reply HTTP pairing passed (77.71 s). The disposable hosted database was removed. Physical external-copy proof used a fixture; live separate storage and KMS/retention provider qualification remain open. Hosted PITR remains blocked by the Neon CLI `invalid_grant` management authentication failure.
+Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through migration 80 (429.74 s), including direct migrations, pooled runtime and the new live-fenced preparation adapter. Hosted Stoolap 0.5.1 lost-reply HTTP pairing passed (77.71 s). The disposable hosted database was removed. Physical external-copy proof used a fixture; live separate storage and KMS/retention provider qualification remain open. Management authentication blocked that attempt. The subsequent [hosted drill](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts) passed point-in-time recovery.
 
 ## December 26 runtime qualification
 
@@ -145,3 +145,13 @@ See [local verification and production gates](../plan.md#december-27-signed-host
 Six in-memory Stoolap 0.5.1 engines ran the 300-second synthetic hot-key workload with a dedicated PostgreSQL writer. Every successful exchange had a latency sample. All workers drained their active outboxes before termination. The journal grew by 27,742 acknowledgements during the measured workload. The control client also completed the functional check. The dropped-reply and persistent desktop recovery records remain separate from the in-memory qualification. See [the workload profile](benchmarking-capacity-planning-completion.md#december-27-provider-custody-and-recovery). Durable deployment-specific device and filesystem soak remains open.
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+Six in-memory Stoolap clients ran for 361.128 seconds including outbox drain. Conflicts, successful exchanges and acknowledgements are counted separately. The local run observed zero transient failures or store retries. Durable-device endurance remains open. See [Part 47](benchmarking-capacity-planning-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-STOOLAP001).
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+The ignored `stoolap_client_to_neon_authority_over_http_is_real` case completed lost-response recovery in 77.09 seconds on the initial trial, 85.42 seconds on the fresh drill writer and 110.73 seconds via the recovered route. The database authority, snapshot target and replay evidence are recorded in [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts).
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
