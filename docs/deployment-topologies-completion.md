@@ -106,3 +106,15 @@ The live PostgreSQL worker claimed a reviewed integrity scan and committed its r
 The managed test database accepted traffic on the restored route only after the prior writer denied new direct and pooled sessions and the old live session failed. See [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#fenced-file-retention-and-supervised-hosts) for the test boundary.
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Credential rotation, writer fencing and measured load
+
+Both [worker](../crates/aequora/examples/postgres_workers.rs) and [collector](../crates/aequora/examples/postgres_collector.rs) accept `--check-renewal` with the same reviewed inputs as `--check`. The worker still requires the descriptor and authority, instance, epoch and region. The collector checks the loopback address and builds the reviewed route while the serving listener holds the port. It skips binding only in renewal mode. Startup checks and serving mode still require the real bind. The staging commands exit before readiness, claims or requests.
+
+Stage reviewed inputs in a separate private credential generation. Use the independently trusted pin and actual runtime identity. Run renewal validation against the writer while the original unit serves. `Registration::check_renewal` requires an active signed interval and more than 60 seconds left after database checks, including the collector grant deadline. This reserves one startup timeout. Allow for actual drain, distribution and approval delays separately. Keep the existing unit serving on preflight failure. Restart with the reviewed generation, require the normal `--check`, wait for a new ready PID and verify advancing watchdog timestamps. Keep secrets in credentials. A staged approval cannot authorize another route or relax the limit on a signed grant.
+
+A Linux user manager launched both signed roles against disposable PostgreSQL. In each role, the next signature under the earlier public key failed. An independently staged replacement pin and signed input passed. The serving PID stayed active during staging. The occupied collector port refused normal preflight while renewal validation succeeded. After stopping each previous unit, the replacement started with a fresh PID and advanced its watchdog timestamp under a three-second watchdog. Both replacements stopped and all temporary units were retired. `renewal_requires_a_full_startup_window_for_both_grants` tests the start, equality, expiry and shorter-role boundaries.
+
+**Remaining.** This temporary test used generated identities and local manager credentials. An operator must protect the pin distribution channel, review real assignments, provision system units at boot, supervise credential deadlines and demonstrate multi-node rollout and rollback. See [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#credential-rotation-writer-fencing-and-measured-load) for the separate routing exercise (AEQ-INV-DEPLOY001).
+
+[Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
