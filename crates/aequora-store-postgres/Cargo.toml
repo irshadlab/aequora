@@ -23,7 +23,12 @@ serde.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+tokio.workspace = true
+
 [dev-dependencies]
+tempfile.workspace = true
 aequora-testkit = { version = "0.1.1", path = "../aequora-testkit" }
 tokio.workspace = true
 
