@@ -67,13 +67,14 @@ struct HarnessConfig {
     adversarial_clients: usize,
     skip_functional: bool,
     interval_ms: Option<u16>,
+    tenant_exchange_rate: Option<u32>,
     qualification: Option<(u32, u32)>,
     max_conflict_bps: Option<u32>,
 }
 
 impl HarnessConfig {
-    fn parse() -> Result<Self, DynError> {
-        let mut config = Self {
+    fn defaults() -> Result<Self, DynError> {
+        Ok(Self {
             base_url: validate_target("http://127.0.0.1:8443")?,
             concurrency: 20,
             duration: Duration::from_secs(10),
@@ -82,9 +83,14 @@ impl HarnessConfig {
             adversarial_clients: 0,
             skip_functional: false,
             interval_ms: None,
+            tenant_exchange_rate: None,
             max_conflict_bps: None,
             qualification: None,
-        };
+        })
+    }
+
+    fn parse() -> Result<Self, DynError> {
+        let mut config = Self::defaults()?;
         let mut arguments = env::args().skip(1);
         let mut duration_seen = false;
         while let Some(argument) = arguments.next() {
@@ -133,6 +139,14 @@ impl HarnessConfig {
                         MAX_ADVERSARIAL_CLIENTS,
                     )?;
                 }
+                "--tenant-exchanges-per-second" => {
+                    let limit = next_value(&mut arguments, "tenant exchanges/s")?.parse()?;
+                    ensure(
+                        config.tenant_exchange_rate.is_none() && (1..=10_000).contains(&limit),
+                        "expected one tenant exchange rate of 1–10000/s",
+                    )?;
+                    config.tenant_exchange_rate = Some(limit);
+                }
                 "--interval-ms" => {
                     let interval =
                         next_value(&mut arguments, "minimum exchange interval")?.parse()?;
@@ -152,13 +166,10 @@ impl HarnessConfig {
                     config.max_conflict_bps = Some(limit);
                 }
                 "--qualify" => {
-                    if config.qualification.is_some() {
-                        return Err(invalid_input("duplicate qualification policy"));
-                    }
-                    let minimum = next_value(&mut arguments, "minimum operations/s")?.parse()?;
-                    let maximum = next_value(&mut arguments, "maximum p99 ms")?.parse()?;
-                    ensure(minimum > 0 && maximum > 0, "thresholds must be positive")?;
-                    config.qualification = Some((minimum, maximum));
+                    config.qualification = Some(parse_qualification(
+                        &mut arguments,
+                        config.qualification.is_some(),
+                    )?);
                 }
                 "--skip-functional" => config.skip_functional = true,
                 _ => return Err(invalid_input("unknown stress-harness argument")),
@@ -195,6 +206,19 @@ impl HarnessConfig {
             "extended workload exceeds the latency sample budget",
         )
     }
+}
+
+fn parse_qualification(
+    arguments: &mut impl Iterator<Item = String>,
+    duplicate: bool,
+) -> Result<(u32, u32), DynError> {
+    if duplicate {
+        return Err(invalid_input("duplicate qualification policy"));
+    }
+    let minimum = next_value(arguments, "minimum operations/s")?.parse()?;
+    let maximum = next_value(arguments, "maximum p99 ms")?.parse()?;
+    ensure(minimum > 0 && maximum > 0, "thresholds must be positive")?;
+    Ok((minimum, maximum))
 }
 
 fn next_value(
@@ -536,6 +560,10 @@ struct Counters {
     unhandled_errors: AtomicU64,
     transient_errors: AtomicU64,
     transport_retries: AtomicU64,
+    overloads: AtomicU64,
+    storage_faults: AtomicU64,
+    deadlines: AtomicU64,
+    retry_hints: AtomicU64,
     store_retries: AtomicU64,
     scheduler_retries: AtomicU64,
     conflicts: AtomicU64,
@@ -548,7 +576,22 @@ impl Counters {
     fn record_transient(&self, error: &aequora_client::ClientError) {
         use aequora_client::ClientError;
         let count = match error {
-            ClientError::Transport(_) => &self.transport_retries,
+            ClientError::Transport(failure) => {
+                use aequora_types::OperationalErrorCode;
+                let category = match failure.code {
+                    Some(OperationalErrorCode::Overloaded) => Some(&self.overloads),
+                    Some(OperationalErrorCode::Storage) => Some(&self.storage_faults),
+                    Some(OperationalErrorCode::Deadline) => Some(&self.deadlines),
+                    _ => None,
+                };
+                if let Some(counter) = category {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+                if failure.retry_after.is_some() {
+                    self.retry_hints.fetch_add(1, Ordering::Relaxed);
+                }
+                &self.transport_retries
+            }
             ClientError::Store(_) => &self.store_retries,
             _ => &self.scheduler_retries,
         };
@@ -622,6 +665,11 @@ async fn run_legitimate_worker(
 
     let mut sequence = 1_u64;
     while Instant::now() < shared.stop_time {
+        if let Some(pacer) = &shared.pacer
+            && !pacer.admit(Some(shared.stop_time)).await
+        {
+            break;
+        }
         let offered_at = Instant::now();
         // Retry queued intents before admitting another batch on this device.
         if pending_outbox(engine.store().backend()).map_err(|_| ())? == 0 {
@@ -650,6 +698,9 @@ async fn run_legitimate_worker(
         }
         let backoff = 20_u64 << attempt.min(6);
         tokio::time::sleep(Duration::from_millis(backoff)).await;
+        if let Some(pacer) = &shared.pacer {
+            pacer.admit(None).await;
+        }
         exchange_once(&engine, &shared.counters, &shared.latencies).await;
     }
     if pending_outbox(engine.store().backend()).map_err(|_| ())? == 0 {
@@ -675,8 +726,40 @@ struct WorkerPopulation {
     entity_type: EntityType,
 }
 
+// Serialize only admission of a legitimate exchange, never the exchange itself.
+// Do not spend missed slots after a slow response. All devices on this tenant
+// share a single schedule, including retries and final drains.
+struct TenantPacer {
+    next: Mutex<Instant>,
+    spacing: Duration,
+}
+
+impl TenantPacer {
+    fn new(rate: u32, start: Instant) -> Self {
+        Self {
+            next: Mutex::new(start),
+            spacing: Duration::from_nanos(1_000_000_000_u64.div_ceil(u64::from(rate))),
+        }
+    }
+
+    async fn admit(&self, stop: Option<Instant>) -> bool {
+        let mut next = self.next.lock().await;
+        if stop.is_some_and(|end| *next >= end) {
+            return false;
+        }
+        tokio::time::sleep_until((*next).into()).await;
+        let now = Instant::now();
+        if stop.is_some_and(|end| now >= end) {
+            return false;
+        }
+        *next = now + self.spacing;
+        true
+    }
+}
+
 #[derive(Clone)]
 struct WorkerShared {
+    pacer: Option<Arc<TenantPacer>>,
     population: WorkerPopulation,
     stop_time: Instant,
     hot_keys: Arc<Vec<EntityId>>,
@@ -876,6 +959,9 @@ async fn run_stress(
         entity_type: EntityType::new(TASK_ENTITY_TYPE)?,
     };
     let shared = WorkerShared {
+        pacer: config
+            .tenant_exchange_rate
+            .map(|rate| Arc::new(TenantPacer::new(rate, started))),
         population,
         stop_time,
         hot_keys,
@@ -988,6 +1074,11 @@ async fn report_and_validate(
                 "offered":offered,"acknowledged":operations,"rejected":rejected,
                 "maximum_conflict_bps":config.max_conflict_bps,
                 "errors":errors,"transient":transient,
+                "tenant_exchanges_per_second":config.tenant_exchange_rate,
+                "overloads":counters.overloads.load(Ordering::Relaxed),
+                "storage_faults":counters.storage_faults.load(Ordering::Relaxed),
+                "deadline_faults":counters.deadlines.load(Ordering::Relaxed),
+                "retry_hints":counters.retry_hints.load(Ordering::Relaxed),
                 "transport_retries":counters.transport_retries.load(Ordering::Relaxed),
                 "store_retries":counters.store_retries.load(Ordering::Relaxed),
                 "scheduler_retries":counters.scheduler_retries.load(Ordering::Relaxed),"conflicts":conflicts,
@@ -1059,6 +1150,7 @@ mod tests {
             adversarial_clients: 1,
             skip_functional: false,
             interval_ms: Some(125),
+            tenant_exchange_rate: None,
             max_conflict_bps: None,
             qualification: Some((10, 4000)),
         };
@@ -1090,6 +1182,7 @@ mod tests {
             adversarial_clients: 1,
             skip_functional: false,
             interval_ms: None,
+            tenant_exchange_rate: None,
             max_conflict_bps: None,
             qualification: Some((1, 50)),
         };
@@ -1118,6 +1211,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tenant_pacing_has_one_shared_deadline_and_no_backlog_burst() {
+        let now = Instant::now();
+        let pacer = Arc::new(TenantPacer::new(3, now));
+        assert_eq!(pacer.spacing.as_nanos(), 333_333_334);
+        assert!(pacer.admit(None).await);
+        let reserved = *pacer.next.lock().await;
+        assert!(reserved >= now + pacer.spacing);
+        assert!(!pacer.clone().admit(Some(reserved)).await);
+        assert_eq!(reserved, *pacer.next.lock().await);
+    }
+
+    #[tokio::test]
     async fn qualification_accounts_for_every_offer_and_bounds_conflicts() -> Result<(), DynError> {
         let config = HarnessConfig {
             base_url: validate_target("http://127.0.0.1:8443")?,
@@ -1128,6 +1233,7 @@ mod tests {
             adversarial_clients: 0,
             skip_functional: false,
             interval_ms: None,
+            tenant_exchange_rate: None,
             max_conflict_bps: Some(2500),
             qualification: Some((3, 50)),
         };
