@@ -153,3 +153,11 @@ The opt-in [Transit adapter](../crates/aequora-http/src/custody.rs) implements `
 Before raising the minimum signing version, check both pins and version-specific signing through the overlap window. Disable v1 for new operations, then require an explicit denial on v1 and a verified signature on v2. Preserve the retired verification pin for historical evidence where permitted. Three distinct role keys under `host-approval-ROLE` signed exact reviewed inputs over HTTPS. After credential revocation, a new request failed for each role. Development-mode Transit and the two ledger origins were temporary fixtures.
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+Host preflight and serving consumed independent, short-lived synthetic approval material under real service supervision. Reviewers remain separate from worker and collector credentials. Filesystem deletion receipts bind the object and dispatch under a checksum. A deployment requiring signed readback must supply the registered independent signer, pinned verification policy and trusted transport described in the [Transit drill](#december-27-provider-custody-and-recovery). The deployment owner still needs managed-key policy history, independent deletion witnesses, expiry enforcement for backup keys and a witnessed recovery trial (AEQ-INV-CRYPTO001–009). See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#fenced-file-retention-and-supervised-hosts) and [Part 45](deployment-topologies-completion.md#fenced-file-retention-and-supervised-hosts).
+
+Verified the exact custody evidence after a managed restore. The restored body was absent. Independent key inventory, snapshot retention and release provider approval remain open. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts).
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
