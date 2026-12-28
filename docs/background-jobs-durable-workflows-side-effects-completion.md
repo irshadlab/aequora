@@ -279,3 +279,9 @@ The explicitly selected local PostgreSQL case `registered_worker_claims_a_review
 Worker `--check-renewal` validates its descriptor and current writer without claiming a job. The replacement then starts with independent admission. The ignored `registered_worker_claims_a_reviewed_scan_and_commits_its_receipt` passed on a fresh database. A first fixture invocation used a database already initialized by the collector and correctly failed the empty-schema assertion. Separate empty databases allowed both live examples to pass. Fourteen tests passed across both binaries. Fleet discovery, renewal scheduling and long-running provider approvals still require a deployment owner. See [Part 45](deployment-topologies-completion.md#credential-rotation-writer-fencing-and-measured-load).
 
 [Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
+
+## Signed attendance pages, receipt rotation and release trials
+
+The static worker renewal unit checks the candidate registration, runtime and reviewed descriptor without claiming a job or changing the active service. Retention retry under a draining key can only read back existing evidence under the original operation and lease. The fleet owner still controls activation, provider lease continuity and admission to the next generation. See [Part 45](deployment-topologies-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
+
+[Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
