@@ -112,7 +112,17 @@ async fn neon_fenced_incident_custody_and_purge_are_real() -> TestResult {
     let context =
         AuthorityController::new(state, AuthorityPromotionPolicy::default()).authorize_write()?;
     let store = PostgresJobStore::new(backend.pool().clone(), context, job_registry(1)?);
-    job_admin_cases::verify_fenced_incident_custody(&backend, &store, context, 180_000).await
+    // A remote drill can require several minutes of reviewed work before both
+    // replicas are registered. Choose the artifact's lifetime before staging.
+    // The provider still enforces expiry and the purge waits for database time.
+    let retention_ms = match std::env::var("AEQUORA_TEST_NEON_RETENTION_MS") {
+        Err(std::env::VarError::NotPresent) => 180_000,
+        value => value?.parse::<u64>()?,
+    };
+    if !(180_000..=600_000).contains(&retention_ms) {
+        return Err("expected a Neon test retention period of 180000 to 600000 ms".into());
+    }
+    job_admin_cases::verify_fenced_incident_custody(&backend, &store, context, retention_ms).await
 }
 
 async fn verify_artifact_store(backend: &SqlxPostgresBackend) -> TestResult {
