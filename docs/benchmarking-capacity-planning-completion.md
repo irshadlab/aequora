@@ -65,7 +65,7 @@ See the [batch record and outstanding gates](../plan.md#december-26-runtime-qual
 
 ## December 27 signed host admission
 
-The [loopback harness](../crates/aequora/examples/realworld_stress.rs) accepts `--qualify MIN_OPERATIONS_PER_SECOND MAX_P99_MS`. Build both examples as in the December 26 record. Start the server with the explicit disposable database URL, provide the same freshly generated authentication key to the workers and set `--url` to the listener. The policy requires functional verification, acknowledgements, full-duration measurement, complete successful exchange samples, zero unhandled or transient failures, and rejection of all attempted adversarial requests. Configured adversarial workers must produce traffic. JSON schema `aequora.loopback.v1` records the policy, observations and verdict before threshold rejection. Throughput counts acknowledged operations. Latency measures successful exchanges. Conflict, deferral and retry counts are separate. Conflict dispositions count toward acknowledged operations. They are reported separately from throughput and do not imply a business mutation. All runs below used the isolated local PostgreSQL authority, synthetic data, in-memory Stoolap clients and one adversarial client. The figures use debug builds.
+The [loopback harness](../crates/aequora/examples/realworld_stress.rs) accepts `--qualify MIN_OPERATIONS_PER_SECOND MAX_P99_MS`. Build both examples as in the December 26 record. Start the server with the explicit disposable database URL, provide the same freshly generated authentication key to the workers and set `--url` to the listener. The policy requires functional verification, acknowledgements, full-duration measurement, complete successful exchange samples, zero unhandled or transient failures, and rejection of all attempted adversarial requests. Configured adversarial workers must produce traffic. JSON schema `aequora.loopback.v1` records the policy, observations and verdict before threshold rejection. Throughput counts acknowledged operations. Latency measures successful exchanges. Conflict, deferral and retry counts are separate. Only acknowledgements enter throughput. Conflicts are a separate disposition. See the subsequent independent database checks. All runs below used the isolated local PostgreSQL authority, synthetic data, in-memory Stoolap clients and one adversarial client. The figures use debug builds.
 
 | Requested seconds | Clients × batch | Hot keys | Minimum interval per client | Acknowledged | Operations/s | p99 ms | Transient | Result |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -138,3 +138,33 @@ Before and after each run, a separate PostgreSQL reader counted `aequora_applied
 **Remaining.** The paced run used the same machine as the listener and other builds. Independent generators, actual production mix, target storage, tail budgets, sustained release soak and failure under peak load require fleet evidence. The earlier unpaced hot-key failure remains open. The unpaced run above used independent keys (AEQ-INV-BENCH001–010).
 
 [Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
+
+## Signed attendance pages, receipt rotation and release trials
+
+Built the listener and clients with `cargo build --release --locked --offline -p aequora --features postgres,axum,http-client,stoolap,testkit --example realworld_server --example realworld_stress`. A private disposable PostgreSQL writer accepted requests over loopback from the release server. The in-memory Stoolap clients used fresh synthetic inputs. The paced, unpaced and contention clients all ran functional admission first. The qualification policy requires zero transient faults, complete exchange samples, zero rejected legitimate offers and full adversarial refusal. Thresholds were set before each run.
+
+| Profile | Seconds including drain | Offers | Acknowledged | Conflicts | Ack/s | Exchange p99 ms | Disposition |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Eight clients, four operations every 200 ms | 481.429 | 76,164 | 76,164 | 0 | 158.20 | 105.560 | Failed, one transient storage response and transport retry |
+| Six clients, four operations every 250 ms | 390.709 | 37,196 | 37,196 | 0 | 95.20 | 138.582 | Passed, all 9,299 exchanges sampled, 18,022 adversarial attempts denied |
+| Six clients, 16 shared keys | 45.159 | 8,568 | 4,292 | 4,276 | 95.04 | 31.040 | Passed within 5,000 basis points |
+| Four clients, unpaced batch of eight | 20.876 | 11,232 | 11,232 | 0 | 538.03 | 134.874 | Failed, 525 transient errors with 513 scheduler and 12 transport retries |
+| Four clients, eight operations every 150 ms | 30.393 | 6,304 | 6,304 | 0 | 207.41 | 218.823 | Passed, 788 samples and 1,373 adversarial attempts denied |
+| Three clients, forced zero conflict limit | 8.021 | 600 | 308 | 292 | 38.40 | 109.507 | Expected refusal despite adequate rate and latency |
+
+Use one `--adversarial-clients 1` flag per trial. Each line below is a separate set of arguments to the stress executable with a private loopback `--url`. Server setup, functional checks, outcome meanings and the four independent SQL counts appear in the preceding section.
+
+```text
+--duration 480 --concurrency 8 --batch-size 4 --interval-ms 200 --qualify 40 2000 --max-conflict-bps 0
+--duration 390 --concurrency 6 --batch-size 4 --interval-ms 250 --qualify 40 2000 --max-conflict-bps 0
+--duration 45 --concurrency 6 --batch-size 4 --hot-keys 16 --interval-ms 125 --qualify 10 2000 --max-conflict-bps 5000
+--duration 20 --concurrency 4 --batch-size 8 --qualify 30 2000 --max-conflict-bps 0
+--duration 30 --concurrency 4 --batch-size 8 --interval-ms 150 --qualify 30 2000 --max-conflict-bps 0
+--duration 8 --concurrency 3 --batch-size 4 --hot-keys 16 --interval-ms 160 --qualify 5 4000 --max-conflict-bps 0
+```
+
+The six-client paced profile recorded p50 11.278 ms and p95 50.664 ms. No retries, error, sample loss or legitimate rejection occurred in that profile. All six listeners drained cleanly. Each profile's SQL deltas matched the acknowledgements plus a setup write. The additional count joined applied operations and events on tenant, scope and operation with matching sequence and entity version. The short unpaced run returned an overload signal with a one-second retry hint. The paced retry used the same batch size at a reduced offered rate. It did not replace the failed run. Two additional post-promotion application workloads are in [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
+
+**Remaining.** A repeatable retry-free envelope for the eight-client and unpaced profiles remains open. The loopback generator and authority shared one machine with other activity. A production claim requires a signed target build, separate generators, production datasets and network shape, owner-defined duration and budgets, an extended soak, and failure injection under sustained traffic (AEQ-INV-BENCH001–010).
+
+[Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
