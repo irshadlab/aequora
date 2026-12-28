@@ -122,9 +122,9 @@ difference between framework behavior and completed integrations.
 | 9 | 42 | [Part 42](docs/sqlite-local-adapter-completion.md) | `sqlite-local-adapter, aequora-store-sqlite lib` | Windows, macOS, Android and iOS full-profile filesystem/device evidence. |
 | 9 | 43 | [Part 43](docs/configuration-secrets-runtime-policy-feature-flags-completion.md) | `configuration` | Host secret providers, runtime application of durable policy, and signed remote policy delivery. |
 | 10 | 44 | [Part 44](docs/packaging-distribution-release-engineering-completion.md) | `release` | Release signing custody, protected promotion, platform notarization and installation campaigns. |
-| 10 | 45 | [Part 45](docs/deployment-topologies-completion.md) | `deployment` | Staged review units verified in a private root. Both roles passed credential checks. Production installation, fleet rotation and regional routing remain. |
+| 10 | 45 | [Part 45](docs/deployment-topologies-completion.md) | `deployment` | Both staged watchers, credential refusal and offline enable/disable passed. Actual fleet rotation remains open. |
 | 10 | 46 | [Part 46](docs/observability-production-telemetry-completion.md) | `observability` | Worker and collector watchdog progress observed. Production alert delivery and telemetry review remain open. |
-| 10 | 47 | [Part 47](docs/benchmarking-capacity-planning-completion.md) | `benchmarking` | 390-second release workload passed at 95.20/s. The eight-client and unpaced trials failed retry gates. Peak qualification remains open. |
+| 10 | 47 | [Part 47](docs/benchmarking-capacity-planning-completion.md) | `benchmarking` | Two eight-client trials and both 56/s shaped runs passed. Original unpaced overload failed the retry gate. Target soak remains. |
 | 11 | 48 | [Part 48](docs/testkit-verification-quality-gates-completion.md) | `verification` | Long fuzz/fault campaigns, target runners and candidate artifact evidence. |
 | 11 | 49 | [Part 49](docs/supply-chain-governance-completion.md) | `supply-chain` | Protected signing/provenance and independent reproducibility evidence. |
 | 11 | 50 | [Part 50](docs/v1-productization-ga-completion.md) | `productization` | RC milestones, upgrade and subsystem evidence, pilots, release risks and digest-bound GA decision remain open. |
@@ -490,6 +490,29 @@ Successful runs used temporary data and local processes. Failed release profiles
 
 **Requires deployment owners.** Sign off the actual mapping inventory. Approve live fleet changes and credential issuance. Demonstrate third-party IAM, revocation, custody, retention enforcement and restore. Combine witness-driven authorization with physical isolation, regional routing and failback under live traffic. Run a representative release soak on target-class infrastructure with agreed saturation limits, consistent offered load and independent clients. See [Part 50](docs/v1-productization-ga-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
 
+## Tenant pacing and staged approval checks
+
+| Trial | Evidence | Verified outcome |
+| --- | --- | --- |
+| 1. Journal reviewer binding | [Part 14](docs/data-governance-retention-erasure-completion.md#tenant-pacing-and-staged-approval-checks) | Page evidence covers immutable ordered operation boundaries |
+| 2. Snapshot reviewer binding | [Part 14](docs/data-governance-retention-erasure-completion.md#tenant-pacing-and-staged-approval-checks) | Approved roots cover at most eight scoped gaps |
+| 3. Writer continuity | [Part 14](docs/data-governance-retention-erasure-completion.md#tenant-pacing-and-staged-approval-checks) | Publication runs under the same serving instance, epoch, fence and approved time |
+| 4. Provider version floor | [Part 15](docs/cryptographic-integrity-key-management-e2e-completion.md#tenant-pacing-and-staged-approval-checks) | Known-good signing version accepted and stale provider version refused |
+| 5. Immutable receipt conflict | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md#tenant-pacing-and-staged-approval-checks) | Conditional retry read the original receipt after HTTP 412 |
+| 6. Independent ledger identities | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md#tenant-pacing-and-staged-approval-checks) | Reader PUT denied and writer GET denied. Independent readback passed |
+| 7. Registration delivery | [Part 45](docs/deployment-topologies-completion.md#tenant-pacing-and-staged-approval-checks) | Worker and collector file watchers installed and verified offline |
+| 8. Worker renewal trigger | [Part 45](docs/deployment-topologies-completion.md#tenant-pacing-and-staged-approval-checks) | Valid signature, damaged signature and repaired candidate produced 0, 1 and 0 |
+| 9. Collector renewal trigger | [Part 45](docs/deployment-topologies-completion.md#tenant-pacing-and-staged-approval-checks) | The staged listener repeated the same three-case outcome |
+| 10. Fleet reversal | [Part 45](docs/deployment-topologies-completion.md#tenant-pacing-and-staged-approval-checks) | Private image reverted both serving and watcher enablement links |
+| 11. Separate witness | [Part 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md#tenant-pacing-and-staged-approval-checks) | Live controller fencing and concurrent reservation trials passed |
+| 12. Traffic replay | [Part 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md#tenant-pacing-and-staged-approval-checks) | Candidate retained three routed receipts with simulated provider callbacks |
+| 13. Saturation diagnosis | [Part 47](docs/benchmarking-capacity-planning-completion.md#tenant-pacing-and-staged-approval-checks) | All 11 transport retries in the instrumented failure matched rate denials |
+| 14. Shared tenant budget | [Part 47](docs/benchmarking-capacity-planning-completion.md#tenant-pacing-and-staged-approval-checks) | Two paced batch-eight trials passed above 413 acknowledgements/s |
+| 15. Eight-client repeat | [Part 47](docs/benchmarking-capacity-planning-completion.md#tenant-pacing-and-staged-approval-checks) | Both 480-second runs passed without retries |
+| 16. Mixed-key soak | [Part 47](docs/benchmarking-capacity-planning-completion.md#tenant-pacing-and-staged-approval-checks) | 76,104 offered, 38,068 acknowledged, 38,036 conflicts and 29,095 attack attempts blocked |
+| 17. Durable reconciliation | [Part 37](docs/postgresql-neon-authority-completion.md#tenant-pacing-and-staged-approval-checks) | Four independent SQL counts reached 250,311 |
+
+**Remaining repository and acceptance work.** Rate-limit saturation remains a failed zero-retry profile. The previous intermittent storage response has no matching database trace for causal attribution. The prior hosted recovery endpoint retest remains unconfirmed. Real tenant review, fleet release and key issuance, independent KMS and retention certification, cross-region isolation and traffic restoration, accepted load targets and sustained release acceptance require owner evidence and deployed services. See [Part 50](docs/v1-productization-ga-completion.md#tenant-pacing-and-staged-approval-checks).
 ## Implementation workflow
 
 For each future part:
