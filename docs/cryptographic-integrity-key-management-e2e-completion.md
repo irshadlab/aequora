@@ -179,3 +179,13 @@ A local TLS Transit-compatible fixture used two disposable Ed25519 versions. The
 `SignedRetentionSurface::with_previous_witness` binds exactly one old ID, pin, cutover and retirement time. Signatures still bind dispatch, object, signer and observation time. The current pin starts at cutover. The earlier pin is read-only during drain. Keep the reviewed schedule in place through the drain, pre-stage the new writer at the issuer and revoke old signing permission at cutover. Remove the old pin immediately on compromise. Never trust a witness-supplied time to resolve suspected key loss. [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) describes retry and readback. Independent production KMS ACLs, audit custody, revocation, deletion, backups and cross-region recovery need provider evidence (AEQ-INV-CRYPTO001–009).
 
 [Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
+
+## Tenant pacing and staged approval checks
+
+The [Transit binding](../crates/aequora-http/src/custody.rs) and the [retention verifier](../crates/aequora-http/src/custody/retention.rs) ran five explicit HTTPS tests with fresh local fixture certificates. Signing version and pin, denial below the new signing floor, immutable retention readback, ledger quorum and read/create access isolation passed. Use the offline unit gate and run the ignored cases separately against expendable fixtures.
+
+For `receipt_writer_is_never_used_for_authority_readback`, supply `AEQUORA_TEST_SPLIT_LEDGER` with a dedicated HTTPS origin on 127.0.0.1, `AEQUORA_TEST_LEDGER_CA` and separate `AEQUORA_TEST_LEDGER_READER_FILE` and `AEQUORA_TEST_LEDGER_WRITER_FILE` paths for private raw bearer bytes. Authorize create-only PUT for the writer and GET for the reader. Keep the version-two Transit test binding and its trust pin separate. The non-ignored cases reject unsafe request overrides. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#tenant-pacing-and-staged-approval-checks) for method-level results and [Part 14](data-governance-retention-erasure-completion.md#tenant-pacing-and-staged-approval-checks) for task signing.
+
+The TLS fixture used disposable signers with local policy enforcement. Independent operator custody, service IAM records, third-party audit and durable backup and retention evidence require actual providers. Production tenant data was outside this trial (AEQ-INV-CRYPTO001–009).
+
+[Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
