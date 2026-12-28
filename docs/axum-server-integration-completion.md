@@ -110,3 +110,11 @@ See [local verification and production gates](../plan.md#december-27-signed-host
 The loopback collector accepted a detached Ed25519 grant signed by the separate Transit reviewer for the exact incident input and listener. Mutation, credential revocation and staging collisions failed. The operator process receives the key pin independently and installs the detached output before starting `postgres_collector --check`. The KMS test exercised admission only. The actual private ingress, mutual authentication, authorized incident workflow and supervision need fleet acceptance. See [reviewer unit](deployment-topologies-completion.md#december-27-provider-custody-and-recovery).
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+`postgres_collector` announces readiness after loopback bind and signed admission, rechecks expiry after setup and routes manager failure through the same graceful shutdown path as grant expiration. Live expiry sent STOPPING and exited cleanly. Host ingress, supervised deployment and target drain deadlines require operator acceptance. The explicitly selected `live_external_collector_refuses_wrong_incident_and_marks_partial_coverage` passed on PostgreSQL and a real local listener in 0.57 s. See [Part 45](deployment-topologies-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-AXUM001). The manager observed heartbeats before expiry. The separate partial-coverage test was explicitly enabled and passed.
+
+The real hosted HTTP reply-loss regression also passed in 110.73 seconds at the recovery endpoint. See [Part 38](stoolap-local-persistence-completion.md#fenced-file-retention-and-supervised-hosts).
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
