@@ -84,4 +84,11 @@
     Match(pattern: "NotifyAccess=main", paths: ["deploy/systemd/aequora-worker.service", "deploy/systemd/aequora-collector.service"], literal: true),
     Match(pattern: "WatchdogSec=45", paths: ["deploy/systemd/aequora-worker.service", "deploy/systemd/aequora-collector.service"], literal: true),
     Match(pattern: "StartLimitBurst=3", paths: ["deploy/systemd/aequora-worker.service", "deploy/systemd/aequora-collector.service"], literal: true),
+    Match(pattern: "--check-renewal", paths: ["deploy/systemd/aequora-worker-renewal.service", "deploy/systemd/aequora-collector-renewal.service"], literal: true),
+    Match(pattern: "Type=oneshot", paths: ["deploy/systemd/aequora-worker-renewal.service", "deploy/systemd/aequora-collector-renewal.service"], literal: true),
+    Match(pattern: "TimeoutStartSec=60", paths: ["deploy/systemd/aequora-worker-renewal.service", "deploy/systemd/aequora-collector-renewal.service"], literal: true),
+    Match(pattern: "DynamicUser=yes", paths: ["deploy/systemd/aequora-worker-renewal.service", "deploy/systemd/aequora-collector-renewal.service"], literal: true),
+    Match(pattern: "LoadCredential=approver.ed25519:/etc/aequora/worker/approver.ed25519", paths: ["deploy/systemd/aequora-worker-renewal.service"], literal: true),
+    Match(pattern: "LoadCredential=approver.ed25519:/etc/aequora/collector/approver.ed25519", paths: ["deploy/systemd/aequora-collector-renewal.service"], literal: true),
+    Cargo(args: ["test", "-q", "-p", "aequora", "--locked", "--offline", "--features", "postgres,stoolap,testkit", "--example", "school_erp", "approval_evidence_changes_with_route_source_identity_or_payload"]),
 ]
