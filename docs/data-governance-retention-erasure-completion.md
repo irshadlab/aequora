@@ -258,3 +258,13 @@ See [local verification and production gates](../plan.md#december-27-signed-host
 The synthetic application reviewed a fresh page of 128 exact tasks from the paced workload. Each payload was checked against the generator's title and note patterns before principal review. The `task-review` signer used an independent sign-only Transit token. `realworld_server --task-publish-journal` moved the coverage count from zero to 128 and replay preserved 128. An operator-supplied change to the original file failed approval. No production records were read. Designate the tenant’s authorized human reviewer, provision the role-specific trust pin, review text and mappings, and reconcile every retained page and snapshot (AEQ-INV-GOV001–009). See [host registration](deployment-topologies-completion.md#december-27-provider-custody-and-recovery).
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+The Linux storage owner can copy protected incident bytes and execute the exact reviewed expiry purge. The existing legal-hold and scope checks run under live database locks before unlink. Every registered storage slot needs positive evidence. A changed lease or mismatched protected body blocks acceptance. Local tests covered two filesystem identities and post-unlink recovery. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#fenced-file-retention-and-supervised-hosts) and [Part 48](testkit-verification-quality-gates-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-GOV001). Approved business classifications, restore policy, all backup inventories and key destruction evidence remain operator gates.
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+Hosted custody passed using two separately registered Linux file slots and a private PostgreSQL writer. The recovery reader compared the protected-body count and exact purge and custody fields. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts).
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
