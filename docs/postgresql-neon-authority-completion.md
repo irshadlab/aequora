@@ -276,3 +276,9 @@ Signed journal and snapshot coverage now use the PostgreSQL shared authority loc
 Local physical replication, replay and release traffic succeeded twice. The old database stopped admitting sessions before promotion. Three durable SQL tables each held 137,746 rows after the workload and return. These are synthetic local trials. The separate managed authority rerun on the recovery endpoint remains unconfirmed. See [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 47](benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
 
 [Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
+
+## Tenant pacing and staged approval checks
+
+An independent loopback PostgreSQL witness and a separate candidate database completed the three live epoch tests. Durable traffic receipt count was three. The timed workload reruns used the local disposable PostgreSQL server. Confirmed applications, journal events, audit entries and operation/event joins matched at 250,311 rows before shutdown. This includes setup and one interrupted workload. Hosted endpoint qualification and provider-run recovery still require deployment evidence. See [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#tenant-pacing-and-staged-approval-checks) and [Part 47](benchmarking-capacity-planning-completion.md#tenant-pacing-and-staged-approval-checks).
+
+[Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
