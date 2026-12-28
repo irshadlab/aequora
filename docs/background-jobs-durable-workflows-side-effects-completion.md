@@ -273,3 +273,9 @@ The worker preflight accepted a detached provider signature on the reviewed inte
 The explicitly selected local PostgreSQL case `registered_worker_claims_a_reviewed_scan_and_commits_its_receipt` passed on a new loopback database. The separate process drill admitted the signed worker and drained it on SIGTERM. A Linux storage handler rejects a forged token and rechecks the held lease after the filesystem sync. Retry converged on the same proof for both registered copies. Operator renewal and supervised job assignment remain open. See the [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#fenced-file-retention-and-supervised-hosts) and [Part 45](deployment-topologies-completion.md#fenced-file-retention-and-supervised-hosts) evidence (AEQ-INV-JOB001). The follow-up user-manager drill exercised abrupt worker exit and automatic restart with a fresh PID. Preflight ran again for the replacement.
 
 [Verification and outstanding production gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Credential rotation, writer fencing and measured load
+
+Worker `--check-renewal` validates its descriptor and current writer without claiming a job. The replacement then starts with independent admission. The ignored `registered_worker_claims_a_reviewed_scan_and_commits_its_receipt` passed on a fresh database. A first fixture invocation used a database already initialized by the collector and correctly failed the empty-schema assertion. Separate empty databases allowed both live examples to pass. Fourteen tests passed across both binaries. Fleet discovery, renewal scheduling and long-running provider approvals still require a deployment owner. See [Part 45](deployment-topologies-completion.md#credential-rotation-writer-fencing-and-measured-load).
+
+[Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
