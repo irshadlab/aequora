@@ -106,3 +106,35 @@ The local debug run used a disposable PostgreSQL writer and six in-memory Stoola
 **Remaining and environment gates.** The hour limit has configuration coverage. The executed six-minute run uses a conflict-heavy synthetic workload. The earlier unpaced failure remains relevant. Production acceptance requires representative mutation rates, physical storage, network conditions, tail budgets, saturation, sustained duration and recovery on the release build (AEQ-INV-BENCH001).
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Credential rotation, writer fencing and measured load
+
+[realworld_stress](../crates/aequora/examples/realworld_stress.rs) records each successful provisional submission as one offer. It records acknowledgements, rejections and conflicts separately from `engine.run_once()`. The server assigns each result to one category in `crates/aequora-server/src/lib.rs`. Acknowledgements include safe retries. The earlier 29,070 acknowledgements and 29,054 conflicts were separate counts.
+
+With `--qualify MIN_ACK_PER_SECOND MAX_P99_MS`, the harness additionally requires zero permanent rejections and exact reconciliation of outcome counts to offers after drain. Existing functional, duration, sample, fault and attack checks apply. Optional `--max-conflict-bps N` accepts one integer from 0 to 10000 and requires qualification. The gate compares conflicts × 10000 with offers × N using u128. The v1 JSON adds offered, acknowledged, rejected and maximum_conflict_bps. The operations field retains acknowledgement semantics. The aggregate check alone cannot identify a missing ID offset by a duplicate.
+
+### Disposable PostgreSQL and Stoolap measurements
+
+A local debug build used the existing loopback server with a dedicated PostgreSQL writer, shared fresh authentication material and ephemeral Stoolap clients. Every row used one adversarial client, functional verification, a 4000 ms p99 limit and batches of fresh IDs except for the explicitly shared keys. The durations include final drain. The workload excludes functional setup.
+
+| Requested seconds / clients × batch / interval | Offered | Acknowledged | Conflicts | Acks/s | p50 / p95 / p99 exchange ms | Blocked / attempted |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| 420 / 8 × 4 / 250 ms | 50,752 | 50,752 | 0 | 120.52 | 79.869 / 286.400 / 412.782 | 13,606 / 13,606 |
+| 40 / 6 × 4 / 125 ms, 16 hot keys | 7,352 | 3,684 | 3,668 | 91.10 | 33.786 / 132.166 / 179.636 | 1,518 / 1,518 |
+| 25 / 4 × 8 / unpaced | 6,000 | 6,000 | 0 | 238.03 | 108.908 / 157.060 / 257.268 | 914 / 914 |
+
+Use the existing SQL setup and `--adversarial-clients 1` with these arguments in order.
+
+```text
+--duration 420 --concurrency 8 --batch-size 4 --interval-ms 250 --qualify 20 4000 --max-conflict-bps 0
+--duration 40 --concurrency 6 --batch-size 4 --hot-keys 16 --interval-ms 125 --qualify 5 4000 --max-conflict-bps 5000
+--duration 25 --concurrency 4 --batch-size 8 --qualify 10 4000 --max-conflict-bps 0
+```
+
+Wall times were 421.125, 40.440 and 25.207 s. All 12,688, 1,838 and 750 exchanges had samples. All three runs had zero errors, transient failures, retries, permanent rejections and dropped samples. The listeners exited cleanly. Conflicts accounted for 49.89% of hot-key offers. A 50% limit was chosen for this synthetic contention case.
+
+Before and after each run, a separate PostgreSQL reader counted `aequora_applied_operations`, `aequora_sync_events`, `aequora_audit_log` and the applied/event join on tenant, scope and operation with matching version and sequence. Each count increased by 50,753, 3,685 and 6,001 respectively, including one functional write per run. A six-second probe also matched 576 acknowledgements plus one setup write. No other application writer shared the workload database.
+
+**Remaining.** The paced run used the same machine as the listener and other builds. Independent generators, actual production mix, target storage, tail budgets, sustained release soak and failure under peak load require fleet evidence. The earlier unpaced hot-key failure remains open. The unpaced run above used independent keys (AEQ-INV-BENCH001–010).
+
+[Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
