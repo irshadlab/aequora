@@ -1,0 +1,12 @@
+[Unit]
+Description=Check the staged Aequora worker after credential delivery
+After=network-online.target
+
+[Path]
+PathChanged=/etc/aequora/worker/staged/review.ready
+Unit=aequora-worker-renewal.service
+TriggerLimitIntervalSec=120
+TriggerLimitBurst=3
+
+[Install]
+WantedBy=multi-user.target
