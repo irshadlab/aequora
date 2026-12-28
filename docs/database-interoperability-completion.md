@@ -188,3 +188,9 @@ The PostgreSQL storage host implements the existing inventory and verifier inter
 The PostgreSQL workload used memory-backed Stoolap clients on loopback. All three workload profiles passed count reconciliation after drain. Target device, real mapping review and production release acceptance remain open. See [Part 14](data-governance-retention-erasure-completion.md#credential-rotation-writer-fencing-and-measured-load) and [Part 47](benchmarking-capacity-planning-completion.md#credential-rotation-writer-fencing-and-measured-load).
 
 [Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
+
+## Signed attendance pages, receipt rotation and release trials
+
+The release HTTP exercises used PostgreSQL and in-memory Stoolap. Each return route reconciled 960 acknowledgements plus one functional write in the durable SQL counts. The attendance host expects an initialized writer and uses runtime credentials for preview and execution. Production mappings and target certification require reviewer evidence. See [Part 14](data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials), [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 47](benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
+
+[Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
