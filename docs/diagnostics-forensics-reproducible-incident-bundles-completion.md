@@ -282,3 +282,9 @@ The Linux run registered two copies on separate local filesystem device IDs. The
 Hosted custody passed using two separately registered Linux file slots and a private PostgreSQL writer. The recovery reader compared the protected-body count and exact purge and custody fields. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts).
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Credential rotation, writer fencing and measured load
+
+The collector can stage a replacement on the active loopback address. A changed pin rejected admission, then the matching signed grant passed. Normal preflight failed on the occupied port. After drain, the reviewed listener started and the watchdog advanced. The ignored `live_external_collector_refuses_wrong_incident_and_marks_partial_coverage` and PostgreSQL `native_job_store_preserves_atomicity_dependencies_and_leases` both passed with disposable databases. Review actual incident scopes, immutable storage and backup retention independently. See [Part 14](data-governance-retention-erasure-completion.md#credential-rotation-writer-fencing-and-measured-load) and [Part 45](deployment-topologies-completion.md#credential-rotation-writer-fencing-and-measured-load).
+
+[Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
