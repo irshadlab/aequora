@@ -3,8 +3,14 @@ Description=Aequora PostgreSQL worker
 After=network-online.target
 Wants=network-online.target
 
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
 [Service]
-Type=exec
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=60
+WatchdogSec=45
 DynamicUser=yes
 EnvironmentFile=/etc/aequora/worker/registration.env
 LoadCredential=runtime-url:/etc/aequora/worker/runtime-url
@@ -15,7 +21,7 @@ Environment=AEQUORA_APPROVER_KEY_FILE=%d/approver.ed25519
 Environment=AEQUORA_APPROVAL_FILE=%d/approval.sig
 ExecStartPre=/usr/libexec/aequora/postgres_workers --check %d/scan.postcard ${AUTHORITY} ${INSTANCE} ${EPOCH} ${REGION}
 ExecStart=/usr/libexec/aequora/postgres_workers --run %d/scan.postcard ${AUTHORITY} ${INSTANCE} ${EPOCH} ${REGION}
-Restart=on-abnormal
+Restart=on-failure
 RestartSec=5
 TimeoutStopSec=360
 NoNewPrivileges=yes
