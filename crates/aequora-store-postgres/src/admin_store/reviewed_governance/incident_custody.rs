@@ -13,6 +13,11 @@ use aequora_authority::governance::{
 };
 use async_trait::async_trait;
 
+#[cfg(target_os = "linux")]
+mod file_surface;
+#[cfg(target_os = "linux")]
+pub use file_surface::FileIncidentSurface;
+
 pub(crate) const MIGRATION_0080: &str = r"
 CREATE TABLE aequora_incident_custody_artifacts (
  operation_id uuid PRIMARY KEY,
@@ -489,6 +494,16 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
         actor: &AdminPrincipal,
         max_bytes: u64,
     ) -> Result<Vec<u8>, AdminError> {
+        self.with_fenced_incident_artifact(operation, actor, max_bytes, Ok)
+    }
+
+    fn with_fenced_incident_artifact<T: Send>(
+        &self,
+        operation: AdminOperationId,
+        actor: &AdminPrincipal,
+        max_bytes: u64,
+        consume: impl FnOnce(Vec<u8>) -> Result<T, AdminError> + Send,
+    ) -> Result<T, AdminError> {
         if max_bytes == 0 {
             return Err(AdminError::InvalidTarget);
         }
@@ -507,8 +522,9 @@ impl<R: AdminBlockingRuntime> PostgresAdminStore<R> {
             if now >= receipt.expires_at_unix_ms {
                 return Err(AdminError::Forbidden);
             }
+            let result = consume(bytes)?;
             tx.commit().await.map_err(db_error)?;
-            Ok(bytes)
+            Ok(result)
         })
     }
 }
