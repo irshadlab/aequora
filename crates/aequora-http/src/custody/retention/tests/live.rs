@@ -135,3 +135,68 @@ async fn retired_writer_reconciles_an_immutable_receipt_without_creating_another
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires separate read-only and create-only credentials on a disposable HTTPS receipt endpoint"]
+async fn receipt_writer_is_never_used_for_authority_readback() -> Result<(), Failure> {
+    use crate::StaticRequestHeaders;
+    use http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
+    let root = Url::parse(&std::env::var("AEQUORA_TEST_SPLIT_LEDGER")?)?;
+    if root.host_str() != Some("127.0.0.1") {
+        return Err("loopback only".into());
+    }
+    let ca = std::fs::read(std::env::var("AEQUORA_TEST_LEDGER_CA")?)?;
+    let credentials = |role: &str| -> Result<_, Failure> {
+        let token = std::fs::read(std::env::var(format!("AEQUORA_TEST_LEDGER_{role}_FILE"))?)?;
+        if token.is_empty() || token.len() > 4096 {
+            return Err("expected a bounded bearer".into());
+        }
+        let mut headers = HeaderMap::new();
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", std::str::from_utf8(&token)?))?;
+        auth.set_sensitive(true);
+        headers.insert(AUTHORIZATION, auth);
+        Ok(Arc::new(StaticRequestHeaders::new(headers)))
+    };
+    let (transit, policy) = test_transit(2)?;
+    let surface = StorageSurfaceId::new(1)?;
+    let plan = dispatch();
+    let receipt =
+        SignedSurfaceReceipt::observe(&Ledger(0), &plan, surface, &transit, policy.key_id).await?;
+    let reader = credentials("READER")?;
+    let writer = credentials("WRITER")?;
+    let bind = |headers| {
+        SignedRetentionSurface::new(
+            Client::builder()
+                .no_proxy()
+                .tls_built_in_root_certs(false)
+                .add_root_certificate(reqwest::Certificate::from_pem(&ca).map_err(|_| DENIED)?),
+            &root,
+            headers,
+            surface,
+            policy.key_id,
+            policy.public,
+        )
+    };
+    let provider = bind(reader)?;
+    assert!(provider.publish_once(&plan, &receipt).await.is_err());
+    let evidence = provider
+        .publish_with_writer(&plan, &receipt, writer.as_ref())
+        .await?;
+    assert_eq!(
+        provider
+            .publish_with_writer(&plan, &receipt, writer.as_ref())
+            .await?,
+        evidence
+    );
+    assert_eq!(
+        provider.verify_surface_removed(&plan, surface).await?,
+        evidence
+    );
+    assert!(
+        bind(writer)?
+            .verify_surface_removed(&plan, surface)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
