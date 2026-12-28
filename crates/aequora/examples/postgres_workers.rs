@@ -153,9 +153,15 @@ async fn main() -> Result<(), Failure> {
         return Ok(());
     }
     let [mode, descriptor_path, ids @ ..] = args.as_slice() else {
-        return Err("expected --request, --check or --run and a reviewed descriptor file".into());
+        return Err(
+            "expected --request, --check-renewal, --check or --run and a reviewed descriptor file"
+                .into(),
+        );
     };
-    if !matches!(mode.as_str(), "--check" | "--run" | "--request") {
+    if !matches!(
+        mode.as_str(),
+        "--check" | "--check-renewal" | "--run" | "--request"
+    ) {
         return Err("unknown maintenance command".into());
     }
     let identity = Identity::parse(ids)?;
@@ -180,8 +186,13 @@ async fn main() -> Result<(), Failure> {
         descriptor,
     )
     .await?;
-    approval.remaining()?;
+    if mode == "--check-renewal" {
+        approval.check_renewal(approval.until)?;
+        println!("Replacement worker approval verified. No job claimed.");
+        return Ok(());
+    }
     if mode == "--check" {
+        approval.remaining()?;
         println!("Integrity scan registration verified. No job claimed.");
         return Ok(());
     }
