@@ -22,6 +22,8 @@ pub use incident_registry::PostgresIncidentRegistry;
 mod reviewed_governance;
 pub(crate) use promotion::MIGRATION_0078;
 pub use promotion::PromotionAdminRequest;
+#[cfg(target_os = "linux")]
+pub use reviewed_governance::FileIncidentSurface;
 mod snapshot_export_custody;
 pub use audit_export::{AuditExportArtifact, AuditExportRequest};
 pub(crate) use audit_export::{MIGRATION_0063, MIGRATION_0064};
