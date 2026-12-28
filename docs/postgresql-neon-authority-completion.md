@@ -265,6 +265,14 @@ Automatic expiry on the trial writer initially prevented child creation. The ope
 
 ## Credential rotation, writer fencing and measured load
 
-The workload stopped with matching database deltas for applied IDs, journal, audit and their applied/event join across paced, contended and unpaced offers. Two local physical switchovers also passed with a separate marker database. All three `postgres_epoch_witness` cases used dedicated temporary databases. See [Part 47](benchmarking-capacity-planning-completion.md#credential-rotation-writer-fencing-and-measured-load) and [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#credential-rotation-writer-fencing-and-measured-load). A regional writer handoff under live traffic and hosted authority retest on the recovery target remain deployment gates.
+The workload drained with matching database deltas for applied IDs, journal, audit and their applied/event join across paced, contended and unpaced offers. Two local physical switchovers also passed with a separate marker database. All three `postgres_epoch_witness` cases used dedicated temporary databases. See [Part 47](benchmarking-capacity-planning-completion.md#credential-rotation-writer-fencing-and-measured-load) and [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#credential-rotation-writer-fencing-and-measured-load). A regional writer handoff under live traffic and hosted authority retest on the recovery target remain deployment gates.
 
 [Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
+
+## Signed attendance pages, receipt rotation and release trials
+
+Signed journal and snapshot coverage now use the PostgreSQL shared authority lock and two checks of the database clock for every retained source. A stale instance or an invalid admission window left both surfaces uncovered. See [Part 14](data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
+
+Local physical replication, replay and release traffic succeeded twice. The old database stopped admitting sessions before promotion. Three durable SQL tables each held 137,746 rows after the workload and return. These are synthetic local trials. The separate managed authority rerun on the recovery endpoint remains unconfirmed. See [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 47](benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
+
+[Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
