@@ -68,3 +68,9 @@ erasure, journals, tombstones, replay bundles, snapshots, imports, archives, and
 The attendance page inventory binds the current subject mapping, authority route, event identities and payload hashes or published snapshot roots. Its review inventory contains identifiers and should receive restricted handling. A new page requires a new detached approval. Retain controller decisions outside the worker and review production identities independently. See [Part 14](data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 15](cryptographic-integrity-key-management-e2e-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
 
 [Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
+
+## Tenant pacing and staged approval checks
+
+The reviewed task file and retained-source page have independent digests. The signed route identifies the tenant, scope, generation and reviewed source position. Preserve the authorized source inventory and customer review evidence in the appropriate restricted audit system. See [Part 14](data-governance-retention-erasure-completion.md#tenant-pacing-and-staged-approval-checks).
+
+[Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
