@@ -66,3 +66,9 @@ See [local verification and production gates](../plan.md#december-27-signed-host
 The same hot-key profile that exceeded the unpaced admission allowance ran for 300 seconds with six clients paced at 125 ms, four operations per batch, 16 shared keys and one adversarial client. All 10,986 adversarial requests were refused. Zero transient faults, zero unhandled errors, zero dropped latency samples and 27,726 explicit conflicts were observed. The prior saturated run remains failed under its original zero-retry policy. See [workload evidence](benchmarking-capacity-planning-completion.md#december-27-provider-custody-and-recovery) for thresholds. Production admission headroom remains a deployment gate.
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+The paced six-client run rejected 11,280 of 11,280 adversarial attempts, drained pending work and recorded all 14,531 successful exchange samples. Admission control for longer synthetic runs includes the final drain budget. The local target and unpaced retry failure are recorded in [Part 47](benchmarking-capacity-planning-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-LOAD001). Production load shape, overload recovery and tenant-specific thresholds require fleet evidence.
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
