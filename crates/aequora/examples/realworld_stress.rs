@@ -68,6 +68,7 @@ struct HarnessConfig {
     skip_functional: bool,
     interval_ms: Option<u16>,
     qualification: Option<(u32, u32)>,
+    max_conflict_bps: Option<u32>,
 }
 
 impl HarnessConfig {
@@ -81,6 +82,7 @@ impl HarnessConfig {
             adversarial_clients: 0,
             skip_functional: false,
             interval_ms: None,
+            max_conflict_bps: None,
             qualification: None,
         };
         let mut arguments = env::args().skip(1);
@@ -140,6 +142,15 @@ impl HarnessConfig {
                     )?;
                     config.interval_ms = Some(interval);
                 }
+                "--max-conflict-bps" => {
+                    let limit =
+                        next_value(&mut arguments, "maximum conflict basis points")?.parse()?;
+                    ensure(
+                        config.max_conflict_bps.is_none() && limit <= 10_000,
+                        "expected one conflict budget of 0–10000 basis points",
+                    )?;
+                    config.max_conflict_bps = Some(limit);
+                }
                 "--qualify" => {
                     if config.qualification.is_some() {
                         return Err(invalid_input("duplicate qualification policy"));
@@ -162,6 +173,10 @@ impl HarnessConfig {
     }
 
     fn validate_soak(&self) -> Result<(), DynError> {
+        ensure(
+            self.max_conflict_bps.is_none() || self.qualification.is_some(),
+            "a conflict budget requires qualification",
+        )?;
         if self.duration.as_secs() <= MAX_DURATION_SECONDS {
             return Ok(());
         }
@@ -514,6 +529,8 @@ fn ensure(condition: bool, message: &'static str) -> Result<(), DynError> {
 
 #[derive(Default)]
 struct Counters {
+    offered: AtomicU64,
+    rejected: AtomicU64,
     operations: AtomicU64,
     exchanges: AtomicU64,
     unhandled_errors: AtomicU64,
@@ -714,6 +731,8 @@ fn offer_batch(
         );
         if let Err(error) = store_provisional(engine.store().backend(), identity.scope, &envelope) {
             record_unhandled(counters, "local provisional write", &error);
+        } else {
+            counters.offered.fetch_add(1, Ordering::Relaxed);
         }
     }
     Ok(())
@@ -724,6 +743,10 @@ async fn exchange_once(engine: &HarnessEngine, counters: &Counters, latencies: &
     let started = Instant::now();
     match engine.run_once().await {
         Ok(outcome) => {
+            counters.rejected.fetch_add(
+                u64::try_from(outcome.rejected).unwrap_or(u64::MAX),
+                Ordering::Relaxed,
+            );
             counters.operations.fetch_add(
                 u64::try_from(outcome.acknowledged).unwrap_or(u64::MAX),
                 Ordering::Relaxed,
@@ -904,6 +927,8 @@ async fn report_and_validate(
     let exchanges = counters.exchanges.load(Ordering::Relaxed);
     let errors = counters.unhandled_errors.load(Ordering::Relaxed);
     let transient = counters.transient_errors.load(Ordering::Relaxed);
+    let offered = counters.offered.load(Ordering::Relaxed);
+    let rejected = counters.rejected.load(Ordering::Relaxed);
     let conflicts = counters.conflicts.load(Ordering::Relaxed);
     let attacks = counters.attacks.load(Ordering::Relaxed);
     let blocked = counters.blocked_attacks.load(Ordering::Relaxed);
@@ -920,6 +945,7 @@ async fn report_and_validate(
 
     println!("==========================================================================");
     println!("Elapsed: {elapsed_seconds:.2}s; exchanges: {exchanges}; operations: {operations}");
+    println!("Offered: {offered}; acknowledged: {operations}; rejected: {rejected}");
     println!("Errors: {errors}; expected transient faults: {transient}; conflicts: {conflicts}");
     println!("Attacks rejected: {blocked}/{attacks}; dropped latency samples: {dropped_samples}");
     println!(
@@ -933,7 +959,14 @@ async fn report_and_validate(
 
     if let Some((minimum, maximum)) = config.qualification {
         let throughput = u64_as_f64(operations) / elapsed_seconds;
+        // Each offered ID must finish once. Retries and pull-only exchanges add no offers.
+        let outcomes = u128::from(operations) + u128::from(conflicts) + u128::from(rejected);
         let qualified = operations > 0
+            && outcomes == u128::from(offered)
+            && rejected == 0
+            && config.max_conflict_bps.is_none_or(|limit| {
+                u128::from(conflicts) * 10_000 <= u128::from(offered) * u128::from(limit)
+            })
             && errors == 0
             && transient == 0
             && dropped_samples == 0
@@ -952,6 +985,8 @@ async fn report_and_validate(
                 "batch":config.batch_size, "hot_keys":config.hot_keys,"interval_ms":config.interval_ms,
                 "adversarial_clients":config.adversarial_clients, "attempts":attacks,
                 "blocked":blocked, "operations":operations, "exchanges":exchanges,
+                "offered":offered,"acknowledged":operations,"rejected":rejected,
+                "maximum_conflict_bps":config.max_conflict_bps,
                 "errors":errors,"transient":transient,
                 "transport_retries":counters.transport_retries.load(Ordering::Relaxed),
                 "store_retries":counters.store_retries.load(Ordering::Relaxed),
@@ -1024,6 +1059,7 @@ mod tests {
             adversarial_clients: 1,
             skip_functional: false,
             interval_ms: Some(125),
+            max_conflict_bps: None,
             qualification: Some((10, 4000)),
         };
         config.validate_soak()?;
@@ -1054,9 +1090,11 @@ mod tests {
             adversarial_clients: 1,
             skip_functional: false,
             interval_ms: None,
+            max_conflict_bps: None,
             qualification: Some((1, 50)),
         };
         let counters = Counters::default();
+        counters.offered.store(1, Ordering::Relaxed);
         counters.operations.store(1, Ordering::Relaxed);
         counters.exchanges.store(1, Ordering::Relaxed);
         let samples = Mutex::new(vec![50.0]);
@@ -1075,6 +1113,40 @@ mod tests {
         samples.lock().await[0] = 50.01;
         assert!(check().await.is_err());
         samples.lock().await.clear();
+        assert!(check().await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn qualification_accounts_for_every_offer_and_bounds_conflicts() -> Result<(), DynError> {
+        let config = HarnessConfig {
+            base_url: validate_target("http://127.0.0.1:8443")?,
+            concurrency: 1,
+            duration: Duration::from_secs(1),
+            batch_size: 4,
+            hot_keys: 2,
+            adversarial_clients: 0,
+            skip_functional: false,
+            interval_ms: None,
+            max_conflict_bps: Some(2500),
+            qualification: Some((3, 50)),
+        };
+        let counters = Counters::default();
+        counters.exchanges.store(1, Ordering::Relaxed);
+        let samples = Mutex::new(vec![10.0]);
+        let check = || report_and_validate(&config, config.duration, &counters, &samples);
+        counters.offered.store(4, Ordering::Relaxed);
+        counters.operations.store(3, Ordering::Relaxed);
+        assert!(check().await.is_err());
+        counters.rejected.store(1, Ordering::Relaxed);
+        assert!(check().await.is_err());
+        counters.rejected.store(0, Ordering::Relaxed);
+        counters.conflicts.store(1, Ordering::Relaxed);
+        check().await?;
+        counters.offered.store(5, Ordering::Relaxed);
+        counters.conflicts.store(2, Ordering::Relaxed);
+        assert!(check().await.is_err());
+        counters.offered.store(3, Ordering::Relaxed);
         assert!(check().await.is_err());
         Ok(())
     }
