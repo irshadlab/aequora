@@ -51,4 +51,5 @@
     Cargo(args: ["test", "-q", "-p", "aequora-testkit", "--test", "diagnostic_incident_contracts", "--locked", "--offline"]),
     Match(pattern: "\"aequora-diagnostics\"", paths: ["crates/aequora-dev/src/main.rs"]),
     Match(pattern: "SigningSecret|DataEncryptionKey|SecretKey", paths: ["crates/aequora-diagnostics/src/lib.rs"], forbidden: true),
+    Cargo(args: ["test", "-q", "-p", "aequora-store-postgres", "--locked", "--offline", "--lib", "file_surface::"]),
 ]
