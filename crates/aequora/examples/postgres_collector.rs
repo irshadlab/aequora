@@ -2,6 +2,8 @@
 //! private TLS proxy. The grant file is provisioned out of band by the approving host.
 #[path = "support/registration.rs"]
 mod registration;
+#[path = "support/supervision.rs"]
+mod supervision;
 use aequora_axum::provider_control::{
     ProviderControlAuthorizer, ProviderControlConfig, ProviderControlRequest,
     diagnostic_control_router,
@@ -178,34 +180,43 @@ async fn main() -> Result<(), Failure> {
     if !backend.readiness().await?.is_ready() {
         return Err("collector requires current authority metadata on the writer".into());
     }
-    approval.remaining()?;
-    let remaining = grant
-        .expiry
-        .checked_sub(unix_ms()?)
-        .ok_or("collector approval expired")?;
+    let grant_expiry = grant.expiry;
     let app = build(&backend, grant)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    approval.remaining()?;
+    let remaining = grant_expiry
+        .checked_sub(unix_ms()?)
+        .filter(|ms| *ms > 0)
+        .ok_or("collector approval expired")?;
     if mode.first().is_some_and(|arg| arg == "--check") {
         println!("Collector registration verified.");
         return Ok(());
     }
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let manager = supervision::Supervision::ready()?;
     let terminate = async move {
         #[cfg(unix)]
         term.recv().await;
         #[cfg(not(unix))]
         std::future::pending::<()>().await;
     };
+    let (report, status) = tokio::sync::oneshot::channel();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
-            tokio::select! {
-                () = tokio::time::sleep(Duration::from_millis(remaining)) => {},
-                _ = tokio::signal::ctrl_c() => {},
-                () = terminate => {},
-            }
+            let reason = manager
+                .until_stop(async move {
+                    tokio::select! {
+                        () = tokio::time::sleep(Duration::from_millis(remaining)) => Ok(()),
+                        result = tokio::signal::ctrl_c() => result,
+                        () = terminate => Ok(()),
+                    }
+                })
+                .await;
+            let _ = report.send(reason);
         })
         .await?;
+    status.await??;
     Ok(())
 }
 #[cfg(test)]
@@ -308,6 +319,7 @@ mod tests {
         let grant = ApprovedCollection::load(&line(tenant, scope, now), now)?;
         let query = grant.expected.clone();
         let backend = SqlxPostgresBackend::open_existing_runtime(&url, 2).await?;
+        let grant_expiry = grant.expiry;
         let app = build(&backend, grant)?;
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
