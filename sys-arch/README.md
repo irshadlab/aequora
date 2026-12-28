@@ -10,6 +10,7 @@ The [signed coverage and release trials](../plan.md#signed-attendance-pages-rece
 The [provider and recovery record](../plan.md#december-27-provider-custody-and-recovery) links the signed approvals, receipt checks and restore drill.
 The [host admission and cutover record](../plan.md#december-27-signed-host-admission-and-cutover) records earlier deployments and capacity limits.
 The [implementation plan](../plan.md#implementation-status) maps every active part to its report
+The [tenant pacing and staged approval results](../plan.md#tenant-pacing-and-staged-approval-checks) cover task review, provider credentials, credential delivery, witness checks and the original release profiles.
 and remaining work. Specification checklists describe acceptance criteria. The root specifications are [ACID](../ACID.md),
 [database interoperability](../database-interoperability.md), and [enterprise](../enterprise.md). Their reports are [ACID compliance](../docs/acid-compliance.md), [database interoperability](../docs/database-interoperability-completion.md), and [enterprise completion](../docs/enterprise-completion.md).
 
