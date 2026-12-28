@@ -334,3 +334,13 @@ The attendance example now requires a reviewed inventory for both journal and sn
 **Still required.** Obtain domain-owner sign-off for deployed schemas, fleet rollout and independent signing and retention evidence. Exercise regional writer fencing, promotion review and traffic restoration together. Qualify the sustained release workload on the actual target and retain the failed profiles for regression.
 
 [Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
+
+## Tenant pacing and staged approval checks
+
+The eight-client paced release profile passed twice. The four-client unpaced failure reproduced under the tenant admission limit. Two additional runs passed with explicit pacing at 56 exchanges per second. A 320-second mixed profile passed. See [Part 47](benchmarking-capacity-planning-completion.md#tenant-pacing-and-staged-approval-checks).
+
+The task example now signs the specific page, source identity and writer generation. Reissue authorizations with the current request command. Both renewal watchers exercised healthy, incorrect and restored signatures. The evidence writer and lookup identity passed independent HTTPS permission checks. The epoch witness ran on a separate disposable PostgreSQL instance. See [Part 14](data-governance-retention-erasure-completion.md#tenant-pacing-and-staged-approval-checks), [Part 15](cryptographic-integrity-key-management-e2e-completion.md#tenant-pacing-and-staged-approval-checks), [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#tenant-pacing-and-staged-approval-checks), [Part 45](deployment-topologies-completion.md#tenant-pacing-and-staged-approval-checks) and [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#tenant-pacing-and-staged-approval-checks).
+
+**Acceptance pending.** Owners must approve real inventories, role bindings and target-fleet changes. Provider signing, storage, regional routing, extended soak on production hardware and measured regional recovery need independently collected evidence. The two unpaced runs remain failed. The prior individual storage response has no definitive original trace.
+
+[Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
