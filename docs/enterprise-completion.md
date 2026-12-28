@@ -218,3 +218,11 @@ The local manager exercised both signed role replacements including rejection of
 **Remaining.** Review real domain mappings and retention rules with authorized owners. Measure independent key custody, fleet deployment, regional fencing and route rollback under load, hosted recovery authority checks and release-scale sustained performance.
 
 [Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
+
+## Signed attendance pages, receipt rotation and release trials
+
+The attendance example now requires a reviewed inventory for both journal and snapshot coverage. A dedicated Transit approval role signed one synthetic page. Staged manager units admitted both candidate registrations and refused substitutions. A previous receipt key can reconcile a matching durable object during a bounded drain. Two physical PostgreSQL handoffs each accepted 960 release operations through the application. The paced release run above 95 acknowledgements/s passed. The eight-client and unpaced runs exceeded the retry budget. See [Part 14](data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials), [Part 15](cryptographic-integrity-key-management-e2e-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials), [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials), [Part 45](deployment-topologies-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials), [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 47](benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
+
+**Still required.** Obtain domain-owner sign-off for deployed schemas, fleet rollout and independent signing and retention evidence. Exercise regional writer fencing, promotion review and traffic restoration together. Qualify the sustained release workload on the actual target and retain the failed profiles for regression.
+
+[Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
