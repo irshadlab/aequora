@@ -298,3 +298,54 @@ fn draining_witnesses_cannot_be_reused_on_other_surfaces() -> Result<(), Failure
 }
 
 mod live;
+
+#[test]
+fn provider_credentials_cannot_substitute_method_preconditions_or_request_ranges()
+-> Result<(), Failure> {
+    use crate::StaticRequestHeaders;
+    use http::{HeaderMap, HeaderValue, header};
+    let root = registration(
+        StorageSurfaceId::new(1)?,
+        SigningKeyId::new(),
+        SigningSecret::from_bytes([98; 32]).public_key(),
+    )?;
+    for name in [
+        header::HOST,
+        header::RANGE,
+        header::IF_MATCH,
+        header::IF_NONE_MATCH,
+        header::IF_RANGE,
+        header::IF_MODIFIED_SINCE,
+        header::IF_UNMODIFIED_SINCE,
+        header::TRANSFER_ENCODING,
+        header::CONTENT_LENGTH,
+        header::CONTENT_RANGE,
+        header::CONTENT_ENCODING,
+    ] {
+        let mut values = HeaderMap::new();
+        values.insert(name, HeaderValue::from_static("override"));
+        assert!(
+            root.endpoint(&StaticRequestHeaders::new(values), &dispatch())
+                .is_err()
+        );
+    }
+    for field in [header::AUTHORIZATION, header::COOKIE] {
+        let mut values = HeaderMap::new();
+        values.insert(field.clone(), HeaderValue::from_static("fixture"));
+        let (_, admitted) =
+            root.endpoint(&StaticRequestHeaders::new(values.clone()), &dispatch())?;
+        assert!(admitted[&field].is_sensitive());
+        assert_eq!(admitted[header::CACHE_CONTROL], "no-cache, no-store");
+        values.append(field.clone(), HeaderValue::from_static("other"));
+        assert!(
+            root.endpoint(&StaticRequestHeaders::new(values.clone()), &dispatch())
+                .is_err()
+        );
+        values.insert(field, HeaderValue::from_static(""));
+        assert!(
+            root.endpoint(&StaticRequestHeaders::new(values), &dispatch())
+                .is_err()
+        );
+    }
+    Ok(())
+}
