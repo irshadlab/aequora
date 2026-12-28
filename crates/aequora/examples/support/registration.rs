@@ -53,7 +53,7 @@ pub(super) fn target_authority() -> Result<aequora_types::AuthorityId, Failure> 
 /// Each role has its own signature domain, including for identical inputs.
 pub(super) struct Registration {
     message: String,
-    issued: u64,
+    pub(super) issued: u64,
     pub(super) until: u64,
 }
 
@@ -124,6 +124,7 @@ impl Registration {
 
     // Reserve the full unit startup timeout after staging. The real start still
     // verifies the signature, current time, database and listener independently.
+    #[allow(dead_code)] // Batch-only examples do not stage a service restart.
     pub(super) fn check_renewal(&self, role_expiry: u64) -> Result<(), Failure> {
         self.check_renewal_at(role_expiry, now_ms()?)
     }
