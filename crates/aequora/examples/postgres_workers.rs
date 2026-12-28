@@ -2,6 +2,8 @@
 //! Register the exact same descriptor on the operator API and on this worker.
 #[path = "support/registration.rs"]
 mod registration;
+#[path = "support/supervision.rs"]
+mod supervision;
 use aequora_authority::{
     AuthorityController, AuthorityPromotionPolicy,
     jobs::{JobDescriptor, JobPayloadSchemaVersion, JobRegistry, WorkerId},
@@ -178,7 +180,7 @@ async fn main() -> Result<(), Failure> {
         descriptor,
     )
     .await?;
-    let lease = approval.remaining()?;
+    approval.remaining()?;
     if mode == "--check" {
         println!("Integrity scan registration verified. No job claimed.");
         return Ok(());
@@ -188,6 +190,8 @@ async fn main() -> Result<(), Failure> {
     tokio::pin!(run);
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let lease = approval.remaining()?;
+    let manager = supervision::Supervision::ready()?;
     let shutdown = async {
         #[cfg(unix)]
         tokio::select! {
@@ -203,7 +207,7 @@ async fn main() -> Result<(), Failure> {
     };
     tokio::select! {
         result = &mut run => result,
-        signal = shutdown => {
+        signal = manager.until_stop(shutdown) => {
             stop.send_replace(WorkerShutdown::StopClaiming);
             run.await?;
             signal?;
