@@ -1,0 +1,30 @@
+[Unit]
+Description=Validate staged Aequora collector credentials without restarting the active role
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60
+DynamicUser=yes
+EnvironmentFile=/etc/aequora/collector/staged/registration.env
+LoadCredential=runtime-url:/etc/aequora/collector/staged/runtime-url
+LoadCredential=approver.ed25519:/etc/aequora/collector/approver.ed25519
+LoadCredential=approval.sig:/etc/aequora/collector/staged/approval.sig
+LoadCredential=grant:/etc/aequora/collector/staged/grant
+Environment=AEQUORA_APPROVER_KEY_FILE=%d/approver.ed25519
+Environment=AEQUORA_APPROVAL_FILE=%d/approval.sig
+Environment=AEQUORA_COLLECTOR_GRANT_FILE=%d/grant
+ExecStart=/usr/libexec/aequora/postgres_collector --check-renewal
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+CapabilityBoundingSet=
+UMask=0077
