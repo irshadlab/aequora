@@ -325,6 +325,7 @@ impl TransitApprover {
         public: PublicKeyBytes,
     ) -> Result<Self, SigningError> {
         let role = match role {
+            "attendance-review" => "attendance-review",
             "task-review" => "task-review",
             "collector" => "collector",
             "integrity-worker" => "integrity-worker",
