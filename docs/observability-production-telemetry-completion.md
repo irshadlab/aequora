@@ -66,3 +66,9 @@ The same signed roles exercised actual watchdog updates in a temporary manager. 
 The loopback JSON now names each acknowledgement, conflict and permanent rejection counter. The manager drill confirmed watchdog progression under fresh worker and collector PIDs. Production alerts must still correlate admission failures, staging deadlines, drain time and workload tails across the fleet. See [Part 45](deployment-topologies-completion.md#credential-rotation-writer-fencing-and-measured-load) and [Part 47](benchmarking-capacity-planning-completion.md#credential-rotation-writer-fencing-and-measured-load).
 
 [Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
+
+## Signed attendance pages, receipt rotation and release trials
+
+The release run retained exchange samples, acknowledgement and conflict counts, separate retry classes and database deltas. A listener can drain cleanly even when the zero-transient gate fails. Keep the eight-client retry and the overload result in the qualification record. Alert deployment across hosts still requires rollout evidence. See [Part 47](benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 45](deployment-topologies-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
+
+[Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
