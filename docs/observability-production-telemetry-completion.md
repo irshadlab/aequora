@@ -72,3 +72,9 @@ The loopback JSON now names each acknowledgement, conflict and permanent rejecti
 The release run retained exchange samples, acknowledgement and conflict counts, separate retry classes and database deltas. A listener can drain cleanly even when the zero-transient gate fails. Keep the eight-client retry and the overload result in the qualification record. Alert deployment across hosts still requires rollout evidence. See [Part 47](benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 45](deployment-topologies-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
 
 [Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
+
+## Tenant pacing and staged approval checks
+
+The stress host prints aggregate global admission, tenant concurrency, tenant request rate, handler deadline and body timeout counters on drain. With one hot tenant, 11 rate denials matched the workload transport retries. The per-run figures are in [Part 47](benchmarking-capacity-planning-completion.md#tenant-pacing-and-staged-approval-checks). The deployment controller needs independent alarms for staged identity review failures on each real host. See [Part 45](deployment-topologies-completion.md#tenant-pacing-and-staged-approval-checks).
+
+[Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
