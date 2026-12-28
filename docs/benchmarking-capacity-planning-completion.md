@@ -168,3 +168,36 @@ The six-client paced profile recorded p50 11.278 ms and p95 50.664 ms. No retrie
 **Remaining.** A repeatable retry-free envelope for the eight-client and unpaced profiles remains open. The loopback generator and authority shared one machine with other activity. A production claim requires a signed target build, separate generators, production datasets and network shape, owner-defined duration and budgets, an extended soak, and failure injection under sustained traffic (AEQ-INV-BENCH001–010).
 
 [Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
+
+## Tenant pacing and staged approval checks
+
+The [release listener](../crates/aequora/examples/realworld_server.rs) reports absolute admission counts after drain. Its configured policy allows 64 exchanges per second with a 128-exchange tenant burst. The [generator](../crates/aequora/examples/realworld_stress.rs) reports typed overloads, deadline and storage errors, retry hints and the requested tenant budget. Every legitimate device shares one pacing deadline. It covers initial work, SDK retries and final drain. Expired slots never accumulate into catch-up traffic. The adversarial identity uses a separate tenant. The original gates continue to require a functional check, no transient errors, complete latency samples, reconciled offers, bounded p99 and successful adversarial rejection.
+
+All runs below used optimized binaries, loopback HTTP, synthetic tasks and the private PostgreSQL writer with local Stoolap stores. An exchange may carry multiple operations. Timings include drain.
+
+| Profile | Acknowledgements | Conflicts | Acks/s | Exchange p99 ms | Transport and scheduler retries | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Four clients × 8 unpaced, 20 s, baseline | 11,216 | 0 | 556.79 | 50.73 | 39 and 1,882 | Failed |
+| Same workload with admission counters | 11,264 | 0 | 555.44 | 133.24 | 11 and 520 | Failed |
+| Four clients × 8, shared 56/s, 20 s | 8,328 | 0 | 413.29 | 87.45 | 0 and 0 | Passed |
+| Same 56/s policy repeated | 8,464 | 0 | 418.28 | 31.33 | 0 and 0 | Passed |
+| Eight clients × 4, 200 ms, 480 s, baseline | 75,636 | 0 | 157.17 | 244.32 | 0 and 0 | Passed |
+| Same 480 s workload with counters | 76,372 | 0 | 158.73 | 51.40 | 0 and 0 | Passed |
+| Eight clients × 6, 32 hot keys, 320 s | 38,068 | 38,036 | 118.64 | 98.99 | 0 and 0 | Passed |
+
+**Reproduction.** Use the preceding release build, credential and listener procedure. Repeat each command with a private loopback target.
+
+```text
+--duration 20 --concurrency 4 --batch-size 8 --adversarial-clients 1 --qualify 30 2000 --max-conflict-bps 0
+--duration 20 --concurrency 4 --batch-size 8 --adversarial-clients 1 --qualify 30 2000 --max-conflict-bps 0 --tenant-exchanges-per-second 56
+--duration 480 --concurrency 8 --batch-size 4 --interval-ms 200 --adversarial-clients 1 --qualify 40 2000 --max-conflict-bps 0
+--duration 320 --concurrency 8 --batch-size 6 --hot-keys 32 --interval-ms 200 --adversarial-clients 2 --tenant-exchanges-per-second 52 --qualify 40 2000 --max-conflict-bps 5000
+```
+
+**Failure analysis.** The unpaced repeat completed 1,408 exchanges and the listener counted 11 tenant rate refusals with zero concurrency or timeout denials. The 11 transport retries were followed by 520 SDK scheduler deferrals. The first overload had a one-second retry hint. The admission envelope for 20 seconds at an initially full bucket is 128 + 20 × 64 = 1,408. Treat this profile as an overload regression. A strict zero-retry target must specify offered load within the host budget. The two 56/s runs passed at a lower offered rate. Neither run changed the server defaults, error policy, original IDs or throughput floors.
+
+Both original eight-client trials passed on this run. The previous isolated storage failure did not recur. Its exact cause remains undetermined because the original record lacks a database error code. Both 480 s runs blocked all adversarial attempts (20,490 and 22,391). The first mixed trial was interrupted during a session change. The full repeat blocked 29,095 attempts and passed the 50% conflict ceiling. The harness uses one functional write per measured run. Readback matched the expected SQL deltas for the five passing instrumented runs. Closing counts of operations, events, audit rows and the exact operation/event join were 250,311 each. The total includes the original fixture, functional verification writes and the interrupted mixed run. The seven complete profiles accounted for 229,348 measured acknowledgements.
+
+The on-host qualification covers these measured release profiles. Signed target hardware, independent generators, an owner-approved duration and load shape, production tenant mix and sustained regional fault injection remain open (AEQ-INV-BENCH001–010).
+
+[Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
