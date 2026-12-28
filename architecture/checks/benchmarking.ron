@@ -80,4 +80,5 @@
     Cargo(args: ["run", "-q", "-p", "aequora-cli", "--locked", "--offline", "--", "bench", "list"], require: ["reconnect_storm/v1"]),
     Cargo(args: ["run", "-q", "-p", "aequora-cli", "--locked", "--offline", "--", "capacity", "estimate", "workloads/part47/school_standard.ron"], require: ["certified: false"]),
     Cargo(args: ["test", "-q", "-p", "aequora", "--locked", "--offline", "--features", "postgres,axum,http-client,stoolap,testkit", "--example", "realworld_stress", "extended_runs_require_pacing_and_complete_sample_capacity"]),
+    Cargo(args: ["test", "-q", "-p", "aequora", "--locked", "--offline", "--features", "postgres,axum,http-client,stoolap,testkit", "--example", "realworld_stress", "qualification_accounts_for_every_offer_and_bounds_conflicts"]),
 ]
