@@ -32,6 +32,7 @@ async fn main() -> Result<(), Failure> {
         );
     };
     let limit = match role.as_str() {
+        "attendance-review" => 32_768,
         "task-review" => 1_048_576,
         "collector" => 512,
         "integrity-worker" => 16_384,
