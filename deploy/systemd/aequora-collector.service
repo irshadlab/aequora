@@ -3,8 +3,14 @@ Description=Aequora PostgreSQL collector
 After=network-online.target
 Wants=network-online.target
 
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
 [Service]
-Type=exec
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=60
+WatchdogSec=45
 DynamicUser=yes
 EnvironmentFile=/etc/aequora/collector/registration.env
 LoadCredential=runtime-url:/etc/aequora/collector/runtime-url
@@ -16,7 +22,7 @@ Environment=AEQUORA_APPROVAL_FILE=%d/approval.sig
 Environment=AEQUORA_COLLECTOR_GRANT_FILE=%d/grant
 ExecStartPre=/usr/libexec/aequora/postgres_collector --check
 ExecStart=/usr/libexec/aequora/postgres_collector --run
-Restart=on-abnormal
+Restart=on-failure
 RestartSec=5
 TimeoutStopSec=360
 NoNewPrivileges=yes
