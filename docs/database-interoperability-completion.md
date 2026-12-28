@@ -147,7 +147,7 @@ Exact metadata-only remote collection and independently authorized encrypted pre
 
 Axum and diagnostics library suites (26 tests), HTTP library suite (8 tests), fresh local `postgres_jobs` (24.53 s) and Stoolap 0.5.1 local HTTP lost-reply pairing (0.74 s) passed. The initial reused job database returned `UnsafeOperation`; a fresh disposable database passed the same unchanged correctness assertions. Strict Clippy and formatting passed. The local sequential 256-event attendance workload committed 256 operations in 1.300 s (about 197 operations/s), classified two 128-event pages in 0.522 s (about 490 events/s), and created/classified the verified snapshot in 0.041 s. Repeating the workload for 32 rounds on a fresh disposable PostgreSQL database completed 8,192 commits, 8,192 journal classifications and 32 verified snapshots in 47.77 s with zero failed rounds. The disposable repeat database was removed. These are local synthetic measurements, with production workload and sustained soak qualification still open.
 
-Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through migration 80 (429.74 s), including direct migrations, pooled runtime and the new live-fenced preparation adapter. Hosted Stoolap 0.5.1 lost-reply HTTP pairing passed (77.71 s). The disposable hosted database was removed. Physical external-copy proof used a fixture; live separate storage and KMS/retention provider qualification remain open. Hosted PITR remains blocked by the Neon CLI `invalid_grant` management authentication failure.
+Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through migration 80 (429.74 s), including direct migrations, pooled runtime and the new live-fenced preparation adapter. Hosted Stoolap 0.5.1 lost-reply HTTP pairing passed (77.71 s). The disposable hosted database was removed. Physical external-copy proof used a fixture; live separate storage and KMS/retention provider qualification remain open. Management authentication blocked that attempt. The subsequent [hosted drill](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts) passed point-in-time recovery.
 
 ## Independent protection verification and coordinated worker deployment
 
@@ -176,3 +176,9 @@ See [local verification and production gates](../plan.md#december-27-signed-host
 The PostgreSQL writer and six Stoolap 0.5.1 clients ran a 300-second local hot-key workload with 27,742 acknowledgements and zero transient retries. A separate physical backup was verified and restored via archived WAL to a named point. The managed Neon restore and lost-reply rerun remain blocked by distinct management and prior SQL failures. See [recovery evidence](postgresql-neon-authority-completion.md#december-27-provider-custody-and-recovery).
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+The PostgreSQL storage host implements the existing inventory and verifier interfaces. Its Linux file effects stay inside the PostgreSQL adapter. A real hosted writer passed the authority suite. Lost-reply replay across the Stoolap HTTP route passed on the initial drill and again on the restored child. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts) and [Part 38](stoolap-local-persistence-completion.md#fenced-file-retention-and-supervised-hosts). Actual domain maps, storage policy and device endurance need operator evidence.
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
