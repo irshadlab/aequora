@@ -210,3 +210,11 @@ Hosted Neon accepted direct migrations, pooled execution, custody, held-copy rem
 **Open release work.** Certify the individual's release role and deployed image, production data inventory, authorized domain classifications, provider key ownership, object version and backup retention, removal from external replicas, release-mode sustained load and regional continuity. Deployed proofs must bind the actual binaries, reviewed manifests and operator policy.
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Credential rotation, writer fencing and measured load
+
+The local manager exercised both signed role replacements including rejection of a mismatched approval key. Database drills covered admission denial, old-session termination, WAL catch-up, two physical promotions and return routing. The authority witness ran separately. The paced workload acknowledged 50,752 independent offers with zero conflicts and verified PostgreSQL count deltas. The reviewed example mapping refused foreign tenants and malformed historical records. See [Part 14](data-governance-retention-erasure-completion.md#credential-rotation-writer-fencing-and-measured-load), [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#credential-rotation-writer-fencing-and-measured-load), [Part 45](deployment-topologies-completion.md#credential-rotation-writer-fencing-and-measured-load) and [Part 47](benchmarking-capacity-planning-completion.md#credential-rotation-writer-fencing-and-measured-load).
+
+**Remaining.** Review real domain mappings and retention rules with authorized owners. Measure independent key custody, fleet deployment, regional fencing and route rollback under load, hosted recovery authority checks and release-scale sustained performance.
+
+[Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
