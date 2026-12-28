@@ -36,6 +36,7 @@ type HarnessEngine = ClientSyncEngine<StoolapStore<StoolapDatabase>, HttpTranspo
 const TASK_ENTITY_TYPE: u16 = 10;
 const MAX_CONCURRENCY: usize = 512;
 const MAX_DURATION_SECONDS: u64 = 300;
+const MAX_SOAK_SECONDS: u64 = 3_600;
 const MAX_BATCH_SIZE: usize = 100;
 const MAX_HOT_KEYS: usize = 4_096;
 const MAX_ADVERSARIAL_CLIENTS: usize = 128;
@@ -83,6 +84,7 @@ impl HarnessConfig {
             qualification: None,
         };
         let mut arguments = env::args().skip(1);
+        let mut duration_seen = false;
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
                 "--url" => config.base_url = validate_target(&next_value(&mut arguments, "url")?)?,
@@ -95,11 +97,13 @@ impl HarnessConfig {
                     )?;
                 }
                 "--duration" => {
+                    ensure(!duration_seen, "duration supplied twice")?;
+                    duration_seen = true;
                     let seconds = parse_bounded_u64(
                         &next_value(&mut arguments, "duration")?,
                         "duration",
                         1,
-                        MAX_DURATION_SECONDS,
+                        MAX_SOAK_SECONDS,
                     )?;
                     config.duration = Duration::from_secs(seconds);
                 }
@@ -153,7 +157,28 @@ impl HarnessConfig {
             config.qualification.is_none() || !config.skip_functional,
             "qualification requires functional verification",
         )?;
+        config.validate_soak()?;
         Ok(config)
+    }
+
+    fn validate_soak(&self) -> Result<(), DynError> {
+        if self.duration.as_secs() <= MAX_DURATION_SECONDS {
+            return Ok(());
+        }
+        let interval = self
+            .interval_ms
+            .ok_or_else(|| invalid_input("extended runs require pacing"))?;
+        ensure(
+            self.qualification.is_some() && !self.skip_functional,
+            "extended runs require qualification",
+        )?;
+        // Each client can start immediately. Allow one final exchange per drain attempt.
+        let per_client =
+            self.duration.as_millis().div_ceil(u128::from(interval)) + FINAL_DRAIN_ATTEMPTS as u128;
+        ensure(
+            per_client * self.concurrency as u128 <= MAX_LATENCY_SAMPLES as u128,
+            "extended workload exceeds the latency sample budget",
+        )
     }
 }
 
@@ -987,6 +1012,35 @@ async fn main() -> Result<(), DynError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_runs_require_pacing_and_complete_sample_capacity() -> Result<(), DynError> {
+        let mut config = HarnessConfig {
+            base_url: validate_target("http://127.0.0.1:8443")?,
+            concurrency: 6,
+            duration: Duration::from_secs(3600),
+            batch_size: 4,
+            hot_keys: 16,
+            adversarial_clients: 1,
+            skip_functional: false,
+            interval_ms: Some(125),
+            qualification: Some((10, 4000)),
+        };
+        config.validate_soak()?;
+        config.concurrency = 7;
+        assert!(config.validate_soak().is_err());
+        config.concurrency = 6;
+        config.qualification = None;
+        assert!(config.validate_soak().is_err());
+        config.duration = Duration::from_secs(301);
+        config.interval_ms = None;
+        config.qualification = Some((10, 4000));
+        assert!(config.validate_soak().is_err());
+        config.duration = Duration::from_secs(300);
+        config.validate_soak()?;
+        assert!(parse_bounded_u64("3601", "duration", 1, MAX_SOAK_SECONDS).is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn qualification_requires_complete_samples_and_real_attack_traffic()
