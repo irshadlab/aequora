@@ -31,6 +31,61 @@ CREATE TABLE aequora_snapshot_subject_coverage(
 );
 ";
 
+/// Database admission constraints from a host-verified historical mapping approval.
+/// This is not a signature. The application checks the reviewed input independently.
+#[derive(Clone, Copy, Debug)]
+pub struct CoverageAdmission {
+    /// Writer identity and fence which must remain valid until coverage commits.
+    pub writer: aequora_authority::AuthorityCommitContext,
+    /// Inclusive start of the approved interval.
+    pub issued_ms: u64,
+    /// Exclusive end of the approved interval.
+    pub until_ms: u64,
+}
+
+impl CoverageAdmission {
+    async fn check_time(self, tx: &mut Transaction<'_, Postgres>) -> Result<(), StoreError> {
+        let accepted: bool = sqlx::query_scalar(
+            "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
+                BETWEEN $1::bigint AND ($2::bigint - 1)",
+        )
+        .bind(to_i64(self.issued_ms, "coverage approval start")?)
+        .bind(to_i64(self.until_ms, "coverage approval expiry")?)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(postgres_error)?;
+        if !accepted {
+            return Err(StoreError::permanent(
+                "historical coverage approval inactive",
+            ));
+        }
+        Ok(())
+    }
+}
+
+async fn start_publication(
+    backend: &SqlxPostgresBackend,
+    admission: Option<CoverageAdmission>,
+) -> Result<Transaction<'_, Postgres>, StoreError> {
+    let mut tx = backend.pool().begin().await.map_err(postgres_error)?;
+    if let Some(policy) = admission {
+        crate::lock_authority_for_write(&mut tx, policy.writer).await?;
+        policy.check_time(&mut tx).await?;
+    }
+    Ok(tx)
+}
+
+async fn finish_publication(
+    mut tx: Transaction<'_, Postgres>,
+    admission: Option<CoverageAdmission>,
+) -> Result<(), StoreError> {
+    if let Some(policy) = admission {
+        // The tenant and source locks can wait past the original approval.
+        policy.check_time(&mut tx).await?;
+    }
+    tx.commit().await.map_err(postgres_error)
+}
+
 /// Exact immutable journal artifact the trusted classifier inspected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct JournalClassificationBoundary {
@@ -403,7 +458,7 @@ impl SqlxPostgresBackend {
         boundary: JournalClassificationBoundary,
         subjects: &[DataSubjectRef],
     ) -> Result<(), StoreError> {
-        self.publish_journal_coverage(boundary, None, subjects)
+        self.publish_journal_coverage(boundary, None, subjects, None)
             .await
     }
 
@@ -412,9 +467,10 @@ impl SqlxPostgresBackend {
         boundary: JournalClassificationBoundary,
         event: Option<HistoricalJournalEvent>,
         subjects: &[DataSubjectRef],
+        admission: Option<CoverageAdmission>,
     ) -> Result<(), StoreError> {
         let subjects = selectors(subjects)?;
-        let mut tx = self.pool().begin().await.map_err(postgres_error)?;
+        let mut tx = start_publication(self, admission).await?;
         let revision = lock_tenant(&mut tx, boundary.tenant)
             .await
             .map_err(postgres_error)?;
@@ -451,7 +507,7 @@ impl SqlxPostgresBackend {
                 ));
             }
         }
-        tx.commit().await.map_err(postgres_error)
+        finish_publication(tx, admission).await
     }
 
     /// Reads and classifies one bounded retained event, then rechecks its source identity
@@ -465,10 +521,41 @@ impl SqlxPostgresBackend {
         max_payload_bytes: u32,
         classifier: &dyn HistoricalJournalClassifier,
     ) -> Result<(), StoreError> {
+        self.classify_retained_journal_event_inner(None, boundary, max_payload_bytes, classifier)
+            .await
+    }
+
+    /// Publishes the exact reviewed journal under the writer fence and database clock.
+    ///
+    /// # Errors
+    /// Rejects a changed source, incomplete coverage, stale writer or inactive approval.
+    pub async fn classify_retained_journal_event_under_approval(
+        &self,
+        admission: CoverageAdmission,
+        boundary: JournalClassificationBoundary,
+        max_payload_bytes: u32,
+        classifier: &dyn HistoricalJournalClassifier,
+    ) -> Result<(), StoreError> {
+        self.classify_retained_journal_event_inner(
+            Some(admission),
+            boundary,
+            max_payload_bytes,
+            classifier,
+        )
+        .await
+    }
+
+    async fn classify_retained_journal_event_inner(
+        &self,
+        admission: Option<CoverageAdmission>,
+        boundary: JournalClassificationBoundary,
+        max_payload_bytes: u32,
+        classifier: &dyn HistoricalJournalClassifier,
+    ) -> Result<(), StoreError> {
         let (event, subjects) = self
             .evaluate_journal_event(boundary, max_payload_bytes, classifier)
             .await?;
-        self.publish_journal_coverage(boundary, Some(event), &subjects)
+        self.publish_journal_coverage(boundary, Some(event), &subjects, admission)
             .await
     }
 
@@ -610,10 +697,50 @@ impl SqlxPostgresBackend {
         max_payload_bytes: u64,
         classifier: &dyn HistoricalSnapshotClassifier,
     ) -> Result<(), StoreError> {
+        self.classify_retained_snapshot_inner(
+            None,
+            boundary,
+            max_entities,
+            max_payload_bytes,
+            classifier,
+        )
+        .await
+    }
+
+    /// Publishes the exact reviewed snapshot under the writer fence and database clock.
+    ///
+    /// # Errors
+    /// Rejects a changed source, incomplete coverage, stale writer or inactive approval.
+    pub async fn classify_retained_snapshot_under_approval(
+        &self,
+        admission: CoverageAdmission,
+        boundary: SnapshotClassificationBoundary,
+        max_entities: u32,
+        max_payload_bytes: u64,
+        classifier: &dyn HistoricalSnapshotClassifier,
+    ) -> Result<(), StoreError> {
+        self.classify_retained_snapshot_inner(
+            Some(admission),
+            boundary,
+            max_entities,
+            max_payload_bytes,
+            classifier,
+        )
+        .await
+    }
+
+    async fn classify_retained_snapshot_inner(
+        &self,
+        admission: Option<CoverageAdmission>,
+        boundary: SnapshotClassificationBoundary,
+        max_entities: u32,
+        max_payload_bytes: u64,
+        classifier: &dyn HistoricalSnapshotClassifier,
+    ) -> Result<(), StoreError> {
         let subjects = self
             .evaluate_snapshot_subjects(boundary, max_entities, max_payload_bytes, classifier)
             .await?;
-        self.publish_snapshot_subject_coverage(boundary, &subjects)
+        self.publish_snapshot_coverage(boundary, &subjects, admission)
             .await
     }
 
@@ -734,8 +861,18 @@ impl SqlxPostgresBackend {
         boundary: SnapshotClassificationBoundary,
         subjects: &[DataSubjectRef],
     ) -> Result<(), StoreError> {
+        self.publish_snapshot_coverage(boundary, subjects, None)
+            .await
+    }
+
+    async fn publish_snapshot_coverage(
+        &self,
+        boundary: SnapshotClassificationBoundary,
+        subjects: &[DataSubjectRef],
+        admission: Option<CoverageAdmission>,
+    ) -> Result<(), StoreError> {
         let subjects = selectors(subjects)?;
-        let mut tx = self.pool().begin().await.map_err(postgres_error)?;
+        let mut tx = start_publication(self, admission).await?;
         let revision = lock_tenant(&mut tx, boundary.tenant)
             .await
             .map_err(postgres_error)?;
@@ -763,6 +900,6 @@ impl SqlxPostgresBackend {
                 ));
             }
         }
-        tx.commit().await.map_err(postgres_error)
+        finish_publication(tx, admission).await
     }
 }
