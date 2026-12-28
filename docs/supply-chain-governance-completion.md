@@ -162,3 +162,9 @@ The optional HTTP `custody` feature adds strict Ed25519 verification, standard B
 The opt-in transport enables the workspace security crate's existing crypto feature. Its already locked algorithm and random-source stack stays inside the existing dependency boundary. The test engine, temporary CA and test HTTP storage services are outside the Cargo deliverable. Protected signing and independent release provenance remain separate release obligations (AEQ-INV-SUPPLY001–010).
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+The Linux PostgreSQL adapter owns filesystem isolation. The workspace enables the existing locked Rustix 1.1.6 fs and process capabilities for slot locks, owner checks, descriptor-relative opening, no-follow unlink and rename. Tokio already supplies the SQL runtime and the verifier uses its blocking pool. Tests use Tempfile 3.27.0 for automatic private fixture cleanup. Cargo.lock gained dependency edges only. The crates.io manifests grant Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT for Rustix and MIT OR Apache-2.0 for Tempfile. Rustix keeps its existing build-time target selection and Linux raw syscall path. Tempfile declares no build script. Platform owns replacement with an equivalent descriptor-based host API after MSRV, ownership, hardlink, contention, bounded read and interrupted unlink verification. Test directories can be replaced by an equivalent private testkit fixture. See [Part 48](testkit-verification-quality-gates-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-SUPPLY001). [Rustix source](https://github.com/bytecodealliance/rustix) · [Tempfile source](https://github.com/Stebalien/tempfile)
+
+[Verification and outstanding production gates](../plan.md#fenced-file-retention-and-supervised-hosts)
