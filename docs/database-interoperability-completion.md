@@ -194,3 +194,9 @@ The PostgreSQL workload used memory-backed Stoolap clients on loopback. All thre
 The release HTTP exercises used PostgreSQL and in-memory Stoolap. Each return route reconciled 960 acknowledgements plus one functional write in the durable SQL counts. The attendance host expects an initialized writer and uses runtime credentials for preview and execution. Production mappings and target certification require reviewer evidence. See [Part 14](data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials), [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 47](benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
 
 [Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
+
+## Tenant pacing and staged approval checks
+
+The release workload used ephemeral Stoolap clients, a loopback authority and PostgreSQL persistence. The pacing control is scoped to the synthetic harness. The task example needs an existing runtime endpoint during review and publication. Application owners still need to review their own records. See [Part 14](data-governance-retention-erasure-completion.md#tenant-pacing-and-staged-approval-checks) and [Part 47](benchmarking-capacity-planning-completion.md#tenant-pacing-and-staged-approval-checks).
+
+[Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
