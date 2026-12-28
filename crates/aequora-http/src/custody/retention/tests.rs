@@ -169,4 +169,132 @@ fn deployment_cannot_collapse_two_surfaces_onto_one_witness() -> Result<(), Fail
     Ok(())
 }
 
+#[tokio::test]
+async fn rollover_drains_only_the_reviewed_immutable_version() -> Result<(), Failure> {
+    let backend = InMemorySigningKeyProvider::default();
+    let old = SigningSecret::from_bytes([71; 32]);
+    let active = SigningSecret::from_bytes([72; 32]);
+    let (old_pin, pin) = (old.public_key(), active.public_key());
+    let (old_id, id) = (SigningKeyId::new(), SigningKeyId::new());
+    for (key_id, key) in [(old_id, old), (id, active)] {
+        backend.insert(
+            key_id,
+            KeyPurpose::ServerArtifactSigning,
+            KeyStatus::Active,
+            key,
+        );
+    }
+    let plan = dispatch();
+    let surface = StorageSurfaceId::new(9)?;
+    let mut previous =
+        SignedSurfaceReceipt::observe(&Ledger(0), &plan, surface, &backend, old_id).await?;
+    let mut rotated =
+        SignedSurfaceReceipt::observe(&Ledger(0), &plan, surface, &backend, id).await?;
+    let cutover = previous.observed_at_unix_ms + 10;
+    let retire = cutover + 60;
+    let make = || registration(surface, id, pin);
+    let root = make()?.with_previous_witness(old_id, old_pin, cutover, retire)?;
+    root.verify(previous.clone(), &plan, retire - 1)?;
+    assert!(root.verify(previous.clone(), &plan, retire).is_err());
+    assert!(root.verify(rotated.clone(), &plan, cutover - 1).is_err());
+    // Use genuine signatures at the exact cutover for both versions.
+    for receipt in [&mut previous, &mut rotated] {
+        receipt.observed_at_unix_ms = cutover;
+        receipt.signature = backend
+            .sign(
+                KeyPurpose::ServerArtifactSigning,
+                receipt.key_id,
+                receipt.digest()?,
+            )
+            .await?;
+    }
+    assert!(root.verify(previous, &plan, cutover).is_err());
+    assert!(root.verify(rotated.clone(), &plan, cutover - 1).is_err());
+    root.verify(rotated.clone(), &plan, cutover)?;
+    root.verify(rotated.clone(), &plan, retire)?;
+    rotated.key_id = old_id;
+    assert!(root.verify(rotated, &plan, cutover).is_err());
+    assert!(
+        make()?
+            .with_previous_witness(id, old_pin, cutover, retire)
+            .is_err()
+    );
+    assert!(
+        make()?
+            .with_previous_witness(old_id, pin, cutover, retire)
+            .is_err()
+    );
+    assert!(
+        make()?
+            .with_previous_witness(old_id, old_pin, 0, retire)
+            .is_err()
+    );
+    assert!(
+        make()?
+            .with_previous_witness(old_id, old_pin, retire, retire)
+            .is_err()
+    );
+    assert!(
+        root.with_previous_witness(old_id, old_pin, cutover, retire)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn draining_witnesses_cannot_be_reused_on_other_surfaces() -> Result<(), Failure> {
+    let a = StorageSurfaceId::new(1)?;
+    let b = StorageSurfaceId::new(2)?;
+    let required = BTreeSet::from([a, b]);
+    let old_id = SigningKeyId::new();
+    let pin = |n| SigningSecret::from_bytes([n; 32]).public_key();
+    let left = || -> Result<_, Failure> {
+        Ok(
+            registration(a, SigningKeyId::new(), pin(11))?.with_previous_witness(
+                old_id,
+                pin(12),
+                100,
+                200,
+            )?,
+        )
+    };
+    let right = || registration(b, SigningKeyId::new(), pin(13));
+    assert!(signed_inventory(&required, [left()?, registration(b, old_id, pin(13))?]).is_err());
+    assert!(
+        signed_inventory(
+            &required,
+            [registration(b, SigningKeyId::new(), pin(12))?, left()?]
+        )
+        .is_err()
+    );
+    assert!(
+        signed_inventory(
+            &required,
+            [
+                left()?,
+                right()?.with_previous_witness(old_id, pin(14), 100, 200)?
+            ]
+        )
+        .is_err()
+    );
+    assert!(
+        signed_inventory(
+            &required,
+            [
+                left()?,
+                right()?.with_previous_witness(SigningKeyId::new(), pin(12), 100, 200)?
+            ]
+        )
+        .is_err()
+    );
+    signed_inventory(
+        &required,
+        [
+            left()?,
+            right()?.with_previous_witness(SigningKeyId::new(), pin(14), 100, 200)?,
+        ],
+    )?;
+    Ok(())
+}
+
 mod live;
