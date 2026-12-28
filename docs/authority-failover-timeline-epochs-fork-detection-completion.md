@@ -168,3 +168,11 @@ See [local verification and production gates](../plan.md#december-27-signed-host
 A named point-in-time recovery replayed the committed WAL prefix from before the custody jobs through a post-purge boundary. A later marker was present only on the original cluster. The recovered server remained paused in read-only recovery and accepted no traffic. Digest and zero-body checks passed on the copy. A production restore still requires the approved timeline decision, writer fencing, target identity, new serving epoch, registry checks and routing rehearsal. See [the PostgreSQL recovery drill](postgresql-neon-authority-completion.md#december-27-provider-custody-and-recovery).
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+The promotion rehearsal targeted two synthetic Neon children in one region. A test writer held an existing backend with an observed PID. A separate control connection stopped new admission with `ALLOW_CONNECTIONS false` on that test database and explicitly terminated only its active sessions. The delayed insert failed on the old socket. Fresh direct and pooled admissions failed, and the session inventory returned zero. A write through the recovery pool and direct readback passed in 31.58 seconds from the first fence call. The timing includes verification queries and endpoint round trips.
+
+The restored writer then passed `stoolap_client_to_neon_authority_over_http_is_real` in 110.73 seconds. The test used synthetic traffic and the existing Aequora runtime on the restored child. The synthetic prior writer remained fenced during the switch. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts) for the restore vector and earlier qualification. The production operator must independently exercise timeline and epoch review, an external fencing witness, all writer admission paths, stale DNS and long-lived sessions, key routing, regional failure and safe fallback under realistic load. See the prior local streaming test for physical standby promotion (AEQ-INV-AUTH001–009 and AEQ-INV-010).
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
