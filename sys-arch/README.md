@@ -5,6 +5,7 @@ Welcome to the **Aequora System Architecture Wiki**. This repository contains 49
 ---
 
 The [retention and supervision evidence](../plan.md#fenced-file-retention-and-supervised-hosts) covers physical copies, service readiness, load and hosted qualification.
+The [rotation and load record](../plan.md#credential-rotation-writer-fencing-and-measured-load) documents staged host credentials, PostgreSQL writer fencing, return routing and independent workload readback.
 The [provider and recovery record](../plan.md#december-27-provider-custody-and-recovery) links the signed approvals, receipt checks and restore drill.
 The [host admission and cutover record](../plan.md#december-27-signed-host-admission-and-cutover) records earlier deployments and capacity limits.
 The [implementation plan](../plan.md#implementation-status) maps every active part to its report
