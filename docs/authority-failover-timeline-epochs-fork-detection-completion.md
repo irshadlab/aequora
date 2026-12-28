@@ -198,3 +198,11 @@ The service switched its writer URL to the new port. On each newly promoted writ
 **Test boundary.** This was physical routing of a synthetic PostgreSQL database on one machine. The old source stayed offline. Return used a replica reseeded from the active node, retaining the same logical application identity. The previous witness tests remain separate. This trial did not change authority metadata, invoke a regional epoch transition or redirect production connections. The operator must demonstrate coordinated provider isolation across restarts, witness approval, stale-client and pool convergence, external traffic reversal and accepted recovery objectives in the same regional exercise (AEQ-INV-AUTH001–009).
 
 [Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
+
+## Tenant pacing and staged approval checks
+
+Three live `postgres_epoch_witness` tests used a new PostgreSQL cluster for the witness and a separate newly initialized recovery database in the trial writer. The cases checked live-controller fencing, reservation serialization, restore through the authority commit transaction, invalid physical fence, incomplete recovery and incorrect traffic response, then replay of a successful operation. A separate reader counted three durable traffic receipts. The test adapter simulated external infrastructure callbacks. Each process used a different private data directory and port. The two servers shared a physical host. The additional writer and return-route component drills are in the preceding record.
+
+For production, the control-plane owner must capture the same operation, tenant authority, writer generation and receipt digests at the independent witness, hardware isolation point and actual traffic controller. Confirm that the old writer stays fenced through restart and the return path uses the last accepted timeline. Regional traffic and provider failure evidence still require a monitored change window (AEQ-INV-AUTH001–009).
+
+[Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
