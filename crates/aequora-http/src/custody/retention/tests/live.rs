@@ -82,3 +82,56 @@ async fn two_independent_signed_receipts_gate_external_copy_acceptance() -> Resu
     assert!(inventory.verify_removed(&plan).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated TLS signing fixture with two enabled versions and a create-only archive"]
+async fn retired_writer_reconciles_an_immutable_receipt_without_creating_another()
+-> Result<(), Failure> {
+    let plan = dispatch();
+    let (previous, old) = test_transit(1)?;
+    let (active, new) = test_transit(2)?;
+    let surface = StorageSurfaceId::new(1)?;
+    let host = Url::parse(&std::env::var("AEQUORA_TEST_ARCHIVE_LEDGER")?)?;
+    if host.host_str() != Some("127.0.0.1") {
+        return Err("loopback only".into());
+    }
+    let ca = std::fs::read(std::env::var("AEQUORA_TEST_LEDGER_CA")?)?;
+    let build = |id, pin| -> Result<_, Failure> {
+        Ok(SignedRetentionSurface::new(
+            Client::builder()
+                .no_proxy()
+                .add_root_certificate(reqwest::Certificate::from_pem(&ca)?),
+            &host,
+            Arc::new(NoRequestHeaders),
+            surface,
+            id,
+            pin,
+        )?)
+    };
+    let receipt =
+        SignedSurfaceReceipt::observe(&Ledger(0), &plan, surface, &previous, old.key_id).await?;
+    let cutover = receipt.observed_at_unix_ms + 1;
+    let rotated = build(new.key_id, new.public)?.with_previous_witness(
+        old.key_id,
+        old.public,
+        cutover,
+        cutover + 60_000,
+    )?;
+    // No receipt has been stored. A stale issuer must never create it.
+    assert!(rotated.publish_once(&plan, &receipt).await.is_err());
+    let stored = build(old.key_id, old.public)?
+        .publish_once(&plan, &receipt)
+        .await?;
+    assert_eq!(rotated.publish_once(&plan, &receipt).await?, stored);
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let fresh =
+        SignedSurfaceReceipt::observe(&Ledger(0), &plan, surface, &active, new.key_id).await?;
+    assert_eq!(rotated.publish_once(&plan, &fresh).await?, stored);
+    assert!(
+        build(new.key_id, new.public)?
+            .verify_surface_removed(&plan, surface)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
