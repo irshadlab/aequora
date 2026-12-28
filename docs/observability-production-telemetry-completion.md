@@ -52,3 +52,11 @@ under the destination's actual resource limits, plus alert routing and operator 
 The workload sample schema retains separate scheduler, local store and transport retry counts. The provider probe logs only elapsed time, sample count and aggregate latency. In the isolated 300-second run, samples every minute observed 14 database sessions including the sampler, with 5,488, 10,885, 16,526, 22,141 and 27,744 journal events. Database size went from 24,622,783 bytes at minute one to 68,671,167 at minute five. The observations include functional verification and background database activity. They do not isolate per-event storage cost. Production dashboards, provider audit correlation, alerts and hour-scale trend acceptance remain open.
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+The worker and collector send `READY=1`, `WATCHDOG=1` and `STOPPING=1` to the local service manager. Tests cover ordering, owner PID checks and manager loss. A real PostgreSQL drill exercised both binaries. These signals cover serving-loop progress. The fleet owner must still monitor successful claims, request outcomes, expiry, replacement and alert escalation. See [Part 45](deployment-topologies-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-OBS001). The user manager recorded advancing heartbeats for both admitted processes and a restart counter of one for the killed worker.
+
+The same signed roles exercised actual watchdog updates in a temporary manager. Production fleet telemetry and role renewal still require operator acceptance. See [Part 45](deployment-topologies-completion.md#fenced-file-retention-and-supervised-hosts) and [Part 47](benchmarking-capacity-planning-completion.md#fenced-file-retention-and-supervised-hosts).
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
