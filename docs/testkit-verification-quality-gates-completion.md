@@ -50,3 +50,23 @@ cargo test --locked -p aequora-http --features custody --lib six_clients_complet
 All four opt-in cases passed against disposable loopback endpoints. The receipt trial used synthetic deletion evidence, real provider signatures and two distinct TLS origins. Service tenant isolation, deletion of provider-held objects, hardware-backed keys and fleet acceptance need operator evidence.
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+The `diagnostics` check runs four Linux file-provider regressions in `incident_custody::file_surface::tests`. The `deployment` check protects both service templates. The `benchmarking` check runs `extended_runs_require_pacing_and_complete_sample_capacity`. The focused example suites require local Unix socket access for manager disconnect, heartbeat ordering and PID routing. They passed 14 cases with the two separately selected database tests excluded from that group.
+
+For the physical drill use a new disposable Linux PostgreSQL database. Set `AEQUORA_TEST_POSTGRES_RUNTIME_URL`, use a private temporary root, and set `AEQUORA_TEST_RETENTION_SECOND_ROOT` to a directory on a second local device. `FileCopies::register` compares device IDs when requested. Run `cargo test -p aequora-store-postgres --locked --test postgres_jobs native_job_store_preserves_atomicity_dependencies_and_leases -- --exact --nocapture`. The fixture skips when its connection variable is absent. Inspect the active result with a read-only SQL check.
+
+```sql
+SELECT count(*), count(protected_bytes),
+       (SELECT count(*) FROM aequora_incident_custody_purges)
+FROM aequora_incident_custody_artifacts
+```
+
+Expected and observed on the isolated authority was `1|0|1`. The registered root directories are temporary. The fixture checks body removal and receipt-only coverage before cleanup. Run held, failover, crash, backup, rotation and restore drills on actual infrastructure before release (AEQ-INV-VERIFY001 and the incident retention and deployment suites).
+
+The ignored `neon_fenced_incident_custody_and_purge_are_real` case uses separate direct and pooled endpoints on a private branch and synthetic database. `AEQUORA_TEST_NEON_RETENTION_MS` chooses a preauthorized test fixture interval in the range 180,000–600,000 ms. The default is 180,000. At 420,000 the test still validates access before expiry, waits for actual expiry and acquires a separate purge lease capped at 180,000 ms. An expired copy request returned Forbidden in the first trial. Preserve that timing as a negative result. Validate the effect and durable SQL data together. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts).
+
+`AEQUORA_TEST_NEON_DIRECT_URL` and `AEQUORA_TEST_NEON_POOLED_URL` must refer to a single private synthetic database. Run exact ignored `neon_pooled_runtime_and_direct_migration_endpoints_are_real` and `neon_fenced_incident_custody_and_purge_are_real` tests in `postgres_live` and `postgres_jobs` respectively. The accepted custody trial used `AEQUORA_TEST_NEON_RETENTION_MS=420000`. The three-minute trial expired during preparation and failed authorization. Keep that failure in the capacity evidence. The local fixture validates the original short schedule. The hosted setting chooses a reviewed retention window in advance. The application still checks database time, completed custody, actor, active holds and the current dispatch and fencing token. Parts 37 and 38 record the hosted outcomes.
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
