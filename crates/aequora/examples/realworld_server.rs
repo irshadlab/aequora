@@ -11,7 +11,7 @@ use aequora_axum::{
     AuthenticationFailure, AxumConfig, HttpAuthenticator, PresentedCredential, ReadinessProbe,
     router_with_authenticator,
 };
-use aequora_observability::NoopObserver;
+use aequora_observability::AtomicMetrics;
 use aequora_protocol::clock::SystemClock;
 use aequora_protocol::conflict::RejectConflicts;
 use aequora_protocol::{ChangeKind, OperationEnvelope, SessionMetadata};
@@ -236,18 +236,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let service = stress_service(addr).await?;
 
     let authenticator = Arc::new(BearerAuthenticator(authentication_key));
-    let observer = Arc::new(NoopObserver);
+    let observer = Arc::new(AtomicMetrics::default());
     let readiness = Arc::new(ServerReadiness);
     let config = AxumConfig::new(MAX_BODY_BYTES);
 
     let (app, lifecycle) =
-        router_with_authenticator(service, config, observer, readiness, authenticator);
+        router_with_authenticator(service, config, observer.clone(), readiness, authenticator);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Aequora Server is listening on {addr}. Ready to process client sync sessions.");
 
     aequora_axum::serve_with_lifecycle(listener, app, lifecycle, shutdown_signal()).await?;
 
+    let totals = observer.snapshot();
+    println!(
+        "admission global={} tenant={} rate={} deadline={} body_timeout={}",
+        totals.overloaded_requests,
+        totals.tenant_overloaded_requests,
+        totals.tenant_rate_limited_requests,
+        totals.timed_out_requests,
+        totals.body_read_timeouts,
+    );
     println!("Aequora Server shutdown completed cleanly.");
     Ok(())
 }
