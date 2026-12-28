@@ -32,6 +32,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction, types::Uuid};
 
 mod incident_custody;
+#[cfg(target_os = "linux")]
+pub use incident_custody::FileIncidentSurface;
 pub(crate) use incident_custody::MIGRATION_0080;
 pub use incident_custody::{PostgresFencedIncidentPreparer, PostgresIncidentCustodyProvider};
 
