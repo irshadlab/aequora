@@ -262,3 +262,9 @@ Automatic expiry on the trial writer initially prevented child creation. The ope
 **Follow-up and disposal.** The restored HTTP replay succeeded. A separate direct and pooled authority suite result on that route could not be confirmed. A later attempt to reproduce it timed out at SQL admission after 165 seconds. The management API still worked. The recovery child expired and the operator deleted the isolated trial writer. A fresh branch listing confirmed both trial branches absent and the original branch present.
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Credential rotation, writer fencing and measured load
+
+The workload stopped with matching database deltas for applied IDs, journal, audit and their applied/event join across paced, contended and unpaced offers. Two local physical switchovers also passed with a separate marker database. All three `postgres_epoch_witness` cases used dedicated temporary databases. See [Part 47](benchmarking-capacity-planning-completion.md#credential-rotation-writer-fencing-and-measured-load) and [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#credential-rotation-writer-fencing-and-measured-load). A regional writer handoff under live traffic and hosted authority retest on the recovery target remain deployment gates.
+
+[Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
