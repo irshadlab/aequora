@@ -265,3 +265,9 @@ The retention host records its own intent, performs a conditional filesystem eff
 The authority verified SQL transaction effects and replay on Neon. The lost-response test through the pooled endpoint passed before and after hosted recovery. The restore returned the exact source purge receipt fields and zero protected bytes. Physical unlink has a separate durable intent and removal record. Lookup replay protects a failed SQL acknowledgement. Snapshot erasure, replica inventories and production rollback need deployment witnesses. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts) and [Part 38](stoolap-local-persistence-completion.md#fenced-file-retention-and-supervised-hosts).
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Credential rotation, writer fencing and measured load
+
+An independent PostgreSQL read compared applied operations, events, matching version/sequence joins and audit counts after three drained workloads. Each count increased by the acknowledgement count plus one setup write. Aggregate reconciliation in the stress example supplements the existing Tx A/B/C and retry tests. The physical routing exercise and separate witness tests still require coordinated regional verification. See [Part 47](benchmarking-capacity-planning-completion.md#credential-rotation-writer-fencing-and-measured-load) and [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#credential-rotation-writer-fencing-and-measured-load).
+
+[Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
