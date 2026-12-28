@@ -91,4 +91,8 @@
     Match(pattern: "LoadCredential=approver.ed25519:/etc/aequora/worker/approver.ed25519", paths: ["deploy/systemd/aequora-worker-renewal.service"], literal: true),
     Match(pattern: "LoadCredential=approver.ed25519:/etc/aequora/collector/approver.ed25519", paths: ["deploy/systemd/aequora-collector-renewal.service"], literal: true),
     Cargo(args: ["test", "-q", "-p", "aequora", "--locked", "--offline", "--features", "postgres,stoolap,testkit", "--example", "school_erp", "approval_evidence_changes_with_route_source_identity_or_payload"]),
+    Match(pattern: "PathChanged=/etc/aequora/worker/staged/review.ready", paths: ["deploy/systemd/aequora-worker-renewal.path"], literal: true),
+    Match(pattern: "Unit=aequora-worker-renewal.service", paths: ["deploy/systemd/aequora-worker-renewal.path"], literal: true),
+    Match(pattern: "PathChanged=/etc/aequora/collector/staged/review.ready", paths: ["deploy/systemd/aequora-collector-renewal.path"], literal: true),
+    Match(pattern: "Unit=aequora-collector-renewal.service", paths: ["deploy/systemd/aequora-collector-renewal.path"], literal: true),
 ]
