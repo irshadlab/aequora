@@ -178,6 +178,20 @@ async fn host_approval_rechecks_role_route_time_and_review_before_contact() -> R
     let message = role.expected(&route, 1, 2, &[0x12; 32])?;
     assert!(message.starts_with("aequora-host-v1 task-review "));
     assert!(message.ends_with(&format!(" {}\n", "12".repeat(32))));
+    let attendance = make("attendance-review")?;
+    let page = format!(
+        "{}/--classify-attendance-journal/tenant/scope/0",
+        aequora_types::AuthorityId::new()
+    );
+    let message = attendance.expected(&page, 1, 2, &[3; 32])?;
+    assert!(message.starts_with("aequora-host-v1 attendance-review "));
+    assert_ne!(role.expected(&page, 1, 2, &[3; 32])?, message);
+    assert!(
+        attendance
+            .approve(message.as_bytes(), &page, 1, 2, [4; 32])
+            .await
+            .is_err()
+    );
     assert!(make("deployment-root").is_err());
     assert!(
         TransitSigner::new(
