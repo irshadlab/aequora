@@ -122,9 +122,9 @@ difference between framework behavior and completed integrations.
 | 9 | 42 | [Part 42](docs/sqlite-local-adapter-completion.md) | `sqlite-local-adapter, aequora-store-sqlite lib` | Windows, macOS, Android and iOS full-profile filesystem/device evidence. |
 | 9 | 43 | [Part 43](docs/configuration-secrets-runtime-policy-feature-flags-completion.md) | `configuration` | Host secret providers, runtime application of durable policy, and signed remote policy delivery. |
 | 10 | 44 | [Part 44](docs/packaging-distribution-release-engineering-completion.md) | `release` | Release signing custody, protected promotion, platform notarization and installation campaigns. |
-| 10 | 45 | [Part 45](docs/deployment-topologies-completion.md) | `deployment` | Signed replacement preflights and user-level service rotations passed. Target fleet installation and renewal remain. |
+| 10 | 45 | [Part 45](docs/deployment-topologies-completion.md) | `deployment` | Staged review units verified in a private root. Both roles passed credential checks. Production installation, fleet rotation and regional routing remain. |
 | 10 | 46 | [Part 46](docs/observability-production-telemetry-completion.md) | `observability` | Worker and collector watchdog progress observed. Production alert delivery and telemetry review remain open. |
-| 10 | 47 | [Part 47](docs/benchmarking-capacity-planning-completion.md) | `benchmarking` | Seven-minute paced load, hot keys and a short unpaced run passed with SQL readback. Release capacity and sustained soak remain. |
+| 10 | 47 | [Part 47](docs/benchmarking-capacity-planning-completion.md) | `benchmarking` | 390-second release workload passed at 95.20/s. The eight-client and unpaced trials failed retry gates. Peak qualification remains open. |
 | 11 | 48 | [Part 48](docs/testkit-verification-quality-gates-completion.md) | `verification` | Long fuzz/fault campaigns, target runners and candidate artifact evidence. |
 | 11 | 49 | [Part 49](docs/supply-chain-governance-completion.md) | `supply-chain` | Protected signing/provenance and independent reproducibility evidence. |
 | 11 | 50 | [Part 50](docs/v1-productization-ga-completion.md) | `productization` | RC milestones, upgrade and subsystem evidence, pilots, release risks and digest-bound GA decision remain open. |
@@ -458,6 +458,37 @@ The following results cover disposable infrastructure and synthetic data. Earlie
 **Repository and integration work.** The workload counts acknowledgements and conflicts separately. Safe retries can acknowledge prior effects. Check operation identities independently when certifying a deployment. Concrete deployment mappings, provider receipt adapters and integration of physical infrastructure and authority activation into a single observed cutover remain open.
 
 **Environment gates.** Authorized review of actual classifications, fleet installation and renewal, production KMS and independent retention, cross-region isolation, hosted authority retest, safe traffic reversal under real client load, and production hardware throughput and soak require target access and operator approval. See [Part 50](docs/v1-productization-ga-completion.md#credential-rotation-writer-fencing-and-measured-load).
+
+## Signed attendance pages, receipt rotation and release trials
+
+Successful runs used temporary data and local processes. Failed release profiles stay in the capacity record. Acceptance for a production tenant, provider or fleet requires the independent owner.
+
+| Qualified item | Report | Evidence |
+| --- | --- | --- |
+| 1. Attendance source mapping | [Part 14](docs/data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Bounded inventory binds the reviewed schema, role, source and route |
+| 2. Journal approval | [Part 14](docs/data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | One uncovered synthetic event previewed and published |
+| 3. Snapshot approval | [Part 14](docs/data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | One uncovered publication root reviewed and covered |
+| 4. Approval substitution | [Part 14](docs/data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Mismatched authority, role, interval, cursor, pin and stale page rejected |
+| 5. Versioned signing | [Part 15](docs/cryptographic-integrity-key-management-e2e-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | TLS signing verified under an independent approval version and a pinned public key |
+| 6. Operator review | [Part 15](docs/cryptographic-integrity-key-management-e2e-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Changed evidence and wrong reviewer role refused before signing, staged output preserved |
+| 7. Retention-key rotation | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Previous pin reconciled its immutable receipt, missing evidence refused |
+| 8. Witness separation | [Part 25](docs/diagnostics-forensics-reproducible-incident-bundles-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Old and new pin aliases rejected across storage surfaces |
+| 9. Provider refusal | [Part 15](docs/cryptographic-integrity-key-management-e2e-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Disabled signing version denied without fallback |
+| 10. Fleet installation image | [Part 45](docs/deployment-topologies-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Two release executables and four units verified in a private root |
+| 11. Worker renewal | [Part 45](docs/deployment-topologies-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Valid staged configuration, bad signature, pin mismatch and recovery exercised |
+| 12. Collector renewal | [Part 45](docs/deployment-topologies-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Same four checks for staged loopback credentials |
+| 13. Writer fence | [Part 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | New admission blocked and stale backend killed before both transitions |
+| 14. Physical replay and promotion | [Part 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Flush LSN reached before stopping the prior writer and promoting the standby |
+| 15. Return routing | [Part 16](docs/authority-failover-timeline-epochs-fork-detection-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Freshly seeded return path on timeline 3, 960 release acknowledgements per route |
+| 16. Sustained release profile | [Part 47](docs/benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | 37,196 acknowledgements over 390.709 s with zero retries |
+| 17. Conflict controls | [Part 47](docs/benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | The hot-key run passed at 5,000 basis points. A zero-budget control refused 292 conflicts |
+| 18. Burst pacing | [Part 47](docs/benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Four clients at 150 ms passed after unpaced overload |
+| 19. Durable readback | [Part 37](docs/postgresql-neon-authority-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Applied operations, events and audit counts reached 137,746 on the returned writer |
+| 20. Signed transaction admission | [Part 14](docs/data-governance-retention-erasure-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) | Journal and snapshot publication refused foreign writer identity, stale time and future time. Both gaps stayed open |
+
+**Still open in the repository and applications.** Implement review for additional deployed schemas and application-specific providers. Investigate the one storage response in the eight-client release trial and the unpaced failure with 525 transient outcomes. Neither profile met its original gate. A trial with different pacing gives a separate data point. The existing separate hosted authority replay on the restored route remains unconfirmed.
+
+**Requires deployment owners.** Sign off the actual mapping inventory. Approve live fleet changes and credential issuance. Demonstrate third-party IAM, revocation, custody, retention enforcement and restore. Combine witness-driven authorization with physical isolation, regional routing and failback under live traffic. Run a representative release soak on target-class infrastructure with agreed saturation limits, consistent offered load and independent clients. See [Part 50](docs/v1-productization-ga-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
 
 ## Implementation workflow
 
