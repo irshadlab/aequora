@@ -93,3 +93,9 @@ checks, and revocation recovery.
 The custody feature rejects HTTP, embedded credentials, unsafe origins, ambiguous key paths, duplicate credentials, unsafe pins and unexpected versions. The adapter limits connection setup to three seconds, total HTTP time to ten seconds and successful responses to 16 KiB. It disables redirects, redacts credentials, and verifies provider output strictly against pinned Ed25519 keys. `cargo xtask check security` now includes the offline custody contracts. The TLS provider cases remain explicitly enabled environmental checks. Trusted host configuration still owns endpoint selection, egress policy, independent identity and access revocation.
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+The Linux retention owner uses descriptor-relative no-follow access, owner and link checks, exact byte limits, a nonblocking directory lock and a checksummed effect record. The role has exclusive write access under trusted parents. `aliases_substitutions_and_unknown_copies_block_evidence` exercises links, extra entries and digest substitution. Both service units constrain manager notification to the primary process. Operator-controlled namespaces, authorization pins, deployed ingress and trusted receipt custody remain release gates. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#fenced-file-retention-and-supervised-hosts) and [Part 45](deployment-topologies-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-SEC001).
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
