@@ -69,4 +69,5 @@
     Match(pattern: "\"aequora-security\"", paths: ["crates/aequora-dev/src/main.rs"]),
     Cargo(args: ["run", "-q", "-p", "aequora-cli", "--locked", "--", "security", "validate", "config/security.ron"], quiet: true),
     Cargo(args: ["test", "-q", "-p", "aequora-http", "--offline", "--locked", "--features", "custody", "--lib", "custody::"]),
+    Cargo(args: ["test", "-q", "-p", "aequora", "--locked", "--offline", "--features", "postgres,axum,http-client,stoolap,testkit", "--example", "realworld_server", "task_authorization_follows_one_page_and_writer_generation"]),
 ]
