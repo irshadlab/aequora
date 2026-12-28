@@ -79,3 +79,9 @@ fabricated by this repository.
 The [unit](../deploy/systemd/aequora-review@.service) uses separate service-manager credentials for the token, pin, CA, original material and request. Three TLS-backed role trials refused altered input and existing output paths. Revoked credentials failed. Pin and approval file provisioning, renewal and access logs must be protected by an independent operator.
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+Worker and collector admission use service-manager credentials, detached host approval and the current PostgreSQL writer. Linux `Supervision` accepts the manager-supplied absolute or abstract datagram route. The host requires a positive watchdog interval and honors a supplied process identity. Preflight never starts the notification loop. The signed collector stopped on grant expiry. Surface ownership, credential rotation and renewal cadence need deployment policy. See [Part 45](deployment-topologies-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-CONFIG001). Both host binaries received fresh per-role credentials from a real systemd user manager. Renewing a request requires a reviewed credential rotation and a new preflight.
+
+[Verification and outstanding production gates](../plan.md#fenced-file-retention-and-supervised-hosts)
