@@ -1463,6 +1463,12 @@ async fn verify_custody_revision_race(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[path = "file_custody.rs"]
+mod file_custody;
+#[cfg(target_os = "linux")]
+use file_custody::FileCopies;
+
 struct RetentionProof(u32);
 #[async_trait::async_trait]
 impl aequora_authority::governance::IncidentOtherCopiesVerifier for RetentionProof {
@@ -1502,6 +1508,14 @@ async fn verify_fenced_custody_purge(
         ExternalGovernanceProgress, GovernanceWorkSpec, PostgresIncidentCustodyProvider,
         incident_bundle_purge_work,
     };
+    #[cfg(target_os = "linux")]
+    let copies = FileCopies::register(
+        admin.clone(),
+        custody_operation,
+        actor.clone(),
+        custody.object_digest,
+    )
+    .await?;
     let now = u64::try_from(
         SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)?
@@ -1552,6 +1566,9 @@ async fn verify_fenced_custody_purge(
             .await
             .is_err()
     );
+    #[cfg(target_os = "linux")]
+    let qualified = copies.remove(admin.clone(), &dispatch).await?;
+    #[cfg(not(target_os = "linux"))]
     let qualified = RetentionProof(0);
     let provider = PostgresIncidentCustodyProvider::new(admin.clone(), source.clone())
         .with_other_copies_verifier(Arc::new(qualified));
