@@ -194,58 +194,14 @@ fn read_attendance(
     Ok((postcard::from_bytes(&bytes)?, provisional))
 }
 
-/// Explicit bounded classification pass for an explicitly selected PostgreSQL tenant/scope.
-/// Credentials are read from the environment and never printed. The direct URL
-/// is used for schema migration, and the runtime URL may be the Neon pooler.
 #[cfg(feature = "postgres")]
-async fn classify_attendance(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    use aequora_store_postgres::{PostgresPoolConfig, SqlxPostgresBackend};
-    let [mode, tenant, scope, after] = args else {
-        return Err(
-            "expected classification mode, tenant UUID, scope UUID, and scan position".into(),
-        );
-    };
-    let tenant: TenantId = tenant.parse()?;
-    let scope: SyncScopeId = scope.parse()?;
-    let classifier = attendance_classifier(tenant, scope)?;
-    let journal = match mode.as_str() {
-        "--classify-attendance-journal" => Some(aequora_types::Sequence(after.parse()?)),
-        "--classify-attendance-snapshots" => None,
-        _ => return Err("unknown classification mode".into()),
-    };
-    let snapshot = if journal.is_none() && after != "start" {
-        Some(after.parse()?)
-    } else {
-        None
-    };
-    let runtime_url = std::env::var("AEQUORA_SCHOOL_RUNTIME_DATABASE_URL")?;
-    let migration_url = std::env::var("AEQUORA_SCHOOL_MIGRATION_DATABASE_URL")?;
-    let backend = match std::env::var("AEQUORA_SCHOOL_DATABASE_PROFILE")?.as_str() {
-        "postgres" => {
-            SqlxPostgresBackend::connect_with_migration_url(
-                &runtime_url,
-                &migration_url,
-                PostgresPoolConfig::new(2),
-            )
-            .await
-        }
-        "neon" => SqlxPostgresBackend::connect_neon(&runtime_url, &migration_url, 2).await,
-        _ => return Err("expected postgres or neon database profile".into()),
-    }
-    .map_err(|_| "attendance classification database connection or migration failed")?;
-    if let Some(after) = journal {
-        let position = backend
-            .classify_retained_journal_page(tenant, scope, after, 128, 128, &classifier)
-            .await?;
-        println!("journal scan position: {position:?}");
-    } else {
-        let position = backend
-            .classify_retained_snapshot_page(tenant, scope, snapshot, aequora_store_postgres::historical_classification::SnapshotClassificationPageLimits { max_snapshots: 8, max_entities: 2048, max_payload_bytes: 256 * 1024 }, &classifier)
-            .await?;
-        println!("snapshot scan position: {position:?}");
-    }
-    Ok(())
-}
+type Failure = Box<dyn std::error::Error>;
+#[cfg(feature = "postgres")]
+#[path = "support/attendance_review.rs"]
+mod attendance_review;
+#[cfg(feature = "postgres")]
+#[path = "support/registration.rs"]
+mod registration;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -253,7 +209,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let args: Vec<_> = std::env::args().skip(1).collect();
         if !args.is_empty() {
-            return classify_attendance(&args).await;
+            return attendance_review::run(&args).await;
         }
     }
     let tenant = TenantId::new();
@@ -444,6 +400,64 @@ mod classification_tests {
                 .ok_or("missing snapshot root")?,
         };
         let router = attendance_classifier(tenant, scope)?;
+        if let Some(writer) = authority {
+            use aequora_store_postgres::historical_classification::CoverageAdmission;
+            let open = CoverageAdmission {
+                writer,
+                issued_ms: 1,
+                until_ms: i64::MAX as u64,
+            };
+            let mut obsolete = open;
+            obsolete.writer.instance_id = aequora_types::AuthorityInstanceId::new();
+            let stale = CoverageAdmission {
+                until_ms: 2,
+                ..open
+            };
+            let future = CoverageAdmission {
+                issued_ms: open.until_ms - 1,
+                ..open
+            };
+            for policy in [obsolete, stale, future] {
+                assert!(
+                    backend
+                        .classify_retained_journal_event_under_approval(
+                            policy,
+                            journal_gap,
+                            128,
+                            &router
+                        )
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    backend
+                        .classify_retained_snapshot_under_approval(
+                            policy,
+                            snapshot_boundary,
+                            2048,
+                            8 * 1024 * 1024,
+                            &router
+                        )
+                        .await
+                        .is_err()
+                );
+            }
+            assert_eq!(
+                backend
+                    .scan_journal_classification_gaps(tenant, scope, Sequence(0), 128)
+                    .await?
+                    .uncovered,
+                vec![journal_gap]
+            );
+            assert_eq!(
+                backend
+                    .scan_snapshot_classification_gaps_in_scope(tenant, scope, None, 8)
+                    .await?
+                    .uncovered
+                    .len(),
+                1
+            );
+        }
         assert_eq!(
             backend
                 .classify_retained_journal_page(tenant, scope, Sequence(0), 128, 128, &router)
