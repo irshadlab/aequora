@@ -78,4 +78,8 @@
     Cargo(args: ["test", "-q", "-p", "aequora-types", "-p", "aequora-adapter-sdk", "--locked", "--offline"]),
     Cargo(args: ["run", "-q", "-p", "aequora-cli", "--locked", "--offline", "--", "doctor", "deployment", "deploy/profiles/small-production.ron"], require: ["deployment status: ready"]),
     Cargo(args: ["run", "-q", "-p", "aequora-cli", "--offline", "--bin", "aequora-registry", "--", "verify", "."]),
+    Match(pattern: "Type=notify", paths: ["deploy/systemd/aequora-worker.service", "deploy/systemd/aequora-collector.service"], literal: true),
+    Match(pattern: "NotifyAccess=main", paths: ["deploy/systemd/aequora-worker.service", "deploy/systemd/aequora-collector.service"], literal: true),
+    Match(pattern: "WatchdogSec=45", paths: ["deploy/systemd/aequora-worker.service", "deploy/systemd/aequora-collector.service"], literal: true),
+    Match(pattern: "StartLimitBurst=3", paths: ["deploy/systemd/aequora-worker.service", "deploy/systemd/aequora-collector.service"], literal: true),
 ]
