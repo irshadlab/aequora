@@ -268,3 +268,11 @@ The Linux storage owner can copy protected incident bytes and execute the exact 
 Hosted custody passed using two separately registered Linux file slots and a private PostgreSQL writer. The recovery reader compared the protected-body count and exact purge and custody fields. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts).
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Credential rotation, writer fencing and measured load
+
+[school_erp::classification_tests](../crates/aequora/examples/school_erp.rs) now submits the same serialized attendance entry through both journal and snapshot classification under foreign tenants, foreign scopes and unregistered entity types. It also checks empty, oversized and truncated input. The valid path still resolves the student entity and teacher actor. `attendance_classifies_both_subjects_and_refuses_unknown_history`, `attendance_classification_publishes_real_journal_and_snapshot_coverage` and `attendance_classification_bounded_workload` passed with an explicit local PostgreSQL URL and one test thread. The bounded case used 256 events. This is a synthetic source (AEQ-INV-GOV001–009).
+
+The live disposable `native_job_store_preserves_atomicity_dependencies_and_leases` case exercised reviewed custody, expiry and removal including the registered local file copies. The owner still needs field-level review, purpose and retention approval for actual deployments, signed inventory of all retained copies, independent backup deletion and provider audit. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#credential-rotation-writer-fencing-and-measured-load).
+
+[Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
