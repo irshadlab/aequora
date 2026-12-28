@@ -240,7 +240,7 @@ lookup without auto-resend after a missing receipt, stable-key retry, and result
 locally on PostgreSQL 18. The adapter unit test `recurring_backlog_respects_missed_policies`
 covers all four fixed-interval backlog policies and overflow rejection.
 
-Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through migration 80 (429.74 s), including direct migrations, pooled runtime and the new live-fenced preparation adapter. Hosted Stoolap 0.5.1 lost-reply HTTP pairing passed (77.71 s). The disposable hosted database was removed. Physical external-copy proof used a fixture; live separate storage and KMS/retention provider qualification remain open. Hosted PITR remains blocked by the Neon CLI `invalid_grant` management authentication failure.
+Hosted Neon `neon_fenced_incident_custody_and_purge_are_real` passed through migration 80 (429.74 s), including direct migrations, pooled runtime and the new live-fenced preparation adapter. Hosted Stoolap 0.5.1 lost-reply HTTP pairing passed (77.71 s). The disposable hosted database was removed. Physical external-copy proof used a fixture; live separate storage and KMS/retention provider qualification remain open. Management authentication blocked that attempt. The subsequent [hosted drill](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts) passed point-in-time recovery.
 
 ## December 26 shared host drain
 
@@ -267,3 +267,9 @@ See [local verification and production gates](../plan.md#december-27-signed-host
 The worker preflight accepted a detached provider signature on the reviewed integrity descriptor, authority, instance, epoch, region and validity window. The independent process refused changed input and an occupied staging file. The role-scoped token failed after revocation. The server loaded the runtime URL separately and checked writer admission. The live fixture used the job identity and descriptor from a disposable local PostgreSQL authority. See [role installation](deployment-topologies-completion.md#december-27-provider-custody-and-recovery). Deployed scans still require a real operator registry, supervisor and reviewed routing (AEQ-INV-JOB001–009).
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+The explicitly selected local PostgreSQL case `registered_worker_claims_a_reviewed_scan_and_commits_its_receipt` passed on a new loopback database. The separate process drill admitted the signed worker and drained it on SIGTERM. A Linux storage handler rejects a forged token and rechecks the held lease after the filesystem sync. Retry converged on the same proof for both registered copies. Operator renewal and supervised job assignment remain open. See the [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#fenced-file-retention-and-supervised-hosts) and [Part 45](deployment-topologies-completion.md#fenced-file-retention-and-supervised-hosts) evidence (AEQ-INV-JOB001). The follow-up user-manager drill exercised abrupt worker exit and automatic restart with a fresh PID. Preflight ran again for the replacement.
+
+[Verification and outstanding production gates](../plan.md#fenced-file-retention-and-supervised-hosts)
