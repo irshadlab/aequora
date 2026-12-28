@@ -90,3 +90,19 @@ For a manual review use `transit_review ROLE AUTHORITY/ROUTE ISSUED_MS UNTIL_MS 
 The reviewer must be isolated from both runtime roles. The qualification used live role-specific TLS signing, raw pins, three signed command admissions and a private staging file. The fleet owner must still promote each approved role, configure expirations and supply process-manager evidence.
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+The Linux hosts share [service notifications](../crates/aequora/examples/support/supervision.rs). `postgres_workers` announces readiness after signed admission, writer identity and handler validation. `postgres_collector` validates the grant and binds its loopback listener before announcing readiness. Both recheck approval time after startup work. The manager receives `READY=1` only in serving mode. The same runtime sends `WATCHDOG=1` halfway through the configured period and sends `STOPPING=1` when it begins draining. Manager loss closes admission. The signal measures runtime liveness. Claims and diagnostics retain their own authorization and provider checks.
+
+Use the paired units and binaries together. Both units set `Type=notify`, `NotifyAccess=main`, a 60-second startup deadline, a 45-second watchdog, up to three starts per 120 seconds and a 360-second stop timeout. A clean credential expiry exits successfully. The fleet owner schedules renewal and explicit restart with new reviewed inputs before expiry. Watch for admission failures, missed heartbeats and start-limit exhaustion.
+
+`systemd-analyze verify` passed for all three units using local executable paths. A private Unix datagram listener observed two signed processes with separate credentials against a disposable PostgreSQL writer. Preflight emitted no readiness event. Both processes became ready and emitted two watchdog notifications under a 400 ms test timeout. Worker SIGTERM and collector grant expiry each produced a stopping notification and exit 0. Tests also exercise the abstract socket and listener disappearance. The release requires the target system manager. Target systemd installation, credential renewal and alert delivery remain operator gates (AEQ-INV-DEPLOY001).
+
+A Linux user-level systemd manager loaded two temporary services with `LoadCredential`, startup checks, a private reviewed authority, independent synthetic role approvals, `Type=notify`, main-process notification access and a three-second watchdog. Both reached active/running and advanced their manager-owned watchdog timestamp under the same PID. Killing the disposable worker caused one restart. The manager observed a fresh PID and the replacement passed preflight again. The collector exited at approval expiry. Both temporary units were stopped and garbage collected. The qualification used debug binaries, a short restart delay and the user manager's absolute credential directory. The production templates use dynamic users, protected system paths, `%d` and a 45-second watchdog.
+
+The live PostgreSQL worker claimed a reviewed integrity scan and committed its receipt. `live_external_collector_refuses_wrong_incident_and_marks_partial_coverage` refused cross-incident access over loopback. Credential injection, keepalive, draining and restart have process evidence on one Linux host. Host-image signature, reviewer separation on fleet hardware, renewal, manager activation on boot and cross-node rollout require the target environment.
+
+The managed test database accepted traffic on the restored route only after the prior writer denied new direct and pooled sessions and the old live session failed. See [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#fenced-file-retention-and-supervised-hosts) for the test boundary.
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
