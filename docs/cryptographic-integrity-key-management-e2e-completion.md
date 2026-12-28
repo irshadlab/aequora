@@ -161,3 +161,9 @@ Host preflight and serving consumed independent, short-lived synthetic approval 
 Verified the exact custody evidence after a managed restore. The restored body was absent. Independent key inventory, snapshot retention and release provider approval remain open. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts).
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Credential rotation, writer fencing and measured load
+
+The signed service exercise rotated the detached approval keys for two temporary roles. A signature validated against the wrong generation's pin was denied. A fresh reviewed key and matching signature passed. Seven adapter tests under `aequora-http/custody` passed. Four fixture-dependent provider cases were ignored in this run. Local signing used disposable test material. Production key custody, reviewer separation, revocation, audit export, provider disaster recovery and provider control over retained key versions require independent qualification. See [Part 45](deployment-topologies-completion.md#credential-rotation-writer-fencing-and-measured-load).
+
+[Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
