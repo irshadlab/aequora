@@ -667,6 +667,43 @@ mod classification_tests {
             router.classify_in_scope(boundary, scope, &snapshot)?,
             expected
         );
+        // Identical serialized records can be present under a different tenant or scope.
+        // Neither path may infer routing from the student or teacher identifier alone.
+        let mut foreign = event;
+        foreign.boundary.tenant = TenantId::new();
+        assert!(router.classify_event(foreign, &payload).is_err());
+        let mut foreign_snapshot = boundary;
+        foreign_snapshot.tenant = foreign.boundary.tenant;
+        assert!(
+            router
+                .classify_in_scope(foreign_snapshot, scope, &snapshot)
+                .is_err()
+        );
+        assert!(
+            router
+                .classify_in_scope(boundary, SyncScopeId::new(), &snapshot)
+                .is_err()
+        );
+        let mut other_type = snapshot.clone();
+        other_type.entity.entity_type = EntityType::new(21)?;
+        assert!(
+            router
+                .classify_in_scope(boundary, scope, &other_type)
+                .is_err()
+        );
+        foreign = event;
+        foreign.entity = other_type.entity;
+        assert!(router.classify_event(foreign, &payload).is_err());
+        for invalid in [
+            Vec::new(),
+            vec![0; 129],
+            payload[..payload.len() - 1].to_vec(),
+        ] {
+            let mut corrupt = snapshot.clone();
+            corrupt.payload.clone_from(&invalid);
+            assert!(router.classify_event(event, &invalid).is_err());
+            assert!(router.classify_in_scope(boundary, scope, &corrupt).is_err());
+        }
         snapshot.tombstone = true;
         assert!(
             router
