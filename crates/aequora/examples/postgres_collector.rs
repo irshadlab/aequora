@@ -156,9 +156,9 @@ async fn main() -> Result<(), Failure> {
             approval.request();
             return Ok(());
         }
-        [arg] if arg == "--check" || arg == "--run" => {}
+        [arg] if arg == "--check" || arg == "--check-renewal" || arg == "--run" => {}
         [] => {}
-        _ => return Err("expected --request, --check or --run".into()),
+        _ => return Err("expected --request, --check-renewal, --check or --run".into()),
     }
     approval.authorize()?;
     let mut grant = grant;
@@ -182,6 +182,12 @@ async fn main() -> Result<(), Failure> {
     }
     let grant_expiry = grant.expiry;
     let app = build(&backend, grant)?;
+    if mode.first().is_some_and(|arg| arg == "--check-renewal") {
+        // The serving collector still owns this address during approval rotation.
+        approval.check_renewal(grant_expiry)?;
+        println!("Replacement collector grant verified. Listener availability checked at startup.");
+        return Ok(());
+    }
     let listener = tokio::net::TcpListener::bind(addr).await?;
     approval.remaining()?;
     let remaining = grant_expiry
