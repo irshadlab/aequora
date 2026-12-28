@@ -629,3 +629,13 @@ The December 26 verification rerun passed 28 Axum, codec and server library test
 `SignedRetentionSurface` provides external-copy evidence through the existing closed inventory. Its signed proof is strictly linked to the original governed dispatch and lease. A changed fencing token, revision, missing provider or retained copy blocks acceptance. The PostgreSQL admin executor still owns the final live effect check, conditional body removal and durable result. Lookups cannot request a second purge. The local jobs fixture and post-removal WAL recovery passed separately from the TLS receipt drill. The production operator must still attest the external provider's actual effect and all storage coverage. See [signed inventory](diagnostics-forensics-reproducible-incident-bundles-completion.md#december-27-provider-custody-and-recovery) (AEQ-INV-ADMIN001–009).
 
 [Verification and outstanding production gates](../plan.md#december-27-provider-custody-and-recovery)
+
+## Fenced file retention and supervised hosts
+
+`FileIncidentSurface::remove_fenced` runs from the storage owner's authenticated blocking executor. `validate_live_dispatch` checks authority, review, legal hold, job and exact stored attempt. The owner rechecks the lease after intent persistence and after removal. The read-only verifier cannot start a purge. The live two-surface case rejected changed fencing tokens, altered actions and governance revisions and then replayed the committed result. See [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-ADMIN001). Provider-side authorization, retained backups and key disposal require individual qualification.
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+Hosted custody passed using two separately registered Linux file slots and a private PostgreSQL writer. The recovery reader compared the protected-body count and exact purge and custody fields. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts).
+
+[Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
