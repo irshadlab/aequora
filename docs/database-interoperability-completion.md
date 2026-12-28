@@ -182,3 +182,9 @@ The PostgreSQL writer and six Stoolap 0.5.1 clients ran a 300-second local hot-k
 The PostgreSQL storage host implements the existing inventory and verifier interfaces. Its Linux file effects stay inside the PostgreSQL adapter. A real hosted writer passed the authority suite. Lost-reply replay across the Stoolap HTTP route passed on the initial drill and again on the restored child. See [Part 37](postgresql-neon-authority-completion.md#fenced-file-retention-and-supervised-hosts) and [Part 38](stoolap-local-persistence-completion.md#fenced-file-retention-and-supervised-hosts). Actual domain maps, storage policy and device endurance need operator evidence.
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Credential rotation, writer fencing and measured load
+
+The PostgreSQL workload used memory-backed Stoolap clients on loopback. All three workload profiles passed count reconciliation after drain. Target device, real mapping review and production release acceptance remain open. See [Part 14](data-governance-retention-erasure-completion.md#credential-rotation-writer-fencing-and-measured-load) and [Part 47](benchmarking-capacity-planning-completion.md#credential-rotation-writer-fencing-and-measured-load).
+
+[Qualification record and open gates](../plan.md#credential-rotation-writer-fencing-and-measured-load)
