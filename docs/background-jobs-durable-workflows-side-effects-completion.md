@@ -285,3 +285,9 @@ Worker `--check-renewal` validates its descriptor and current writer without cla
 The static worker renewal unit checks the candidate registration, runtime and reviewed descriptor without claiming a job or changing the active service. Retention retry under a draining key can only read back existing evidence under the original operation and lease. The fleet owner still controls activation, provider lease continuity and admission to the next generation. See [Part 45](deployment-topologies-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials) and [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
 
 [Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
+
+## Tenant pacing and staged approval checks
+
+The worker renewal watcher invokes only its role-specific staged check when the delivery controller updates the marker. The active job lease, job identity and receipt paths keep their original checks. The repository offers a preflight trigger. Operators own signing, promotion and active deadline monitoring. See [Part 45](deployment-topologies-completion.md#tenant-pacing-and-staged-approval-checks).
+
+[Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
