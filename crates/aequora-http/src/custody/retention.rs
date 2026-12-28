@@ -201,6 +201,7 @@ impl SignedRetentionSurface {
 
     fn endpoint(
         &self,
+        credentials: &dyn RequestHeaders,
         dispatch: &ExternalGovernanceDispatch,
     ) -> Result<(Url, http::HeaderMap), GovernanceError> {
         current(dispatch, now()?)?;
@@ -211,10 +212,42 @@ impl SignedRetentionSurface {
             write!(&mut name, "{byte:02x}").map_err(|_| DENIED)?;
         }
         let endpoint = self.base.join(&name).map_err(|_| DENIED)?;
-        let headers = self.headers.headers().map_err(|_| DENIED)?;
-        if headers.contains_key(http::header::HOST) || headers.contains_key(http::header::RANGE) {
-            return Err(DENIED);
+        let mut headers = credentials.headers().map_err(|_| DENIED)?;
+        // Credentials may supply identity, but cannot redirect a read, override
+        // create-only semantics, or turn readback into partial or cached evidence.
+        for name in [
+            http::header::HOST,
+            http::header::RANGE,
+            http::header::CONTENT_LENGTH,
+            http::header::TRANSFER_ENCODING,
+            http::header::IF_MODIFIED_SINCE,
+            http::header::IF_UNMODIFIED_SINCE,
+            http::header::IF_MATCH,
+            http::header::IF_NONE_MATCH,
+            http::header::IF_RANGE,
+            http::header::CONTENT_RANGE,
+            http::header::CONTENT_ENCODING,
+        ] {
+            if headers.contains_key(name) {
+                return Err(DENIED);
+            }
         }
+        for name in [http::header::AUTHORIZATION, http::header::COOKIE] {
+            if let Some(value) = headers.get_mut(&name) {
+                if value.is_empty() {
+                    return Err(DENIED);
+                }
+                value.set_sensitive(true);
+                if headers.get_all(name).iter().count() != 1 {
+                    return Err(DENIED);
+                }
+            }
+        }
+        headers.insert(
+            http::header::CACHE_CONTROL,
+            http::HeaderValue::from_static("no-cache, no-store"),
+        );
+        current(dispatch, now()?)?;
         Ok((endpoint, headers))
     }
 
@@ -222,7 +255,7 @@ impl SignedRetentionSurface {
         &self,
         dispatch: &ExternalGovernanceDispatch,
     ) -> Result<SignedSurfaceReceipt, GovernanceError> {
-        let (endpoint, headers) = self.endpoint(dispatch)?;
+        let (endpoint, headers) = self.endpoint(self.headers.as_ref(), dispatch)?;
         let response = self
             .client
             .get(endpoint)
@@ -251,6 +284,24 @@ impl SignedRetentionSurface {
         dispatch: &ExternalGovernanceDispatch,
         receipt: &SignedSurfaceReceipt,
     ) -> Result<IncidentSurfaceRemovalEvidence, GovernanceError> {
+        self.publish_with_writer(dispatch, receipt, self.headers.as_ref())
+            .await
+    }
+
+    /// Use a single-call create credential for PUT. GET, reconciliation and
+    /// readback always use this registration's lookup identity. Install only
+    /// lookup credentials on the authority and authorize conditional creation
+    /// at the provider independently. The writer credential is never retained.
+    ///
+    /// # Errors
+    /// Fails on invalid input, denied publication, missing readback, a changed
+    /// receipt or a lease that expires during the round trip.
+    pub async fn publish_with_writer(
+        &self,
+        dispatch: &ExternalGovernanceDispatch,
+        receipt: &SignedSurfaceReceipt,
+        writer: &dyn RequestHeaders,
+    ) -> Result<IncidentSurfaceRemovalEvidence, GovernanceError> {
         self.verify(receipt.clone(), dispatch, now()?)?;
         if receipt.key_id != self.key_id {
             // A retired issuer can only reconcile its own exact, existing statement.
@@ -260,7 +311,7 @@ impl SignedRetentionSurface {
             }
             return self.verify(stored, dispatch, now()?);
         }
-        let (url, mut headers) = self.endpoint(dispatch)?;
+        let (url, mut headers) = self.endpoint(writer, dispatch)?;
         let payload = aequora_codec::to_json(receipt).map_err(|_| DENIED)?;
         if payload.len() > 16_384 {
             return Err(DENIED);
