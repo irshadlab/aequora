@@ -98,6 +98,7 @@ impl HarnessConfig {
         let mut config = Self::defaults()?;
         let mut arguments = env::args().skip(1);
         let mut duration_seen = false;
+        let mut respect_admission = false;
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
                 "--url" => config.base_url = validate_target(&next_value(&mut arguments, "url")?)?,
@@ -108,6 +109,10 @@ impl HarnessConfig {
                         1,
                         MAX_CONCURRENCY,
                     )?;
+                }
+                "--respect-admission" => {
+                    ensure(!respect_admission, "duplicate admission profile")?;
+                    respect_admission = true;
                 }
                 "--max-in-flight" => {
                     ensure(config.max_in_flight.is_none(), "duplicate in-flight limit")?;
@@ -154,12 +159,7 @@ impl HarnessConfig {
                     )?;
                 }
                 "--tenant-exchanges-per-second" => {
-                    let limit = next_value(&mut arguments, "tenant exchanges/s")?.parse()?;
-                    ensure(
-                        config.tenant_exchange_rate.is_none() && (1..=10_000).contains(&limit),
-                        "expected one tenant exchange rate of 1–10000/s",
-                    )?;
-                    config.tenant_exchange_rate = Some(limit);
+                    config.set_exchange_rate(&next_value(&mut arguments, "tenant exchanges/s")?)?;
                 }
                 "--interval-ms" => {
                     let interval =
@@ -189,15 +189,40 @@ impl HarnessConfig {
                 _ => return Err(invalid_input("unknown stress-harness argument")),
             }
         }
-        ensure(
-            config.qualification.is_none() || !config.skip_functional,
-            "qualification requires functional verification",
-        )?;
+        if respect_admission {
+            config.apply_admission_profile()?;
+        }
         config.validate_soak()?;
         Ok(config)
     }
 
+    fn set_exchange_rate(&mut self, value: &str) -> Result<(), DynError> {
+        let limit = value.parse()?;
+        ensure(
+            self.tenant_exchange_rate.is_none() && (1..=10_000).contains(&limit),
+            "expected one tenant exchange rate of 1–10000/s",
+        )?;
+        self.tenant_exchange_rate = Some(limit);
+        Ok(())
+    }
+
+    fn apply_admission_profile(&mut self) -> Result<(), DynError> {
+        ensure(
+            self.tenant_exchange_rate.is_none() && self.max_in_flight.is_none(),
+            "use either --respect-admission or explicit rate and concurrency controls",
+        )?;
+        // Reserve 1/8 of the listener's default 64 requests/s for other tenant work.
+        // The separate adversarial device has its own synthetic tenant.
+        self.tenant_exchange_rate = Some(56);
+        self.max_in_flight = Some(2.min(self.concurrency));
+        Ok(())
+    }
+
     fn validate_soak(&self) -> Result<(), DynError> {
+        ensure(
+            self.qualification.is_none() || !self.skip_functional,
+            "qualification requires functional verification",
+        )?;
         ensure(
             self.max_in_flight
                 .is_none_or(|n| (1..=self.concurrency).contains(&n)),
@@ -755,30 +780,32 @@ struct WorkerPopulation {
 // Do not spend missed slots after a slow response. All devices on this tenant
 // share a single schedule, including retries and final drains.
 struct TenantPacer {
-    next: Mutex<Instant>,
-    spacing: Duration,
+    budget: Mutex<aequora_axum::TenantExchangeBudget>,
 }
 
 impl TenantPacer {
-    fn new(rate: u32, start: Instant) -> Self {
-        Self {
-            next: Mutex::new(start),
-            spacing: Duration::from_nanos(1_000_000_000_u64.div_ceil(u64::from(rate))),
-        }
+    fn new(rate: u32, start: Instant) -> Option<Self> {
+        Some(Self {
+            budget: Mutex::new(aequora_axum::TenantExchangeBudget::new(rate, start)?),
+        })
     }
 
     async fn admit(&self, stop: Option<Instant>) -> bool {
-        let mut next = self.next.lock().await;
-        if stop.is_some_and(|end| *next >= end) {
-            return false;
+        let mut budget = self.budget.lock().await;
+        loop {
+            let now = Instant::now();
+            if stop.is_some_and(|end| now >= end) {
+                return false;
+            }
+            let Err(wait) = budget.try_admit(now) else {
+                return true;
+            };
+            let next = now + wait;
+            if stop.is_some_and(|end| next >= end) {
+                return false;
+            }
+            tokio::time::sleep_until(next.into()).await;
         }
-        tokio::time::sleep_until((*next).into()).await;
-        let now = Instant::now();
-        if stop.is_some_and(|end| now >= end) {
-            return false;
-        }
-        *next = now + self.spacing;
-        true
     }
 }
 
@@ -790,13 +817,17 @@ struct TenantAdmission {
 }
 
 impl TenantAdmission {
-    fn new(config: &HarnessConfig, start: Instant) -> Self {
-        Self {
+    fn new(config: &HarnessConfig, start: Instant) -> Result<Self, DynError> {
+        let pacer = config
+            .tenant_exchange_rate
+            .map(|rate| {
+                TenantPacer::new(rate, start).ok_or_else(|| invalid_input("invalid tenant budget"))
+            })
+            .transpose()?;
+        Ok(Self {
             slots: Semaphore::new(config.max_in_flight.unwrap_or(config.concurrency)),
-            pacer: config
-                .tenant_exchange_rate
-                .map(|rate| TenantPacer::new(rate, start)),
-        }
+            pacer,
+        })
     }
 
     async fn acquire(&self, end: Option<Instant>) -> Option<SemaphorePermit<'_>> {
@@ -1028,7 +1059,7 @@ async fn run_stress(
         entity_type: EntityType::new(TASK_ENTITY_TYPE)?,
     };
     let shared = WorkerShared {
-        admission: Arc::new(TenantAdmission::new(config, started)),
+        admission: Arc::new(TenantAdmission::new(config, started)?),
         population,
         stop_time,
         hot_keys,
@@ -1289,13 +1320,35 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn admission_profile_does_not_override_explicit_limits() -> Result<(), DynError> {
+        let mut config = HarnessConfig::defaults()?;
+        assert_eq!(config.max_in_flight, None);
+        assert_eq!(config.tenant_exchange_rate, None);
+        config.concurrency = 1;
+        config.apply_admission_profile()?;
+        assert_eq!(
+            (config.tenant_exchange_rate, config.max_in_flight),
+            (Some(56), Some(1))
+        );
+        assert!(config.apply_admission_profile().is_err());
+        config.max_in_flight = None;
+        assert!(config.apply_admission_profile().is_err());
+        config.tenant_exchange_rate = None;
+        config.max_in_flight = Some(1);
+        assert!(config.apply_admission_profile().is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn outstanding_work_is_bounded_before_pacing_and_drain_has_no_offer_deadline()
     -> Result<(), DynError> {
         let mut config = HarnessConfig::defaults()?;
         config.max_in_flight = Some(1);
         config.tenant_exchange_rate = Some(1000);
-        let admission = TenantAdmission::new(&config, Instant::now());
+        let admission = TenantAdmission::new(&config, Instant::now())?;
+        config.tenant_exchange_rate = Some(0);
+        assert!(TenantAdmission::new(&config, Instant::now()).is_err());
         let held = admission.acquire(None).await.ok_or("first exchange")?;
         let deadline = Instant::now() + Duration::from_millis(10);
         assert!(admission.acquire(Some(deadline)).await.is_none());
@@ -1312,13 +1365,24 @@ mod tests {
     #[tokio::test]
     async fn tenant_pacing_has_one_shared_deadline_and_no_backlog_burst() {
         let now = Instant::now();
-        let pacer = Arc::new(TenantPacer::new(3, now));
-        assert_eq!(pacer.spacing.as_nanos(), 333_333_334);
+        let pacer = Arc::new(TenantPacer::new(3, now).unwrap_or_else(|| panic!("valid rate")));
         assert!(pacer.admit(None).await);
-        let reserved = *pacer.next.lock().await;
-        assert!(reserved >= now + pacer.spacing);
-        assert!(!pacer.clone().admit(Some(reserved)).await);
-        assert_eq!(reserved, *pacer.next.lock().await);
+        assert!(
+            !pacer
+                .clone()
+                .admit(Some(now + Duration::from_millis(50)))
+                .await
+        );
+        let mut budget = aequora_axum::TenantExchangeBudget::new(3, now)
+            .unwrap_or_else(|| panic!("valid budget"));
+        assert!(budget.try_admit(now).is_ok());
+        assert_eq!(
+            budget.try_admit(now),
+            Err(Duration::from_nanos(333_333_334))
+        );
+        let late = now + Duration::from_secs(3);
+        assert!(budget.try_admit(late).is_ok());
+        assert!(budget.try_admit(late).is_err());
     }
 
     #[tokio::test]
