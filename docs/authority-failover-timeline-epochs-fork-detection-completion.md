@@ -206,3 +206,11 @@ Three live `postgres_epoch_witness` tests used a new PostgreSQL cluster for the 
 For production, the control-plane owner must capture the same operation, tenant authority, writer generation and receipt digests at the independent witness, hardware isolation point and actual traffic controller. Confirm that the old writer stays fenced through restart and the return path uses the last accepted timeline. Regional traffic and provider failure evidence still require a monitored change window (AEQ-INV-AUTH001–009).
 
 [Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
+
+## Managed credentials and bounded load
+
+The [PostgreSQL epoch witness suite](../crates/aequora-store-postgres/tests/postgres_epoch_witness.rs) passed all three cases using explicit `AEQUORA_TEST_POSTGRES_WITNESS_URL` and `AEQUORA_TEST_POSTGRES_RECOVERY_URL` settings on separate local PostgreSQL processes. `witnessed_restore_keeps_the_database_fence_through_tx_b` exercises writer fencing, retry identity and the authority lock. Its promotion provider is simulated.
+
+For a separate physical read check, the recovery node seeded a standby. Reconciliation compared authority and instance identity, epoch and operation, event and audit counts. The writer was stopped before the read route changed. Restoration of the original route followed standby shutdown. The trial retained a single writable authority throughout. Production infrastructure still needs authenticated physical fence and switch receipts bound to the exact operation, an independent witness and a validated recovery time. See [Part 17](multi-region-read-single-writer-global-completion.md#managed-credentials-and-bounded-load).
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
