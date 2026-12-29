@@ -19,7 +19,7 @@ application's domain-specific merge policy or a production deployment acceptance
 | Adapter contract | `OutboxStore` exposes bounded compaction and rebase hooks; `AdapterCapabilities::QUEUE_OPTIMIZATION` and `TransactionGuarantees::QUEUE_REWRITE` advertise support. Default methods are conservative no-ops for source-compatible custom adapters. |
 | Client/configuration | The client builder can opt into a registry and bounded pass before batch construction. `OutboxOptimizationConfig` supplies validated pressure thresholds and maximum pass size without coupling policy to a database engine. |
 | Diagnostics | `aequora queue status`, `verify`, `compact`, and `explain` operate on bounded RON artifacts; compact is a dry run. Observability reports duration, rows removed, bytes saved, rebase successes/conflicts, and failures without payloads. |
-| Invariants | The registry includes `OQ-001` through `OQ-006`: semantic equivalence, delivered-payload immutability, dependency safety, intent preservation, rebase identity, and sensitive-operation safety. |
+| Invariants | The registry includes [AEQ-INV-OQ001 through AEQ-INV-OQ006](../crates/aequora-types/src/invariants/mod.rs#L1339): semantic equivalence, delivered-payload immutability, dependency safety, intent preservation, rebase identity, and sensitive-operation safety. |
 
 ## Verification evidence
 
