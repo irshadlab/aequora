@@ -143,9 +143,7 @@ async fn main() -> Result<(), Failure> {
     let mut tls = Client::builder().no_proxy();
     if let Some(ca) = review.ca {
         let pem = bounded(ca, 65_536)?;
-        tls = tls
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(reqwest::Certificate::from_pem(&pem)?);
+        tls = tls.tls_certs_only([reqwest::Certificate::from_pem(&pem)?]);
     }
     let provider = TransitApprover::new(
         tls,
