@@ -8,9 +8,9 @@ description = "Topology-neutral deployment descriptors, readiness, routing, and 
 repository.workspace = true
 
 [dependencies]
-aequora-config = { version = "0.1.1", path = "../aequora-config" }
-aequora-security = { version = "0.1.1", path = "../aequora-security" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
+aequora-config = { version = "0.2.0", path = "../aequora-config" }
+aequora-security = { version = "0.2.0", path = "../aequora-security" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
 ron.workspace = true
 semver.workspace = true
 serde.workspace = true
