@@ -2097,6 +2097,31 @@ mod tests {
     }
 
     #[test]
+    fn legacy_verify_reads_cutover_evidence_without_mutation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = fixture_dir();
+        let file = dir.path().join("cutover.ron");
+        let path = file.to_str().ok_or("test path must be UTF-8")?;
+        for (boundary, complete) in [("Passed", true), ("Failed", false)] {
+            let evidence = format!(
+                "(writers_fenced:Passed,final_boundary_applied:{boundary},count_checks:Passed,\
+                 referential_checks:Passed,domain_invariants:Passed,canonical_digest:Passed)"
+            );
+            std::fs::write(&file, &evidence)?;
+            let output = command(args(&["legacy", "verify", path]))?;
+            assert_eq!(
+                output,
+                format!("legacy verify: complete={complete} writes=0")
+            );
+            assert_eq!(std::fs::read_to_string(&file)?, evidence);
+        }
+        std::fs::write(&file, "(writers_fenced:Passed)")?;
+        assert!(command(args(&["legacy", "verify", path])).is_err());
+        assert!(command(args(&["legacy", "verify"])).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn doctor_verifies_built_in_pair_without_secrets() {
         let output = command(args(&["doctor", "adapters"]))
             .unwrap_or_else(|error| panic!("doctor failed: {error}"));
