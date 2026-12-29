@@ -27,4 +27,6 @@ SQLite and Stoolap remain adapters rather than architectural dependencies. Part 
 
 ## Verification
 
+The [specification](../sys-arch/33-cross-platform-local-storage-mobile-desktop-architecture.md) defines 10 contracts. The [invariant registry](../crates/aequora-types/src/invariants/mod.rs) binds [AEQ-INV-STORAGE001 through AEQ-INV-STORAGE010](../crates/aequora-types/src/invariants/mod.rs#L1574) to the focused gate below. The repository checks registration and conformance. Device and filesystem behavior still needs target-host evidence.
+
 The focused gate is `cargo xtask check local-storage`. It checks required artifacts, all ten invariant/profile integrations, neutral dependency manifests, focused crate tests, and testkit integration contracts. Repository-wide formatting, Clippy, tests, Rustdoc, Guppy direction, database neutrality, registry generation, and diff checks are recorded in the final task handoff after execution.
