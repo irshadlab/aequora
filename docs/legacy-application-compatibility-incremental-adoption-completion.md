@@ -35,3 +35,11 @@ database-neutrality matrix, all-target/all-feature workspace check, strict Clipp
 all-feature workspace tests, and warning-denied Rustdoc pass. The workspace tests were rerun with
 loopback permission after the sandbox correctly blocked the HTTP transport contract. The retrieval
 index was refreshed after verification.
+
+## Managed credentials and bounded load
+
+The [Part 26 gate](../architecture/checks/legacy.ron) now checks the public `legacy` spelling in `CommandName`, the typed dispatch to `legacy_command` and the presence of a behavioral test. The previous check still expected the retired string-parser match arm. The test [legacy_verify_reads_cutover_evidence_without_mutation](../crates/aequora-cli/src/lib.rs) calls the real parser and executor through the test entry point. A failed final boundary yields `complete=false`. All six passing checks yield `complete=true`. Both responses report `writes=0` and the input bytes are unchanged. A missing file argument or incomplete record is refused.
+
+**Evidence.** `cargo xtask check legacy` passed, along with all seven `legacy_adoption_contracts` tests and the 31 CLI library tests. These cover the typed verification route supporting `AEQ-INV-LEG001` through `LEG009` alongside the existing contracts. Application owners still need to provide real change capture, writer fencing, approved routes, shadow comparisons and an observed cutover.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
