@@ -1,5 +1,7 @@
 //! Single-role PostgreSQL maintenance process for a reviewed integrity scan descriptor.
 //! Register the exact same descriptor on the operator API and on this worker.
+#[path = "support/managed.rs"]
+mod managed;
 #[path = "support/registration.rs"]
 mod registration;
 #[path = "support/supervision.rs"]
@@ -152,11 +154,15 @@ async fn main() -> Result<(), Failure> {
         std::io::stdout().write_all(&postcard::to_stdvec(&descriptor()?)?)?;
         return Ok(());
     }
-    let [mode, descriptor_path, ids @ ..] = args.as_slice() else {
-        return Err(
-            "expected --request, --check-renewal, --check or --run and a reviewed descriptor file"
-                .into(),
-        );
+    let settings = managed::Settings::load(&["AUTHORITY", "INSTANCE", "EPOCH", "REGION"])?;
+    let (mode, descriptor_path, ids) = match (settings.as_ref(), args.as_slice()) {
+        (Some(settings), [mode]) => (
+            mode,
+            settings.path("scan.postcard"),
+            settings.route.as_slice(),
+        ),
+        (None, [mode, path, ids @ ..]) => (mode, std::path::PathBuf::from(path), ids),
+        _ => return Err("expected mode and the deployment's reviewed worker inputs".into()),
     };
     if !matches!(
         mode.as_str(),
@@ -165,7 +171,7 @@ async fn main() -> Result<(), Failure> {
         return Err("unknown maintenance command".into());
     }
     let identity = Identity::parse(ids)?;
-    if identity.authority != registration::target_authority()? {
+    if identity.authority != managed::authority(settings.as_ref())? {
         return Err("unexpected deployment authority".into());
     }
     let mut bytes = Vec::new();
@@ -173,13 +179,17 @@ async fn main() -> Result<(), Failure> {
         .take(16385)
         .read_to_end(&mut bytes)?;
     let descriptor = reviewed_descriptor(&bytes)?;
-    let approval =
-        registration::Registration::for_authority("integrity-worker", &ids.join("/"), &bytes)?;
+    let approval = managed::approval(
+        settings.as_ref(),
+        "integrity-worker",
+        &ids.join("/"),
+        &bytes,
+    )?;
     if mode == "--request" {
         approval.request();
         return Ok(());
     }
-    approval.authorize()?;
+    managed::authorize(settings.as_ref(), &approval)?;
     let host = deployment(
         &registration::runtime_url("AEQUORA_WORKER_RUNTIME_URL")?,
         identity,
