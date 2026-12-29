@@ -98,7 +98,6 @@ use thiserror::Error;
 
 /// Parses process arguments, executes one typed command, renders its result, and returns a stable
 /// exit category.
-#[must_use]
 pub fn run_main() -> ExitCode {
     let raw_arguments = env::args_os().collect::<Vec<_>>();
     let parsed = match CliRequest::parse_os(raw_arguments.iter().cloned()) {
