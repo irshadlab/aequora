@@ -11,15 +11,15 @@ repository.workspace = true
 custody = ["dep:aequora-security", "dep:base64", "dep:ed25519-dalek"]
 
 [dependencies]
-aequora-security = { version = "0.1.1", path = "../aequora-security", features = ["crypto"], optional = true }
+aequora-security = { version = "0.2.0", path = "../aequora-security", features = ["crypto"], optional = true }
 base64 = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true, optional = true }
-aequora-diagnostics = { version = "0.1.1", path = "../aequora-diagnostics" }
-aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-codec = { version = "0.1.1", path = "../aequora-codec", features = ["zstd", "json"] }
-aequora-observability = { version = "0.1.1", path = "../aequora-observability" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
+aequora-diagnostics = { version = "0.2.0", path = "../aequora-diagnostics" }
+aequora-authority = { version = "0.2.0", path = "../aequora-authority" }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-codec = { version = "0.2.0", path = "../aequora-codec", features = ["zstd", "json"] }
+aequora-observability = { version = "0.2.0", path = "../aequora-observability" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
 async-trait.workspace = true
 http.workspace = true
 reqwest.workspace = true
@@ -32,9 +32,9 @@ required-features = ["custody"]
 
 [dev-dependencies]
 blake3.workspace = true
-aequora-axum = { version = "0.1.1", path = "../aequora-axum" }
-aequora-server = { version = "0.1.1", path = "../aequora-server" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
+aequora-axum = { version = "0.2.0", path = "../aequora-axum" }
+aequora-server = { version = "0.2.0", path = "../aequora-server" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
 axum.workspace = true
 tokio.workspace = true
 
