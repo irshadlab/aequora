@@ -15,7 +15,8 @@ use aequora_types::{
     NodeId, OperationId, ProtocolVersion, RequestId, SchemaVersion, Sequence, SessionId,
     SyncScopeId, TenantId,
 };
-use criterion::{BatchSize, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use std::hint::black_box;
 
 fn session() -> SessionMetadata {
     SessionMetadata {
