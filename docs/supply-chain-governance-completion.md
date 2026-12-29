@@ -42,6 +42,40 @@ transitive versions.
 | Secrecy in `aequora-config`. [Upstream](https://github.com/iqlusioninc/crates/tree/main/secrecy) | Reuses Zeroize. Serde integration stays disabled and there is no build script or native dependency. | Check redacted debug output, explicit value access, zeroizing ownership, and the existing configuration precedence and validation. |
 | `spdx-rs` and `spdx-expression` in `xtask`. [Upstream SPDX model](https://github.com/doubleopen-project/spdx-rs), [upstream license expression parser](https://github.com/doubleopen-project/spdx-expression) | Adds Rust parser and derive dependencies. Cargo metadata remains the graph source. CycloneDX's `time` dependency requires Rust 1.88 for the patched versions, so the existing SPDX 2.3 format uses a library compatible with the workspace baseline. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0009.html) | Round-trip the SPDX document and verify package relationships, format version, artifact checksum, lockfile binding, and release notes generation. |
 
+### December 29, 2026 stable dependency review
+
+The workspace and fuzz locks resolve crates.io packages by checksum. The owners and replacement
+interfaces in [policy.ron](../supply-chain/policy.ron) apply to these updates. SmallVec 2 requires
+Rust 1.100. The protocol uses its const-generic inline capacity of four operation IDs.
+
+Keep both lockfiles on wasm-bindgen 0.2.128 and js-sys 0.3.105. The root also resolves
+web-sys 0.3.105 and wasm-bindgen-futures 0.4.78. Later releases add target-specific Tokio
+dependencies that cross the protocol, security, diagnostics and authority boundaries in the
+all-platform Guppy graph. Recheck these paths with `cargo run -p aequora-dev --locked -- check`
+when refreshing the WebAssembly packages.
+
+| Owner and capability | Registry package licenses and build impact | Required verification |
+|---|---|---|
+| Storage, local transactions and recovery | Stoolap 0.5.2 (Apache-2.0) retains the parallel engine and host build script and uses lz4rip 0.12.23 (MIT, Rust, no build script). Rusqlite 0.43.0 (MIT) builds bundled SQLite 3.54.1 through libsqlite3-sys 0.40.0 (MIT, native C). SQLx 0.9.1 (MIT OR Apache-2.0) requires libsqlite3-sys below 0.41, excluding rusqlite 0.44.0. The local adapters are interchangeable behind LocalStore. | Reopen old stores, replay pending operations, verify rollback, fencing, backup and restore, and exercise SQLite WAL readers. |
+| Storage, PostgreSQL authority | SQLx 0.9.1 retains PostgreSQL, UUID and Tokio support behind AuthoritativeStore. The Rustls transport uses AWS-LC with the HTTP and QUIC adapters. | Migrations, transaction isolation, idempotency, feed cursors, certificate validation and live PostgreSQL recovery. |
+| Transport, HTTP and QUIC | Reqwest 0.13.6 and Quinn 0.11.12 (MIT OR Apache-2.0) use Rustls behind SyncTransport. Reqwest introduces the platform certificate verifier and aws-lc-rs. Both aws-lc-rs 1.20.0 and aws-lc-sys 0.48.0 run build scripts. The native build requires a C toolchain and may use CMake. The security team owns the provider replacement in the risk register. | Verify custom roots, rejection of untrusted peers, HTTP retries and QUIC interoperability on each target. |
+| Security, key derivation, authenticated encryption and signatures | Argon2 0.6 and ChaCha20Poly1305 0.11 (MIT OR Apache-2.0), Ed25519-Dalek 3 (BSD-3-Clause), and SHA-2 0.11 (MIT OR Apache-2.0) update RustCrypto traits and array types. The direct crates have no build scripts. The existing provider and release digest boundaries own replacement. | Known answers, signature rejection, nonce and AAD handling, encrypted export round trips and release digests. |
+| Protocol, serialization and compression | Postcard 1.2 (MIT OR Apache-2.0) and SmallVec 2 (MIT) retain Serde support. Zstd 0.14.6 (BSD-3-Clause) uses zstd-sys 2.2.1 (BSD-3-Clause AND BSD-2-Clause) to build native Zstandard 1.6.0. Replacement goes through the versioned codec. | Golden bytes, bounded decoding, compression limits and locked fuzz builds. |
+| Platform and tools, execution and dependency boundaries | Tokio 1.55.1 (MIT) updates the runtime and macro graph. Guppy 0.19.3 and Syn 3 (both MIT OR Apache-2.0) update metadata and compile-time syntax handling in the graph checker and derive macros. The host runtime, graph reader and macro parser isolate these dependencies. | Async operation tests, generated types, database neutrality and workspace boundaries. |
+
+The security team retains BLAKE3 1.8.9's native SIMD build for domain-separated hashes.
+The manifest adds an Apache-2.0 WITH LLVM-exception option alongside the approved CC0-1.0
+and Apache-2.0 choices. Verify digest fixtures across scalar and accelerated targets. Getrandom
+0.4.4 (MIT OR Apache-2.0, platform build script) and Zeroize 1.9.2 (Apache-2.0 OR MIT, derive
+macro) stay behind the randomness and secret-provider boundaries. The Ed25519 provider resolves
+Curve25519-Dalek 5.1.1 (BSD-3-Clause) and its backend selection build script in both locks.
+Exercise platform entropy and secret lifetimes. Serde 1.0.230 (MIT OR Apache-2.0) keeps its build script and derive
+macro behind the protocol's versioned format. Verify wire fixtures and bounded decoding.
+
+The crates.io manifests declare `ISC AND (Apache-2.0 OR ISC)` for aws-lc-rs and
+`ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)`
+for aws-lc-sys. The bundled source and assembly belong to the security team's native build review.
+
 ## Registered evidence
 
 AEQ-INV-SUPPLY001 through AEQ-INV-SUPPLY010 are registered in aequora_types::invariants and the durable
@@ -97,7 +131,7 @@ on hold. The root lockfile also retains the unmaintained Chrono warning through 
 ([`RUSTSEC-2026-0543`](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)). The fuzz lockfile
 passed the same audit.
 
-Repository-wide acceptance additionally uses formatting, strict Clippy, Rust 1.88 MSRV, warning-
+Repository-wide acceptance additionally uses formatting, strict Clippy, Rust 1.100 MSRV, warning-
 denied Rustdoc, workspace tests, Guppy workspace policy, database-neutrality profiles, registry
 verification, and git diff checks.
 
