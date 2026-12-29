@@ -321,6 +321,18 @@ fn provider_credentials_cannot_substitute_method_preconditions_or_request_ranges
         header::CONTENT_LENGTH,
         header::CONTENT_RANGE,
         header::CONTENT_ENCODING,
+        header::CONNECTION,
+        header::UPGRADE,
+        header::TRAILER,
+        header::PROXY_AUTHORIZATION,
+        header::FORWARDED,
+        header::HeaderName::from_static("x-http-method-override"),
+        header::HeaderName::from_static("x-method-override"),
+        header::HeaderName::from_static("x-http-method"),
+        header::HeaderName::from_static("x-forwarded-host"),
+        header::HeaderName::from_static("x-forwarded-proto"),
+        header::HeaderName::from_static("x-original-url"),
+        header::HeaderName::from_static("x-rewrite-url"),
     ] {
         let mut values = HeaderMap::new();
         values.insert(name, HeaderValue::from_static("override"));
