@@ -6,14 +6,11 @@ After=network-online.target
 Type=oneshot
 TimeoutStartSec=60
 DynamicUser=yes
-EnvironmentFile=/etc/aequora/collector/staged/registration.env
+LoadCredential=registration.env:/etc/aequora/collector/staged/registration.env
 LoadCredential=runtime-url:/etc/aequora/collector/staged/runtime-url
 LoadCredential=approver.ed25519:/etc/aequora/collector/approver.ed25519
 LoadCredential=approval.sig:/etc/aequora/collector/staged/approval.sig
 LoadCredential=grant:/etc/aequora/collector/staged/grant
-Environment=AEQUORA_APPROVER_KEY_FILE=%d/approver.ed25519
-Environment=AEQUORA_APPROVAL_FILE=%d/approval.sig
-Environment=AEQUORA_COLLECTOR_GRANT_FILE=%d/grant
 ExecStart=/usr/libexec/aequora/postgres_collector --check-renewal
 NoNewPrivileges=yes
 ProtectSystem=strict
