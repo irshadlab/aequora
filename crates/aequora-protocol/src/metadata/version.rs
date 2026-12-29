@@ -32,10 +32,14 @@ macro_rules! uuid_id {
     };
 }
 
-uuid_id!(/// Stable identity of one local or authority metadata store.
-    StoreId);
-uuid_id!(/// Stable identity of one local coordinator process instance.
-    ProcessInstanceId);
+uuid_id!(
+    /// Stable identity of one local or authority metadata store.
+    StoreId
+);
+uuid_id!(
+    /// Stable identity of one local coordinator process instance.
+    ProcessInstanceId
+);
 
 /// Internal Aequora persistence schema version, independent of domain and wire schemas.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -153,10 +157,14 @@ macro_rules! monotonic_u64 {
     };
 }
 
-monotonic_u64!(/// Version of server-owned rules for one synchronization scope.
-    ScopeVersion);
-monotonic_u64!(/// Incompatible generation of one synchronization scope.
-    ScopeGeneration);
+monotonic_u64!(
+    /// Version of server-owned rules for one synchronization scope.
+    ScopeVersion
+);
+monotonic_u64!(
+    /// Incompatible generation of one synchronization scope.
+    ScopeGeneration
+);
 
 /// Version of the projection schema represented by scope and cursor metadata.
 #[derive(
