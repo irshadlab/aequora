@@ -298,7 +298,8 @@ fn prepare_local_database(
     scope: SyncScopeId,
     payload: &[u8],
 ) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))?;
+    // The live suite can run on a different host from the Cargo build.
+    let directory = tempfile::tempdir()?;
     let backend = StoolapDatabase::open(&local_dsn(&directory))?;
     backend.transact_local_mutation(operation, |transaction| {
         transaction
