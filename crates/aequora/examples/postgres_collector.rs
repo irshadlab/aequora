@@ -1,5 +1,7 @@
 //! Short-lived single-incident metadata collector. Mount only behind an authenticated
 //! private TLS proxy. The grant file is provisioned out of band by the approving host.
+#[path = "support/managed.rs"]
+mod managed;
 #[path = "support/registration.rs"]
 mod registration;
 #[path = "support/supervision.rs"]
@@ -139,17 +141,28 @@ fn build(
 }
 #[tokio::main]
 async fn main() -> Result<(), Failure> {
-    let addr: SocketAddr = env::var("AEQUORA_COLLECTOR_LOOPBACK")?.parse()?;
+    let settings = managed::Settings::load(&["AEQUORA_COLLECTOR_LOOPBACK"])?;
+    let (addr, grant_path): (SocketAddr, std::path::PathBuf) = match &settings {
+        Some(settings) => (settings.route[0].parse()?, settings.path("grant")),
+        None => (
+            env::var("AEQUORA_COLLECTOR_LOOPBACK")?.parse()?,
+            env::var("AEQUORA_COLLECTOR_GRANT_FILE")?.into(),
+        ),
+    };
     if !addr.ip().is_loopback() || addr.port() == 0 {
         return Err("explicit loopback listener required".into());
     }
     let mut line = String::new();
-    std::fs::File::open(env::var("AEQUORA_COLLECTOR_GRANT_FILE")?)?
+    std::fs::File::open(grant_path)?
         .take(513)
         .read_to_string(&mut line)?;
     let grant = ApprovedCollection::load(&line, unix_ms()?)?;
-    let approval =
-        registration::Registration::for_authority("collector", &addr.to_string(), line.as_bytes())?;
+    let approval = managed::approval(
+        settings.as_ref(),
+        "collector",
+        &addr.to_string(),
+        line.as_bytes(),
+    )?;
     let mode = env::args().skip(1).collect::<Vec<_>>();
     match mode.as_slice() {
         [arg] if arg == "--request" => {
@@ -160,7 +173,7 @@ async fn main() -> Result<(), Failure> {
         [] => {}
         _ => return Err("expected --request, --check-renewal, --check or --run".into()),
     }
-    approval.authorize()?;
+    managed::authorize(settings.as_ref(), &approval)?;
     let mut grant = grant;
     grant.expiry = grant.expiry.min(approval.until);
     let backend = SqlxPostgresBackend::open_existing_runtime(
@@ -169,7 +182,7 @@ async fn main() -> Result<(), Failure> {
     )
     .await
     .map_err(|_| "collector runtime database unavailable")?;
-    let expected = registration::target_authority()?;
+    let expected = managed::authority(settings.as_ref())?;
     let authority = backend
         .load_authority_state()
         .await?
