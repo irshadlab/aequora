@@ -282,3 +282,32 @@ Local physical replication, replay and release traffic succeeded twice. The old 
 An independent loopback PostgreSQL witness and a separate candidate database completed the three live epoch tests. Durable traffic receipt count was three. The timed workload reruns used the local disposable PostgreSQL server. Confirmed applications, journal events, audit entries and operation/event joins matched at 250,311 rows before shutdown. This includes setup and one interrupted workload. Hosted endpoint qualification and provider-run recovery still require deployment evidence. See [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#tenant-pacing-and-staged-approval-checks) and [Part 47](benchmarking-capacity-planning-completion.md#tenant-pacing-and-staged-approval-checks).
 
 [Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
+
+## Managed credentials and bounded load
+
+The release tests used the PostgreSQL writer on a private port. For the ten-minute two-slot trial an independent connection read the four counters in a single statement. Applied operations, sync events, audit records and a join on tenant, scope, operation ID, sequence and entity version all moved from 1 to 91,290. The increase covers 91,288 measured operations and one functional check. The final client validation on another database reached 10,783 on every count. See [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load) for the workload and [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#managed-credentials-and-bounded-load) for witness tests.
+
+**Cold reconciliation.** The second ten-minute run used an independently initialized PostgreSQL writer. The four counts were 1 before admission and 101,522 after drain, including one setup operation and one functional probe. Following a clean shutdown, the same disposable data directory reopened with TCP disabled and read-only transactions by default. The three-way join below returned the same total. For the measured tenant, all 101,520 operation IDs and sequence numbers were distinct. The durable history ran from 1 through 101,520, matching the stored scope head. The audit identified twelve distinct devices with 8,456 to 8,464 operations per device, mean 8,460. The two one-operation scopes also matched their heads. The drill verifies clean local restart. Physical loss, corruption and point-in-time recovery have separate acceptance procedures.
+
+Use an isolated synthetic authority with untrimmed history. In PostgreSQL run this query after shutdown and read-only restart. Compare the grouped result to the independently measured counts. A join alone can omit unmatched rows.
+
+```sql
+WITH checked AS (
+    SELECT e.tenant_id, e.scope_id, e.sequence, e.operation_id, a.device_id
+    FROM aequora_applied_operations AS o
+    JOIN aequora_sync_events AS e USING (tenant_id, scope_id, operation_id, entity_version)
+    JOIN aequora_audit_log AS a USING (tenant_id, operation_id, entity_type, entity_id, entity_version)
+    WHERE o.server_sequence = e.sequence
+)
+SELECT count(*) AS joined, min(c.sequence) AS first_sequence,
+       max(c.sequence) AS last_sequence, count(DISTINCT c.sequence) AS positions,
+       count(DISTINCT c.operation_id) AS unique_operations,
+       count(DISTINCT c.device_id) AS devices, h.sequence AS head
+FROM checked AS c JOIN aequora_scope_sequences AS h USING (tenant_id, scope_id)
+GROUP BY c.tenant_id, c.scope_id, h.sequence
+ORDER BY joined DESC
+```
+
+**Failure evidence.** The earlier twelve-client run recorded four transport storage faults alongside four PostgreSQL `55P03` lock timeouts on `aequora_scope_sequences`. Only the new trial has this correlation. The separate capped ten-minute test observed zero storage faults. The benchmark applies client admission before offering work. No SQL sequence reservation, idempotency or transaction path changed. The earlier hosted recovery endpoint retest and production pool and failover acceptance still need authenticated target access.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
