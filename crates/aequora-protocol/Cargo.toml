@@ -8,7 +8,7 @@ description.workspace = true
 repository.workspace = true
 
 [dependencies]
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
 serde.workspace = true
 smallvec.workspace = true
 async-trait.workspace = true
@@ -22,8 +22,8 @@ hex.workspace = true
 
 [dev-dependencies]
 postcard.workspace = true
-futures-executor = "0.3.33"
-proptest = "=1.6.0"
+futures-executor = "0.3.34"
+proptest = "=1.12.0"
 futures-util.workspace = true
 ron.workspace = true
 uuid.workspace = true
