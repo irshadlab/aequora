@@ -142,7 +142,7 @@ pub mod wire_limits {
     struct BoundedDependencies;
 
     impl<'de> Visitor<'de> for BoundedDependencies {
-        type Value = SmallVec<[OperationId; 4]>;
+        type Value = SmallVec<OperationId, 4>;
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(
@@ -180,7 +180,7 @@ pub mod wire_limits {
 
     pub(crate) fn dependencies<'de, D>(
         deserializer: D,
-    ) -> Result<SmallVec<[OperationId; 4]>, D::Error>
+    ) -> Result<SmallVec<OperationId, 4>, D::Error>
     where
         D: Deserializer<'de>,
     {
@@ -224,7 +224,7 @@ pub struct OperationMetadata {
     pub trace_id: Option<String>,
     /// Operation IDs that must execute before this operation.
     #[serde(deserialize_with = "wire_limits::dependencies")]
-    pub dependencies: SmallVec<[OperationId; 4]>,
+    pub dependencies: SmallVec<OperationId, 4>,
     /// Retry-stable root correlation and direct semantic cause.
     #[serde(default = "legacy_lineage")]
     pub lineage: LineageContext,
