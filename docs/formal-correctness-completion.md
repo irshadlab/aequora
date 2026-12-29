@@ -38,3 +38,7 @@ Additional interleavings and larger campaigns extend coverage under Part 48.
 
 **Environment.** Live PostgreSQL/Neon, real process kills on supported filesystems, and extended
 fault campaigns require their target infrastructure and separate execution records.
+
+## Scope locks and load qualification
+
+The [live Tx B contract](postgresql-neon-authority-completion.md#scope-locks-and-load-qualification) holds the scope key past the transaction lock timeout. After replay and duplicate submission, the journal starts at sequence one and SQL counts exactly one operation and one effect. The [negative control](benchmarking-capacity-planning-completion.md#scope-locks-and-load-qualification) also exercises the bounded failure branch. This tests `AEQ-INV-001` under an injected schedule. Exhaustive schedules and regional faults remain beyond the local trial.
