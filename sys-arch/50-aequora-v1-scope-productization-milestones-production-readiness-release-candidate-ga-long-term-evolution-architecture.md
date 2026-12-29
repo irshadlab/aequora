@@ -1655,7 +1655,7 @@ Example:
 
 ```text
 Affected:
-AEQ-INV-CORE003
+AEQ-INV-001
 AEQ-INV-PG002
 AEQ-INV-VERIFY005
 ```
