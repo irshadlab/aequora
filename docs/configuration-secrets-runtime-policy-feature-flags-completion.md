@@ -74,7 +74,7 @@ fabricated by this repository.
 
 ## December 27 provider custody and recovery
 
-`transit_review` consumes `AEQUORA_TRANSIT_TOKEN_FILE` (up to 4,096 bytes), `AEQUORA_APPROVER_KEY_FILE` (32 raw bytes), `AEQUORA_TRANSIT_ORIGIN`, `AEQUORA_TRANSIT_VERSION` and an optional private PEM root through `AEQUORA_TRANSIT_CA_FILE`. A configured CA replaces the default trust store. The reviewer disables proxies. `AEQUORA_REVIEW_OUTPUT` selects create-new plus sync for the signature. Without that option the caller receives the binary signature on stdout. Existing staging files must be independently processed before reuse.
+For standalone use without `CREDENTIALS_DIRECTORY`, `transit_review` consumes `AEQUORA_TRANSIT_TOKEN_FILE` (up to 4,096 bytes), `AEQUORA_APPROVER_KEY_FILE` (32 raw bytes), `AEQUORA_TRANSIT_ORIGIN`, `AEQUORA_TRANSIT_VERSION` and an optional private PEM root through `AEQUORA_TRANSIT_CA_FILE`. A configured CA replaces the default trust store. The reviewer disables proxies. `AEQUORA_REVIEW_OUTPUT` selects create-new plus sync for the signature. Without that option the caller receives the binary signature on stdout. Existing staging files must be independently processed before reuse.
 
 The [unit](../deploy/systemd/aequora-review@.service) uses separate service-manager credentials for the token, pin, CA, original material and request. Three TLS-backed role trials refused altered input and existing output paths. Revoked credentials failed. Pin and approval file provisioning, renewal and access logs must be protected by an independent operator.
 
@@ -85,3 +85,11 @@ The [unit](../deploy/systemd/aequora-review@.service) uses separate service-mana
 Worker and collector admission use service-manager credentials, detached host approval and the current PostgreSQL writer. Linux `Supervision` accepts the manager-supplied absolute or abstract datagram route. The host requires a positive watchdog interval and honors a supplied process identity. Preflight never starts the notification loop. The signed collector stopped on grant expiry. Surface ownership, credential rotation and renewal cadence need deployment policy. See [Part 45](deployment-topologies-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-CONFIG001). Both host binaries received fresh per-role credentials from a real systemd user manager. Renewing a request requires a reviewed credential rotation and a new preflight.
 
 [Verification and outstanding production gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Managed credentials and bounded load
+
+`managed::Settings::load` in the PostgreSQL examples reads the manager's registration credential. `Review::managed` in [transit_review](../crates/aequora-http/examples/transit_review.rs) extracts the five policy fields listed in [Part 45](deployment-topologies-completion.md#managed-credentials-and-bounded-load). The managed reviewer binds the original, request, provider token, CA and trusted role pin to manager-selected names, with output under `STATE_DIRECTORY`. Keep the trusted route and HTTPS origin under independent operator control. Only the role assignment and reviewed business input vary per approval.
+
+`staged_files_cannot_select_trust_or_process_environment` and `managed_policy_cannot_redirect_provider_credentials_or_review_output` exercise duplicate fields, path substitutions and process-variable injection. A runtime trial with a modified input and a redirected token path made zero provider calls for those requests. The systemd template supplies the role as its only argument. The standalone command retains the explicit operator inputs described above. Secret issuance and the integrity of the deployed role registry require owner verification.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
