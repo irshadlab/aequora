@@ -30,10 +30,14 @@ macro_rules! key_id {
     };
 }
 
-key_id!(/// Identity of one immutable signing-key version.
-    SigningKeyId);
-key_id!(/// Identity of a registry/root signing key.
-    RootKeyId);
+key_id!(
+    /// Identity of one immutable signing-key version.
+    SigningKeyId
+);
+key_id!(
+    /// Identity of a registry/root signing key.
+    RootKeyId
+);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum KeyPurpose {
