@@ -83,3 +83,9 @@ The semantic RAG index was rebuilt on 2026-09-01 with a writable cache under `/t
 indexing process: 577 of 577 files were processed (131 new and 446 unchanged), producing 1,298
 GraphRAG blocks. Follow-up semantic queries retrieved both the Part 41 architecture document and the
 `CliErrorEnvelope` implementation in `aequora_cli::cli_core`.
+
+## Managed credentials and bounded load
+
+The [command registry](../crates/aequora-cli/src/cli_core.rs) includes the public name `legacy`. [CLI dispatch](../crates/aequora-cli/src/lib.rs) sends the requested action and RON file to `legacy_command`. The end-to-end parser test in [Part 26](legacy-application-compatibility-incremental-adoption-completion.md#managed-credentials-and-bounded-load) verifies both decision strings and rejects incomplete evidence. An operator must check `complete=true` before using a successful inspection in a cutover decision. The separate write-ownership and authority gates still govern the transition. The `cli-toolchain` check and all 31 CLI library tests passed.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
