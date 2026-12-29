@@ -9,11 +9,11 @@ description = "Token-efficient dependency context and architecture checks for Ae
 publish = false
 
 [dependencies]
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
-aequora-security = { version = "0.1.1", path = "../aequora-security", features = ["crypto"] }
-aequora-profile = { version = "0.1.1", path = "../aequora-profile" }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-authority = { version = "0.2.0", path = "../aequora-authority" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
+aequora-security = { version = "0.2.0", path = "../aequora-security", features = ["crypto"] }
+aequora-profile = { version = "0.2.0", path = "../aequora-profile" }
 guppy.workspace = true
 ron.workspace = true
 serde.workspace = true
