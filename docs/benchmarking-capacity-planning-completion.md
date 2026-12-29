@@ -196,8 +196,40 @@ All runs below used optimized binaries, loopback HTTP, synthetic tasks and the p
 
 **Failure analysis.** The unpaced repeat completed 1,408 exchanges and the listener counted 11 tenant rate refusals with zero concurrency or timeout denials. The 11 transport retries were followed by 520 SDK scheduler deferrals. The first overload had a one-second retry hint. The admission envelope for 20 seconds at an initially full bucket is 128 + 20 × 64 = 1,408. Treat this profile as an overload regression. A strict zero-retry target must specify offered load within the host budget. The two 56/s runs passed at a lower offered rate. Neither run changed the server defaults, error policy, original IDs or throughput floors.
 
-Both original eight-client trials passed on this run. The previous isolated storage failure did not recur. Its exact cause remains undetermined because the original record lacks a database error code. Both 480 s runs blocked all adversarial attempts (20,490 and 22,391). The first mixed trial was interrupted during a session change. The full repeat blocked 29,095 attempts and passed the 50% conflict ceiling. The harness uses one functional write per measured run. Readback matched the expected SQL deltas for the five passing instrumented runs. Closing counts of operations, events, audit rows and the exact operation/event join were 250,311 each. The total includes the original fixture, functional verification writes and the interrupted mixed run. The seven complete profiles accounted for 229,348 measured acknowledgements.
+Both original eight-client trials passed in the tenant pacing batch. The previous isolated storage failure did not recur. Its exact cause remains undetermined because the original record lacks a database error code. Both 480 s runs blocked all adversarial attempts (20,490 and 22,391). The first mixed trial was interrupted during a session change. The full repeat blocked 29,095 attempts and passed the 50% conflict ceiling. The harness uses one functional write per measured run. Readback matched the expected SQL deltas for the five passing instrumented runs. Closing counts of operations, events, audit rows and the exact operation/event join were 250,311 each. The total includes the original fixture, functional verification writes and the interrupted mixed run. The seven complete profiles accounted for 229,348 measured acknowledgements.
 
 The on-host qualification covers these measured release profiles. Signed target hardware, independent generators, an owner-approved duration and load shape, production tenant mix and sustained regional fault injection remain open (AEQ-INV-BENCH001–010).
 
 [Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
+
+## Managed credentials and bounded load
+
+[realworld_stress](../crates/aequora/examples/realworld_stress.rs) accepts `--max-in-flight N` once, with `1 ≤ N ≤ --concurrency`. Omission permits the configured number of clients. `TenantAdmission::acquire` combines concurrency control with [Part 18](backpressure-admission-fairness-overload-completion.md#managed-credentials-and-bounded-load). The client reports `max_in_flight` and `participating_clients`. Qualification requires all legitimate clients to complete a successful exchange admitted during the offer window. A drain-only exchange cannot satisfy this check. Use the same participation-aware client on each generator. Queueing for a permit or rate slot reduces achieved throughput. Exchange p99 begins at sync execution and excludes the admission wait. The duration includes final drain.
+
+**Reproduction.** Build the release examples and prepare the disposable database as above. With the server and client on the same machine, supply the private loopback listener via `--url` and use the following arguments. The threshold is a local experiment. It has no production service-level approval.
+
+```text
+--duration 600 --concurrency 12 --batch-size 4 --interval-ms 250 --adversarial-clients 1 --tenant-exchanges-per-second 48 --max-in-flight 2 --qualify 100 2000 --max-conflict-bps 0
+```
+
+| Profile | Acknowledged | Operations/s | Exchange p99 ms | Result |
+| --- | ---: | ---: | ---: | --- |
+| Twelve clients, no in-flight cap, 360 s | 64,044 | 177.19 | 282.25 | Failed with four storage responses |
+| Eight clients, unpaced, 40 s | 10,740 | 257.46 | 199.65 | Failed with 187 rate-limit responses |
+| Twelve clients, cap two, 360 s | 64,240 | 177.61 | 64.42 | Passed the aggregate policy |
+| Twelve clients, cap one, 180 s | 28,960 | 159.77 | 70.24 | Passed the aggregate policy |
+| Twelve clients, cap two, 600 s | 91,288 | 150.51 | 123.29 | Passed the aggregate policy |
+| Twelve clients, cap two, 60 s, rebuilt client | 10,776 | 178.62 | 63.10 | Passed with 12 of 12 participating |
+| Twelve clients, cap two, 600 s, final client | 101,520 | 168.25 | 107.08 | Passed with 12 of 12 participating |
+
+The first five profiles used the aggregate policy before the participation change. The last two qualifying runs used the release client with the participation check. The twelve-client profiles used the common settings above with the indicated duration and cap. The eight-client control used the default unpaced interval, one adversarial client, a batch of four and zero allowed conflicts. Keep its failed verdict. The earlier intermittent eight-client response lacks its own database trace. The new twelve-client storage failure has separate [Part 37](postgresql-neon-authority-completion.md#managed-credentials-and-bounded-load) evidence.
+
+**Ten-minute repeat.** On a fresh authority the 600-second test took 606.519 seconds including final reconciliation. The client recorded 22,822 exchange latencies, including the final drain. p50 was 9.86 ms and p95 was 77.84 ms. The harness acknowledged every offer and recorded no conflicts, dropped samples, storage or admission faults, retries or errors. It blocked 26,497 of 26,497 adversarial requests. Four database counts agreed. The listener reported zero global, tenant, rate, deadline and body-timeout denials.
+
+**Final client.** A one-second run at one exchange per second admitted one client out of twelve and ended before the minimum measurement duration. It exited unsuccessfully despite four acknowledged operations. The unit test `qualification_requires_complete_samples_and_real_attack_traffic` isolates the participation check with complete duration and a valid attack sample. The 60-second repeat took 60.328 seconds, recorded 2,694 exchanges, blocked 2,799 of 2,799 adversarial requests and passed without conflicts or retries. All twelve clients completed an exchange during the measured workload. The final JSON showed `participating_clients=12`, `passed=true` and identical offer and acknowledgement counts.
+
+**Ten-minute repeat with per-client admission.** The final release binary used the exact command above on a second fresh synthetic authority. All 12 legitimate clients made progress. The client recorded 101,520 offers, 101,520 acknowledgements, 25,380 completed exchanges, 25,380 samples, 0 conflicts and 0 transient errors in 603.400 seconds. Exchange p50, p95 and p99 were 12.07, 54.15 and 107.08 ms. The server rejected 26,836 of 26,836 adversarial attempts. Local architecture and CLI builds ran concurrently. [Reconciliation](postgresql-neon-authority-completion.md#managed-credentials-and-bounded-load) records the durable counts. The qualification used the same 100 operations/s floor, 2,000 ms p99 ceiling, complete samples and zero allowed conflicts.
+
+**Production gate.** These synthetic same-host PostgreSQL and in-memory Stoolap measurements use a closed-loop generator. Other builds ran on the same machine. Independent generators, signed hardware and storage, real tenant skew, an approved duration, failover under load and repeated target-scale release results remain necessary for `AEQ-INV-BENCH001`–`BENCH010`.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
