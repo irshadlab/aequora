@@ -12,8 +12,8 @@ description = "Aequora desktop runtime and platform contracts"
 platform-test-support = []
 
 [dependencies]
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
-aequora-release = { version = "0.1.1", path = "../aequora-release" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
+aequora-release = { version = "0.2.0", path = "../aequora-release" }
 async-trait.workspace = true
 blake3.workspace = true
 postcard.workspace = true
