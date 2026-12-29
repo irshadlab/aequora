@@ -8,8 +8,8 @@ description.workspace = true
 repository.workspace = true
 
 [dependencies]
-aequora-registry = { version = "0.1.1", path = "../aequora-registry" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
+aequora-registry = { version = "0.2.0", path = "../aequora-registry" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
 async-trait.workspace = true
 blake3.workspace = true
 serde.workspace = true
