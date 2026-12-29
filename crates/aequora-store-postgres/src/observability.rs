@@ -18,6 +18,7 @@ struct MetricsInner {
     duplicate_operations: AtomicU64,
     deadlock_retries: AtomicU64,
     advisory_lock_retries: AtomicU64,
+    scope_sequence_retries: AtomicU64,
     serialization_retries: AtomicU64,
 }
 
@@ -64,6 +65,18 @@ impl PostgresMetrics {
 
     pub(crate) fn record_advisory_lock_retry(&self) {
         self.0.advisory_lock_retries.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_scope_sequence_retry(&self) {
+        self.0
+            .scope_sequence_retries
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts whole Tx B retries following a scope-sequence lock timeout.
+    #[must_use]
+    pub fn scope_sequence_retries(&self) -> u64 {
+        self.0.scope_sequence_retries.load(Ordering::Relaxed)
     }
 
     /// Returns the count of bounded retries after contention on a Tx B advisory lock.
