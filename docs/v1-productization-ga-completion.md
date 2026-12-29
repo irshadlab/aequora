@@ -246,3 +246,7 @@ The release-review example now cites `AEQ-INV-001` for operation identity togeth
 Both authority runs qualified locally. The final client admitted 12 of 12 devices and acknowledged all 101,520 measured operations in 603.400 seconds. After shutdown and cold restart the receipt, event and audit identities reconciled. The per-device spread was eight operations. Owner sign-off on target hardware and duration, the full customer workload, regional handoff and recovery remain production criteria. See [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load) for both release profiles.
 
 [Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
+
+## Scope locks and load qualification
+
+For AEQ-INV-GA001–010, retain the [paced, uncapped and saturation records](benchmarking-capacity-planning-completion.md#scope-locks-and-load-qualification) with both client and authority exit statuses. All twelve devices completed both 360-second profiles without observed retry. The raw eight-device trial failed. A dedicated disposable authority running `--require-clean-commits` checks failed commit attempts at graceful shutdown. A clean client JSON alone cannot sign off on storage replay. Release workload approval, independent target soak, hosted recovery and signed candidate evidence remain outstanding. [Tracker](../plan.md#scope-locks-and-load-qualification)
