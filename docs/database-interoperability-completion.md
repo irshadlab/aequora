@@ -200,3 +200,9 @@ The release HTTP exercises used PostgreSQL and in-memory Stoolap. Each return ro
 The release workload used ephemeral Stoolap clients, a loopback authority and PostgreSQL persistence. The pacing control is scoped to the synthetic harness. The task example needs an existing runtime endpoint during review and publication. Application owners still need to review their own records. See [Part 14](data-governance-retention-erasure-completion.md#tenant-pacing-and-staged-approval-checks) and [Part 47](benchmarking-capacity-planning-completion.md#tenant-pacing-and-staged-approval-checks).
 
 [Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
+
+## Managed credentials and bounded load
+
+The test harness uses the existing Stoolap client and PostgreSQL authority. `TenantAdmission` controls when the device can start work. Pending operation identifiers survive retries and drain. Independent SQL counts in [Part 37](postgresql-neon-authority-completion.md#managed-credentials-and-bounded-load) reconciled the measured histories. Target-side interoperation still requires the approved pooler, storage and service policies. SQLite remains on hold.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
