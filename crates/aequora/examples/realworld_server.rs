@@ -23,7 +23,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     env,
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use stress_auth::StressAuthKey;
 
@@ -153,6 +156,7 @@ impl ReadinessProbe for ServerReadiness {
 
 async fn stress_service(
     address: SocketAddr,
+    #[cfg(feature = "postgres")] failed_attempts: Arc<AtomicU64>,
 ) -> Result<Arc<dyn ExchangeService>, Box<dyn std::error::Error>> {
     let mut registry = OperationRegistry::new(TaskScopeAuthorizer);
     registry.register::<TaskOperation, _>(TaskOperationHandler)?;
@@ -189,6 +193,16 @@ async fn stress_service(
         let backend = SqlxPostgresBackend::open_existing_runtime(&runtime, 16)
             .await
             .map_err(|_| "SQL harness runtime unavailable")?;
+        // Only this synthetic, loopback-only authority exports individual IDs.
+        let backend = backend.with_commit_failure_observer(move |failure| {
+            failed_attempts.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(target: "aequora_stress",
+                operation_id = %failure.operation_id, tenant_id = %failure.tenant_id,
+                scope_id = %failure.scope_id, correlation_id = %failure.correlation_id,
+                phase = failure.phase, sqlstate = failure.sqlstate.as_deref().unwrap_or("none"),
+                attempt = failure.attempt, retrying = failure.retrying,
+                elapsed_ms = failure.elapsed.as_millis(), "postgres_tx_b_failure");
+        });
         let state = backend
             .load_authority_state()
             .await?
@@ -212,6 +226,8 @@ async fn stress_service(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use tracing_subscriber::{Layer as _, layer::SubscriberExt as _};
+
     #[cfg(feature = "postgres")]
     if env::args()
         .nth(1)
@@ -219,6 +235,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return task_coverage::run(&env::args().skip(1).collect::<Vec<_>>()).await;
     }
+    // Filter at the subscriber: SQLx statements, credentials and payloads do not belong here.
+    let diagnostics = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+            meta.target() == "aequora_stress"
+        }));
+    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(diagnostics))?;
     let addr = bind_address()?;
     let authentication_key = StressAuthKey::from_environment()?;
 
@@ -233,7 +256,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Sync exchange endpoint: http://{addr}/sync/v1/exchange");
     println!("Bootstrap endpoint:     http://{addr}/sync/v1/bootstrap");
 
-    let service = stress_service(addr).await?;
+    let require_clean_commits = env::args()
+        .skip(1)
+        .any(|arg| arg == "--require-clean-commits");
+    if require_clean_commits && env::var_os("AEQUORA_STRESS_POSTGRES_URL").is_none() {
+        return Err("--require-clean-commits requires a disposable PostgreSQL authority".into());
+    }
+    let failed_attempts = Arc::new(AtomicU64::new(0));
+    let service = stress_service(
+        addr,
+        #[cfg(feature = "postgres")]
+        failed_attempts.clone(),
+    )
+    .await?;
 
     let authenticator = Arc::new(BearerAuthenticator(authentication_key));
     let observer = Arc::new(AtomicMetrics::default());
@@ -257,6 +292,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         totals.timed_out_requests,
         totals.body_read_timeouts,
     );
+    if env::var_os("AEQUORA_STRESS_POSTGRES_URL").is_some() {
+        let failures = failed_attempts.load(Ordering::Relaxed);
+        println!("postgres_tx_b_failures={failures}");
+        if require_clean_commits && failures != 0 {
+            return Err("PostgreSQL qualification observed a failed Tx B attempt".into());
+        }
+    }
     println!("Aequora Server shutdown completed cleanly.");
     Ok(())
 }
