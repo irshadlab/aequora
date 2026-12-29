@@ -52,42 +52,78 @@ macro_rules! uuid_id {
     };
 }
 
-uuid_id!(/// Stable identity of a synchronized entity.
-    EntityId);
-uuid_id!(/// Permanent idempotency key for one logical operation.
-    OperationId);
-uuid_id!(/// Identity of a client installation.
-    DeviceId);
-uuid_id!(/// Identity of an authenticated actor.
-    ActorId);
-uuid_id!(/// Identity of an isolated tenant.
-    TenantId);
-uuid_id!(/// Identity of a client sync session.
-    SessionId);
-uuid_id!(/// Identity of one synchronization request for telemetry correlation.
-    RequestId);
-uuid_id!(/// Opaque identity of a synchronization scope.
-    SyncScopeId);
-uuid_id!(/// Identity of the node producing a hybrid timestamp.
-    NodeId);
-uuid_id!(/// Identity of one consistent bootstrap snapshot.
-    SnapshotId);
-uuid_id!(/// Stable identity shared by every operation, event, and job from one root action.
-    CorrelationId);
-uuid_id!(/// Stable identity of one authoritative journal event.
-    EventId);
-uuid_id!(/// Stable identity of one durable background job.
-    JobId);
-uuid_id!(/// Stable identity of one replica repair attempt.
-    RepairId);
-uuid_id!(/// Stable identity of one bounded anti-entropy exchange.
-    IntegritySessionId);
-uuid_id!(/// Stable identity of one logical authoritative deployment.
-    AuthorityId);
-uuid_id!(/// Identity of one deployed authority server or database instance.
-    AuthorityInstanceId);
-uuid_id!(/// Identity of one promotion, demotion, restore, or migration transition.
-    AuthorityTransitionId);
+uuid_id!(
+    /// Stable identity of a synchronized entity.
+    EntityId
+);
+uuid_id!(
+    /// Permanent idempotency key for one logical operation.
+    OperationId
+);
+uuid_id!(
+    /// Identity of a client installation.
+    DeviceId
+);
+uuid_id!(
+    /// Identity of an authenticated actor.
+    ActorId
+);
+uuid_id!(
+    /// Identity of an isolated tenant.
+    TenantId
+);
+uuid_id!(
+    /// Identity of a client sync session.
+    SessionId
+);
+uuid_id!(
+    /// Identity of one synchronization request for telemetry correlation.
+    RequestId
+);
+uuid_id!(
+    /// Opaque identity of a synchronization scope.
+    SyncScopeId
+);
+uuid_id!(
+    /// Identity of the node producing a hybrid timestamp.
+    NodeId
+);
+uuid_id!(
+    /// Identity of one consistent bootstrap snapshot.
+    SnapshotId
+);
+uuid_id!(
+    /// Stable identity shared by every operation, event, and job from one root action.
+    CorrelationId
+);
+uuid_id!(
+    /// Stable identity of one authoritative journal event.
+    EventId
+);
+uuid_id!(
+    /// Stable identity of one durable background job.
+    JobId
+);
+uuid_id!(
+    /// Stable identity of one replica repair attempt.
+    RepairId
+);
+uuid_id!(
+    /// Stable identity of one bounded anti-entropy exchange.
+    IntegritySessionId
+);
+uuid_id!(
+    /// Stable identity of one logical authoritative deployment.
+    AuthorityId
+);
+uuid_id!(
+    /// Identity of one deployed authority server or database instance.
+    AuthorityInstanceId
+);
+uuid_id!(
+    /// Identity of one promotion, demotion, restore, or migration transition.
+    AuthorityTransitionId
+);
 
 /// Stable deployment-defined identity used in regional protocol and metric paths.
 ///
