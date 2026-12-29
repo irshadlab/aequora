@@ -8,13 +8,13 @@ description = "Stable extension contracts for third-party Aequora adapters"
 repository.workspace = true
 
 [dependencies]
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
 blake3.workspace = true
 hex.workspace = true
 postcard.workspace = true
 ron.workspace = true
-aequora-registry = { version = "0.1.1", path = "../aequora-registry" }
+aequora-registry = { version = "0.2.0", path = "../aequora-registry" }
 async-trait.workspace = true
 serde.workspace = true
 thiserror.workspace = true
