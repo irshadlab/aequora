@@ -558,18 +558,45 @@ impl LifecycleState {
     }
 }
 
+fn direct_quota(
+    now: Instant,
+    rate: u32,
+    burst: NonZeroU32,
+) -> Option<RateLimiter<NotKeyed, InMemoryState, AdmissionClock>> {
+    let period = Duration::from_nanos(1_000_000_000_u64.div_ceil(u64::from(rate.max(1))));
+    let quota = Quota::with_period(period)?.allow_burst(burst);
+    Some(RateLimiter::direct_with_clock(
+        quota,
+        AdmissionClock(Cell::new(now)),
+    ))
+}
+
+/// One non-bursting tenant budget for synthetic load generators at the HTTP boundary.
+/// Share this across devices and retries. The listener remains the final admission authority.
+pub struct TenantExchangeBudget(RateLimiter<NotKeyed, InMemoryState, AdmissionClock>);
+
+impl TenantExchangeBudget {
+    /// Creates a single-token budget. Returns None for a zero rate.
+    #[must_use]
+    pub fn new(rate: u32, start: Instant) -> Option<Self> {
+        let rate = NonZeroU32::new(rate)?;
+        direct_quota(start, rate.get(), NonZeroU32::MIN).map(Self)
+    }
+
+    /// Consumes one exchange or returns the time before the next eligible attempt.
+    ///
+    /// # Errors
+    /// An empty bucket returns its remaining delay without consuming a token.
+    pub fn try_admit(&mut self, now: Instant) -> Result<(), Duration> {
+        self.0.clock().0.set(now);
+        self.0.check().map_err(|denial| denial.wait_time_from(now))
+    }
+}
+
 impl TenantRateBucket {
     fn new(now: Instant, config: TenantRateLimitConfig) -> Self {
-        let limiter = NonZeroU32::new(config.burst).and_then(|burst| {
-            let period = Duration::from_nanos(
-                1_000_000_000_u64.div_ceil(u64::from(config.requests_per_second.max(1))),
-            );
-            let quota = Quota::with_period(period)?.allow_burst(burst);
-            Some(RateLimiter::direct_with_clock(
-                quota,
-                AdmissionClock(Cell::new(now)),
-            ))
-        });
+        let limiter = NonZeroU32::new(config.burst)
+            .and_then(|burst| direct_quota(now, config.requests_per_second, burst));
         Self {
             limiter,
             last_seen: now,
