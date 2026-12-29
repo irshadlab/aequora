@@ -27,7 +27,7 @@ async fn two_independent_signed_receipts_gate_external_copy_acceptance() -> Resu
         let verifier = SignedRetentionSurface::new(
             Client::builder()
                 .no_proxy()
-                .add_root_certificate(reqwest::Certificate::from_pem(&ca)?),
+                .tls_certs_merge([reqwest::Certificate::from_pem(&ca)?]),
             &host,
             Arc::new(NoRequestHeaders),
             surface,
@@ -100,7 +100,7 @@ async fn retired_writer_reconciles_an_immutable_receipt_without_creating_another
         Ok(SignedRetentionSurface::new(
             Client::builder()
                 .no_proxy()
-                .add_root_certificate(reqwest::Certificate::from_pem(&ca)?),
+                .tls_certs_merge([reqwest::Certificate::from_pem(&ca)?]),
             &host,
             Arc::new(NoRequestHeaders),
             surface,
@@ -168,8 +168,7 @@ async fn receipt_writer_is_never_used_for_authority_readback() -> Result<(), Fai
         SignedRetentionSurface::new(
             Client::builder()
                 .no_proxy()
-                .tls_built_in_root_certs(false)
-                .add_root_certificate(reqwest::Certificate::from_pem(&ca).map_err(|_| DENIED)?),
+                .tls_certs_only([reqwest::Certificate::from_pem(&ca).map_err(|_| DENIED)?]),
             &root,
             headers,
             surface,
