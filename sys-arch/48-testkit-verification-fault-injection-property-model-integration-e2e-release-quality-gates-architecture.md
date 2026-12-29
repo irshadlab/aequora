@@ -2478,11 +2478,14 @@ InvariantId -> TestIds
 Example:
 
 ```text
-AEQ-INV-CORE003
+AEQ-INV-001
     -> AEQ-TEST-IDEMP-001
-    -> AEQ-TEST-IDEMP-004
-    -> AEQ-MODEL-IDEMP-002
 ```
+
+This sample uses the report fixture from
+[`randomized_reports_require_seed_and_stable_unique_test_ids`](../crates/aequora-testkit/tests/verification_quality_gates.rs).
+The [lost-response retry test](../crates/aequora-testkit/tests/sync_invariants.rs) exercises the
+behavior. The [model](../crates/aequora-testkit/src/model.rs) checks for duplicate journal effects.
 
 ---
 
