@@ -139,6 +139,7 @@ async fn exercise_backend(backend: &SqlxPostgresBackend) {
         ..commit.clone()
     };
     verify_advisory_lock_retry(backend, &contract_commit).await;
+    verify_scope_sequence_retry(backend, &contract_commit).await;
     let reference = verify_authoritative_store(
         &InMemoryAuthoritativeStore::default(),
         contract_commit.clone(),
@@ -321,6 +322,84 @@ async fn verify_diagnostic_physical_provider(
     objects.delete("qualification/one").await?;
     assert!(objects.head("qualification/one").await?.is_none());
     Ok(())
+}
+
+async fn verify_scope_sequence_retry(backend: &SqlxPostgresBackend, template: &CommitOperation) {
+    let commit = CommitOperation {
+        tenant_id: TenantId::new(),
+        scope_id: SyncScopeId::new(),
+        operation_id: OperationId::new(),
+        event_id: EventId::new(),
+        ..template.clone()
+    };
+    let mut blocker = backend
+        .pool()
+        .begin()
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    // Force a lock wait on the unique scope key *after* the domain hook.
+    // This row rolls back. The successful attempt must still receive sequence one.
+    sqlx::query(
+        "INSERT INTO aequora_scope_sequences (tenant_id, scope_id, sequence) VALUES ($1, $2, 1)",
+    )
+    .bind(commit.tenant_id.as_uuid())
+    .bind(commit.scope_id.as_uuid())
+    .execute(&mut *blocker)
+    .await
+    .unwrap_or_else(|error| panic!("{error}"));
+    let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let traced = backend
+        .clone()
+        .with_commit_failure_observer(move |failure| {
+            let _ = send.send(failure);
+        });
+    let before = backend.metrics().scope_sequence_retries();
+    let release = async {
+        let first = tokio::time::timeout(Duration::from_secs(10), events.recv()).await;
+        blocker
+            .rollback()
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        first
+            .unwrap_or_else(|_| panic!("scope sequence timeout missing"))
+            .unwrap_or_else(|| panic!("missing commit observer"))
+    };
+    let (result, trace) = tokio::join!(traced.commit_operation(commit.clone()), release);
+    assert_eq!(trace.sqlstate.as_deref(), Some("55P03"));
+    assert_eq!(trace.phase, "scope_sequence");
+    assert_eq!(trace.operation_id, commit.operation_id);
+    assert_eq!(trace.scope_id, commit.scope_id);
+    assert_eq!(trace.tenant_id, commit.tenant_id);
+    assert_eq!(
+        trace.correlation_id,
+        commit.operation_lineage.correlation_id
+    );
+    assert!(trace.retrying);
+    assert_eq!(trace.attempt, 1);
+    assert_eq!(backend.metrics().scope_sequence_retries(), before + 1);
+
+    let CommitOutcome::Applied(ack) = result.unwrap_or_else(|error| panic!("{error}")) else {
+        panic!("expected a single authority commit")
+    };
+    assert_eq!(ack.sequence, Sequence(1));
+    assert!(
+        matches!(backend.commit_operation(commit.clone()).await, Ok(CommitOutcome::Duplicate(replay)) if replay.event_id==ack.event_id && replay.sequence==ack.sequence)
+    );
+    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT
+        (SELECT count(*) FROM aequora_applied_operations WHERE tenant_id=$1 AND operation_id=$2),
+        (SELECT count(*) FROM aequora_sync_events WHERE tenant_id=$1 AND operation_id=$2),
+        (SELECT count(*) FROM aequora_audit_log WHERE tenant_id=$1 AND operation_id=$2),
+        (SELECT count(*) FROM aequora_side_effect_jobs WHERE tenant_id=$1 AND operation_id=$2),
+        (SELECT sequence FROM aequora_scope_sequences WHERE tenant_id=$1 AND scope_id=$3)",
+    )
+    .bind(commit.tenant_id.as_uuid())
+    .bind(commit.operation_id.as_uuid())
+    .bind(commit.scope_id.as_uuid())
+    .fetch_one(backend.pool())
+    .await
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(counts, (1, 1, 1, 1, 1));
 }
 
 async fn verify_advisory_lock_retry(backend: &SqlxPostgresBackend, template: &CommitOperation) {
