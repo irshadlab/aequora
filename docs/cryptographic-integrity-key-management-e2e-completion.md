@@ -189,3 +189,11 @@ For `receipt_writer_is_never_used_for_authority_readback`, supply `AEQUORA_TEST_
 The TLS fixture used disposable signers with local policy enforcement. Independent operator custody, service IAM records, third-party audit and durable backup and retention evidence require actual providers. Production tenant data was outside this trial (AEQ-INV-CRYPTO001–009).
 
 [Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
+
+## Managed credentials and bounded load
+
+[Managed review](../crates/aequora-http/examples/transit_review.rs) checks the independently supplied request and input against a fixed policy before signing. The reviewer uses manager credentials for both worker and collector. `stage_signature` publishes a complete decision with an exclusive pending file and a create-only hard link. `interrupted_or_concurrent_approvals_preserve_the_first_decision` covers an incomplete pending record and a second attempted publication. See [Part 45](deployment-topologies-completion.md#managed-credentials-and-bounded-load) for recovery.
+
+**Evidence.** The disposable TLS signer exercised both host roles. The six opt-in custody tests covered a pinned version, denial of a disabled older version, independent inventories, retired-key reconciliation, writer/reader separation and six clients signing 6,000 inputs. These runs used a locally controlled TLS fixture with generated keys. Production `AEQ-INV-CRYPTO001`–`CRYPTO009` acceptance needs issuer-owned key access, rotation and revocation records, independent audit evidence and verified recovery.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
