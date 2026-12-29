@@ -153,7 +153,7 @@ cargo xtask check database-neutrality
 cargo xtask check performance
 cargo xtask check client-resource
 cargo xtask check compatibility
-cargo +1.88.0 check --workspace --all-targets --all-features --offline
+cargo +1.100.0 check --workspace --all-targets --all-features --offline
 cargo check --workspace --all-targets --all-features --offline
 cargo clippy --workspace --all-targets --all-features --offline -- -D warnings
 cargo test --workspace --all-features --offline
@@ -221,8 +221,8 @@ temporary data/socket directories were removed. Neon pooled/direct URLs were uns
 Neon-specific live branch remains an environment-conditional CI gate rather than being falsely
 reported as executed.
 
-The workspace MSRV is Rust 1.88. The lockfile intentionally holds transitive Stoolap, URL/ICU, and
-SQLx dependencies to versions that compile at that baseline.
+The workspace MSRV is Rust 1.100 for SmallVec 2. The bundled SQLite adapter shares one
+`libsqlite3-sys` version with the SQLx dependency graph.
 
 `.github/workflows/ci.yml` reproduces these gates in independent stable, MSRV, live PostgreSQL, and
 artifact jobs with read-only repository permissions and per-job timeouts.
