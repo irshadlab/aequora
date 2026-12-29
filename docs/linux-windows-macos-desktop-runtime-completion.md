@@ -19,6 +19,8 @@ Portable mode is accepted only with an explicit passphrase-encrypted secure-stor
 
 ## Verification
 
+The [specification](../sys-arch/32-linux-windows-macos-desktop-runtime-architecture.md) defines 9 contracts. The [invariant registry](../crates/aequora-types/src/invariants/mod.rs) binds [AEQ-INV-DESKTOP001 through AEQ-INV-DESKTOP009](../crates/aequora-types/src/invariants/mod.rs#L1565) to the focused gate below. The repository checks registration and conformance. Device and filesystem behavior still needs target-host evidence.
+
 The focused gate is:
 
 ```text
