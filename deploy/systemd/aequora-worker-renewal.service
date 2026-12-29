@@ -6,14 +6,12 @@ After=network-online.target
 Type=oneshot
 TimeoutStartSec=60
 DynamicUser=yes
-EnvironmentFile=/etc/aequora/worker/staged/registration.env
+LoadCredential=registration.env:/etc/aequora/worker/staged/registration.env
 LoadCredential=runtime-url:/etc/aequora/worker/staged/runtime-url
 LoadCredential=approver.ed25519:/etc/aequora/worker/approver.ed25519
 LoadCredential=approval.sig:/etc/aequora/worker/staged/approval.sig
 LoadCredential=scan.postcard:/etc/aequora/worker/staged/scan.postcard
-Environment=AEQUORA_APPROVER_KEY_FILE=%d/approver.ed25519
-Environment=AEQUORA_APPROVAL_FILE=%d/approval.sig
-ExecStart=/usr/libexec/aequora/postgres_workers --check-renewal %d/scan.postcard ${AUTHORITY} ${INSTANCE} ${EPOCH} ${REGION}
+ExecStart=/usr/libexec/aequora/postgres_workers --check-renewal
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
