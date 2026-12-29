@@ -354,3 +354,7 @@ The two-slot load trial acknowledged 91,288 operations in 606.519 seconds. The f
 Both authority runs qualified locally. The final client admitted 12 of 12 devices and acknowledged all 101,520 measured operations in 603.400 seconds. After shutdown and cold restart the receipt, event and audit identities reconciled. The per-device spread was eight operations. Owner sign-off on target hardware and duration, the full customer workload, regional handoff and recovery remain production criteria. See [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load) for both release profiles.
 
 [Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
+
+## Scope locks and load qualification
+
+The [plan](../plan.md#scope-locks-and-load-qualification) links bounded whole-transaction replay, shared HTTP pacing and per-attempt diagnostics. In the twelve-device rerun, 60,616 operations completed without an in-flight cap. The two-permit run acknowledged 62,916. Both had complete participation and zero observed retries. A single forced replay let the client finish successfully while the authority correctly failed its exit check. Eight devices passed with shared admission. The raw overload trial failed with 220 rate denials. The older isolated response remains unattributed. See [the results and forced lock controls](benchmarking-capacity-planning-completion.md#scope-locks-and-load-qualification). Release acceptance still requires operator evidence for the sustained workload and restored deployment.
