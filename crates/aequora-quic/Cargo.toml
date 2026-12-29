@@ -8,12 +8,12 @@ description.workspace = true
 repository.workspace = true
 
 [dependencies]
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-codec = { version = "0.1.1", path = "../aequora-codec", features = ["zstd"] }
-aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
-aequora-server = { version = "0.1.1", path = "../aequora-server" }
-aequora-store = { version = "0.1.1", path = "../aequora-store" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-codec = { version = "0.2.0", path = "../aequora-codec", features = ["zstd"] }
+aequora-authority = { version = "0.2.0", path = "../aequora-authority" }
+aequora-server = { version = "0.2.0", path = "../aequora-server" }
+aequora-store = { version = "0.2.0", path = "../aequora-store" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
 async-trait.workspace = true
 quinn.workspace = true
 serde.workspace = true
