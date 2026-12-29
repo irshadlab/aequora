@@ -233,3 +233,32 @@ The first five profiles used the aggregate policy before the participation chang
 **Production gate.** These synthetic same-host PostgreSQL and in-memory Stoolap measurements use a closed-loop generator. Other builds ran on the same machine. Independent generators, signed hardware and storage, real tenant skew, an approved duration, failover under load and repeated target-scale release results remain necessary for `AEQ-INV-BENCH001`–`BENCH010`.
 
 [Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
+
+## Scope locks and load qualification
+
+The [release client](../crates/aequora/examples/realworld_stress.rs) and [SQL listener](../crates/aequora/examples/realworld_server.rs) ran on one host against disposable PostgreSQL. Each profile used one adversarial client, four operations per exchange, a zero-conflict limit and a 2,000 ms exchange p99 ceiling. All offered operations were acknowledged, every client participated and all adversarial offers were blocked. These are individual local runs (AEQ-INV-BENCH001–010).
+
+| Legitimate clients | Requested window | Shared exchanges/s | Outstanding limit | Acknowledged | Ops/s | p99 ms | Blocked attacks | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 8 raw | 40 s | unrestricted | 8 | 10,636 | 263.91 | 71.17 | 1,867 | Failed, 220 rate denials |
+| 8 respecting admission | 40 s | 56 | 2 | 7,836 | 194.83 | 95.70 | 1,821 | Passed |
+| 8 respecting admission, listener gate enabled | 40 s | 56 | 2 | 7,920 | 196.91 | 88.71 | 1,827 | Passed |
+| 12 with permits | 360 s | 48 | 2 | 62,916 | 174.06 | 82.16 | 16,369 | Passed |
+| 12 without a permit cap | 360 s | 48 | 12 | 60,616 | 167.08 | 543.05 | 14,959 | Passed |
+
+**Reproduction.** Prepare the disposable authority described above. Use a fresh listener per profile and capture stderr. Supply the private loopback URL. The first line exercises saturation and the second enables client pacing. The twelve-client lines use the same interval and tenant budget.
+
+```text
+--duration 40 --concurrency 8 --batch-size 4 --adversarial-clients 1 --qualify 50 2000 --max-conflict-bps 0
+--duration 40 --concurrency 8 --batch-size 4 --adversarial-clients 1 --qualify 50 2000 --max-conflict-bps 0 --respect-admission
+--duration 360 --concurrency 12 --batch-size 4 --interval-ms 250 --adversarial-clients 1 --tenant-exchanges-per-second 48 --qualify 100 2000 --max-conflict-bps 0 --max-in-flight 2
+--duration 360 --concurrency 12 --batch-size 4 --interval-ms 250 --adversarial-clients 1 --tenant-exchanges-per-second 48 --qualify 100 2000 --max-conflict-bps 0
+```
+
+**Verdict.** Require client success, complete samples, zero conflicts, zero transient outcomes and a clean listener drain. Start the dedicated SQL listener with `--require-clean-commits`, send SIGTERM after the client exits, and require server exit zero and `postgres_tx_b_failures=0`. A missing shutdown record leaves the trial unverified. The first two eight-device trials and both twelve-device trials used the observer before the exit check was added. Their captured stderr showed zero `postgres_tx_b_failure` events. The final eight-device repeat exercised the exit check. For the raw trial the listener independently counted 220 rate denials, matching 220 transport retries. The scheduler also deferred 10,735 times. This run failed despite successful drain. The eight-device and twelve-device original failures above retain their verdicts.
+
+**SQL reconciliation.** Counts of applied operations, sync events, audit records and their exact identity/version/sequence join matched after every run. The uncapped repeat on a fresh authority had 60,618 in each, including the seed and functional probe. Exchange latency excludes the wait for pacing. The permit cap bounds work queued behind one scope head. These results cover same-host contention. Repeat at approved duration and scale on the target fleet with separate generators and verify database lock waits, tenant mixes and replica lag.
+
+**Fault controls.** Hold the active tenant/scope row in `aequora_scope_sequences` using `SELECT … FOR UPDATE` from a separate connection after the sequence reaches 12. Keep the test workload on one scope, release via rollback and capture [Tx B events](observability-production-telemetry-completion.md#scope-locks-and-load-qualification). With one device at 250 ms, a 4.1 s hold exhausted three one-second lock waits. The client observed a storage fault and transport retry, then drained 212 operations. Ledger, journal, audit and join counts ended at 214 including setup. The client failed qualification. [Atomicity evidence](postgresql-neon-authority-completion.md#scope-locks-and-load-qualification) records the rollback and duplicate checks.
+
+A fresh authority with a 1.25-second hold recorded one `55P03` and one full replay. The client acknowledged 260/260, counted zero transient errors and exited successfully. All four SQL counts reached 262 including setup. The listener recorded `postgres_tx_b_failures=1` and exited with code one. The combined verdict is **failed**. The clean eight-client repeat showed zero at both boundaries. Use a fresh disposable authority or target the exact active key. A preliminary hold with two existing scopes produced zero timeouts and provided no contention evidence.
