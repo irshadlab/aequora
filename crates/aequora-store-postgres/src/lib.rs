@@ -1189,8 +1189,8 @@ impl PostgresPoolConfig {
             max_connections,
             min_connections: 0,
             acquire_timeout: Duration::from_secs(30),
-            idle_timeout: Some(Duration::from_secs(10 * 60)),
-            max_lifetime: Some(Duration::from_secs(30 * 60)),
+            idle_timeout: Some(Duration::from_mins(10)),
+            max_lifetime: Some(Duration::from_mins(30)),
         }
     }
 
@@ -1204,8 +1204,8 @@ impl PostgresPoolConfig {
             max_connections,
             min_connections: 0,
             acquire_timeout: Duration::from_secs(30),
-            idle_timeout: Some(Duration::from_secs(5 * 60)),
-            max_lifetime: Some(Duration::from_secs(30 * 60)),
+            idle_timeout: Some(Duration::from_mins(5)),
+            max_lifetime: Some(Duration::from_mins(30)),
         }
     }
 }
