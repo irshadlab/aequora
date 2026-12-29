@@ -323,7 +323,7 @@ fn build_transit(
         Ok(TransitSigner::new(
             Client::builder()
                 .no_proxy()
-                .add_root_certificate(reqwest::Certificate::from_pem(&ca)?),
+                .tls_certs_merge([reqwest::Certificate::from_pem(&ca)?]),
             &endpoint,
             Arc::new(StaticRequestHeaders::new(headers)),
             "aequora-scan",
