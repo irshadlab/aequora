@@ -72,3 +72,11 @@ The same hot-key profile that exceeded the unpaced admission allowance ran for 3
 The paced six-client run rejected 11,280 of 11,280 adversarial attempts, drained pending work and recorded all 14,531 successful exchange samples. Admission control for longer synthetic runs includes the final drain budget. The local target and unpaced retry failure are recorded in [Part 47](benchmarking-capacity-planning-completion.md#fenced-file-retention-and-supervised-hosts) (AEQ-INV-LOAD001). Production load shape, overload recovery and tenant-specific thresholds require fleet evidence.
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Managed credentials and bounded load
+
+`TenantAdmission` in [realworld_stress](../crates/aequora/examples/realworld_stress.rs) takes a shared permit before reserving the next tenant exchange. The permit spans the outbox check, local batch and exchange. The client releases it before sleeping. A waiting client whose offer window closes skips new work. A device with queued operations drains through the same limiter and pacer using the original IDs. The separate hostile traffic generator continues independently.
+
+`outstanding_work_is_bounded_before_pacing_and_drain_has_no_offer_deadline` covers saturation, deadline expiry, drain and permit release. `tenant_pacing_has_one_shared_deadline_and_no_backlog_burst` covers rate scheduling. In the eight-client unpaced control the admission counter and transport both recorded 187 rate denials. A retry-free qualification failed even though every offered operation eventually completed. See [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load) for the paced evidence and environment gates. Server policy and transaction semantics are independent of the optional client control.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
