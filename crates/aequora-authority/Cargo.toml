@@ -8,20 +8,20 @@ description = "Authority epochs, failover fencing, promotion, fork detection, an
 repository.workspace = true
 
 [dependencies]
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
 blake3.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 postcard.workspace = true
 uuid.workspace = true
 async-trait.workspace = true
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-security = { version = "0.1.1", path = "../aequora-security" }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-security = { version = "0.2.0", path = "../aequora-security" }
 
 [dev-dependencies]
 uuid.workspace = true
-proptest = "=1.6.0"
-futures-executor = "0.3.33"
+proptest = "=1.12.0"
+futures-executor = "0.3.34"
 postcard.workspace = true
 ron.workspace = true
 
