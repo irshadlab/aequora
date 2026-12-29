@@ -314,3 +314,13 @@ The disposable PostgreSQL tests `reviewed_task_coverage_previews_then_publishes_
 **Owner gate.** For each deployed application, the authorized owner must associate the tenant, scope, schema version, journal and snapshot boundaries, reviewed subject mappings, legal holds and exact page route with an approval under its pinned role. Unreviewed records and external deletion without verified evidence remain blocked. The example inventories only exercise the repository path for `AEQ-INV-GOV001`–`GOV009`.
 
 [Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
+
+## ARM64 host qualification
+
+[ARM64 host checks](deployment-topologies-completion.md#arm64-host-qualification) used three independent disposable PostgreSQL databases. The local build included the `postgres` feature. The target ran these exact tests with configured test URLs, with one passing test required from each invocation.
+
+- `attendance_classification_publishes_real_journal_and_snapshot_coverage` checks the teacher and student mapping across both surfaces and rejects unclassified input. [School application](../crates/aequora/examples/school_erp.rs)
+- `attendance_classification_bounded_workload` exercises 256 authority commits, 256 journal classifications and a verified snapshot on the host.
+- `reviewed_task_coverage_previews_then_publishes_exact_subjects` exercises preview and publication under the task classifier. [Task reviewer](../crates/aequora/examples/support/task_coverage.rs)
+
+For AEQ-INV-GOV001–009, production still requires owners to reconcile deployed schema versions, free-text subjects, identity history and deletions against the actual inventory. Customer erasure execution requires approved mappings, a governed target and provider receipts.
