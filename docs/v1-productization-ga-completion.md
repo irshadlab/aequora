@@ -234,3 +234,15 @@ The task example now signs the specific page, source identity and writer generat
 **Acceptance pending.** Owners must approve real inventories, role bindings and target-fleet changes. Provider signing, storage, regional routing, extended soak on production hardware and measured regional recovery need independently collected evidence. The two unpaced runs remain failed. The prior individual storage response has no definitive original trace.
 
 [Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
+
+## Managed credentials and bounded load
+
+The release-review example now cites `AEQ-INV-001` for operation identity together with `AEQ-INV-PG002` and `AEQ-INV-VERIFY005`. The executable identifiers remain stable. See [Part 48](testkit-verification-quality-gates-completion.md#managed-credentials-and-bounded-load) for the test mapping.
+
+**Release decision.** The repository supplies host admission, independent review, receipt checks and workload evidence for the profiles in [Part 45](deployment-topologies-completion.md#managed-credentials-and-bounded-load) and [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load). The local trial recovered the read path and exercised the writer contract separately under [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#managed-credentials-and-bounded-load). The failed rate and storage profiles still count as failures. The passing profiles used different admission policies. Release owners must select the operating envelope and supply the required target evidence.
+
+**Acceptance still open.** Domain owners must sign real tenant inventories. Operations must document controlled identity issuance, fleet renewal and rollback. Independent signing, receipt storage and retention services need actual policy and custody evidence. Regional writer isolation and traffic restoration, hosted recovery, target-hardware capacity, release-scale endurance and the existing device and distribution gates remain outstanding.
+
+Both authority runs qualified locally. The final client admitted 12 of 12 devices and acknowledged all 101,520 measured operations in 603.400 seconds. After shutdown and cold restart the receipt, event and audit identities reconciled. The per-device spread was eight operations. Owner sign-off on target hardware and duration, the full customer workload, regional handoff and recovery remain production criteria. See [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load) for both release profiles.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
