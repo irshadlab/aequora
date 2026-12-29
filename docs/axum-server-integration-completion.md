@@ -118,3 +118,9 @@ The loopback collector accepted a detached Ed25519 grant signed by the separate 
 The real hosted HTTP reply-loss regression also passed in 110.73 seconds at the recovery endpoint. See [Part 38](stoolap-local-persistence-completion.md#fenced-file-retention-and-supervised-hosts).
 
 [Verification and deployment gates](../plan.md#fenced-file-retention-and-supervised-hosts)
+
+## Managed credentials and bounded load
+
+The [collector](../crates/aequora/examples/postgres_collector.rs) reads its signed listener and incident grant from a manager-provided snapshot. `live_external_collector_refuses_wrong_incident_and_marks_partial_coverage` passed on disposable PostgreSQL. `deployed_listener_and_worker_stop_together_on_regional_drain` passed in the Axum gate with a local socket. The capped workload in [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load) blocked every synthetic adversarial attempt. Production collector access, transport authentication, network isolation and regional traffic admission need target testing.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
