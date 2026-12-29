@@ -143,7 +143,7 @@ pub const SQLITE_ADAPTER_MANIFEST: AdapterManifest = AdapterManifest {
     name: "sqlite",
     adapter_version: env!("CARGO_PKG_VERSION"),
     tested_aequora_version: env!("CARGO_PKG_VERSION"),
-    tested_database_versions: &["SQLite 3.46 (bundled)"],
+    tested_database_versions: &["SQLite 3.54.1 (bundled)"],
     roles: &[
         AdapterRole::LocalWritable,
         AdapterRole::ReplicaSink,
@@ -187,7 +187,7 @@ pub const SQLITE_STORAGE_ADAPTER_MANIFEST: adapter_sdk::AdapterManifest =
         roles: SQLITE_SDK_ROLES,
         capabilities: SQLITE_SDK_CAPABILITIES,
         support: adapter_sdk::AdapterSupport::Official,
-        supported_engine_versions: &["SQLite 3.46 (bundled)"],
+        supported_engine_versions: &["SQLite 3.54.1 (bundled)"],
         supported_targets: &["x86_64-unknown-linux-gnu"],
         known_limitations: &[
             "non-Linux desktop and mobile targets require target-bound certification",
