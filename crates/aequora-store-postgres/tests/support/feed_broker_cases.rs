@@ -105,7 +105,10 @@ pub(super) async fn verify(
         backend, authority, spec, policy, tenant, scope,
     )
     .await?;
-    verify_prior_epoch_recovery(backend, authority, fourth, fifth, tenant, fenced).await
+    Box::pin(verify_prior_epoch_recovery(
+        backend, authority, fourth, fifth, tenant, fenced,
+    ))
+    .await
 }
 
 async fn enqueue(
