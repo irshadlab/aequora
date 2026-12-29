@@ -76,6 +76,8 @@ name = "derive_operation"
 required-features = ["macros"]
 
 [dev-dependencies]
+tracing.workspace = true
+tracing-subscriber.workspace = true
 aequora-codec = { version = "0.1.1", path = "../aequora-codec", features = ["json"] }
 aequora-diagnostics = { version = "0.1.1", path = "../aequora-diagnostics" }
 aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
