@@ -236,3 +236,11 @@ The task example now signs the specific page, source identity and writer generat
 **Acceptance pending.** Owners must approve real inventories, role bindings and target-fleet changes. Provider signing, storage, regional routing, extended soak on production hardware and measured regional recovery need independently collected evidence. The two unpaced runs remain failed. The prior individual storage response has no definitive original trace.
 
 [Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
+
+## Managed credentials and bounded load
+
+Host admission and staged checks now consume bounded credential metadata through [Part 45](deployment-topologies-completion.md#managed-credentials-and-bounded-load). The reviewer handoff and external receipt trials are in [Part 15](cryptographic-integrity-key-management-e2e-completion.md#managed-credentials-and-bounded-load) and [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#managed-credentials-and-bounded-load). The witness and standby exercise in [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#managed-credentials-and-bounded-load) used a local replica. The operational owner still owes independent role custody, authorized production inventory review, policy rollout, regional router and recovery evidence and sustained capacity sign-off. [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load) retains both unsuccessful load profiles.
+
+Both authority runs qualified locally. The final client admitted 12 of 12 devices and acknowledged all 101,520 measured operations in 603.400 seconds. After shutdown and cold restart the receipt, event and audit identities reconciled. The per-device spread was eight operations. Owner sign-off on target hardware and duration, the full customer workload, regional handoff and recovery remain production criteria. See [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load) for both release profiles.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
