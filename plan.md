@@ -563,6 +563,31 @@ The follow-up [capacity and host checks](#managed-credentials-and-bounded-load) 
 
 **External evidence.** Repeat on the target authority with independent generators, approved hardware, tenant distribution and duration. Production soak, regional handoff and the restored hosted authority replay need owner evidence.
 
+## ARM64 host qualification
+
+The operator-supplied ARM64 machine ran a private synthetic load qualification. The verified runtime package is available under `~/.local/share/aequora/qualification/arm64-9c18a21e2d69` for the SSH account. Use the [deployment report](docs/deployment-topologies-completion.md#arm64-host-qualification) for the manifest, unit scope and startup boundaries.
+
+| Host check | Verdict | Report |
+| --- | --- | --- |
+| Local ARM64 release build, transfer, integrity and seven unit checks | Passed | [Part 45](docs/deployment-topologies-completion.md#arm64-host-qualification) |
+| Worker registration, execution and receipt | Passed with a new fixture DB | [Part 23](docs/background-jobs-durable-workflows-side-effects-completion.md#arm64-host-qualification) |
+| Worker replacement signature, rejection and restart | Passed after repairing the test controller | [Part 45](docs/deployment-topologies-completion.md#arm64-host-qualification) |
+| Collector incident filtering and partial evidence | Passed | [Part 46](docs/observability-production-telemetry-completion.md#arm64-host-qualification) |
+| Collector replacement signature, rejection and restart | Passed | [Part 45](docs/deployment-topologies-completion.md#arm64-host-qualification) |
+| Attendance journal and snapshot subjects | Passed | [Part 14](docs/data-governance-retention-erasure-completion.md#arm64-host-qualification) |
+| Bounded classification | 256 commits and 256 classifications | [Part 14](docs/data-governance-retention-erasure-completion.md#arm64-host-qualification) |
+| Task subject preview and publication | Passed | [Part 14](docs/data-governance-retention-erasure-completion.md#arm64-host-qualification) |
+| Eight clients raw and paced | Both passed, pacing reduced p99 from 225.18 to 18.71 ms | [Part 18](docs/backpressure-admission-fairness-overload-completion.md#arm64-host-qualification) |
+| Twelve clients with and without a two-exchange ceiling | 65,508 and 65,420 acknowledgements with zero client retries and zero failed Tx B attempts | [Part 47](docs/benchmarking-capacity-planning-completion.md#arm64-host-qualification) |
+| Process health, rejection and transaction correlation | Stable adjacent services and zero denials on legitimate runs | [Part 46](docs/observability-production-telemetry-completion.md#arm64-host-qualification) |
+| PostgreSQL restart and logical restore | All four counts reached 130,931 twice | [Part 37](docs/postgresql-neon-authority-completion.md#arm64-host-qualification) |
+| Stoolap recovery on actual ARM64 Linux | Passed after runtime temp directory repair | [Part 38](docs/stoolap-local-persistence-completion.md#arm64-host-qualification) |
+| Live authority test selection and both exit codes | Passed for four complete profiles | [Part 48](docs/testkit-verification-quality-gates-completion.md#arm64-host-qualification) |
+
+**Repository follow-up.** The [host load failures and reruns](docs/benchmarking-capacity-planning-completion.md#arm64-host-qualification) retain the two historic failures, the interrupted allocation run and the retry verdicts. The earlier isolated eight-client storage fault still lacks a historical trace. Tenant pacing and an in-flight bound are both executable. A hardware change can shift the achieved request rate.
+
+**Deployment and ownership.** Test inputs used synthetic subjects and short-lived fixture signatures. Real schema coverage and approval, fleet enrollment and continuous renewal, provider custody and retention proof, physical regional fences, route reversal, hosted authority recovery and an approved sustained workload remain operator gates. The deployed package is a private qualification build. Public listener activation requires application-specific credentials and routing. [Release decision](docs/v1-productization-ga-completion.md#arm64-host-qualification)
+
 ## Implementation workflow
 
 For each future part:
