@@ -27,21 +27,21 @@ stoolap = ["dep:aequora-store-stoolap"]
 testkit = []
 
 [dependencies]
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-adapter-sdk = { version = "0.1.1", path = "../aequora-adapter-sdk" }
-aequora-client = { version = "0.1.1", path = "../aequora-client" }
-aequora-registry = { version = "0.1.1", path = "../aequora-registry" }
-aequora-security = { version = "0.1.1", path = "../aequora-security" }
-aequora-server = { version = "0.1.1", path = "../aequora-server" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
-aequora-authority = { version = "0.1.1", path = "../aequora-authority", optional = true }
-aequora-macros = { version = "0.1.1", path = "../aequora-macros", optional = true }
-aequora-profile = { version = "0.1.1", path = "../aequora-profile", optional = true }
-aequora-axum = { version = "0.1.1", path = "../aequora-axum", optional = true }
-aequora-http = { version = "0.1.1", path = "../aequora-http", optional = true }
-aequora-store-postgres = { version = "0.1.1", path = "../aequora-store-postgres", optional = true }
-aequora-store-sqlite = { version = "0.1.1", path = "../aequora-store-sqlite", optional = true }
-aequora-store-stoolap = { version = "0.1.1", path = "../aequora-store-stoolap", optional = true }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-adapter-sdk = { version = "0.2.0", path = "../aequora-adapter-sdk" }
+aequora-client = { version = "0.2.0", path = "../aequora-client" }
+aequora-registry = { version = "0.2.0", path = "../aequora-registry" }
+aequora-security = { version = "0.2.0", path = "../aequora-security" }
+aequora-server = { version = "0.2.0", path = "../aequora-server" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
+aequora-authority = { version = "0.2.0", path = "../aequora-authority", optional = true }
+aequora-macros = { version = "0.2.0", path = "../aequora-macros", optional = true }
+aequora-profile = { version = "0.2.0", path = "../aequora-profile", optional = true }
+aequora-axum = { version = "0.2.0", path = "../aequora-axum", optional = true }
+aequora-http = { version = "0.2.0", path = "../aequora-http", optional = true }
+aequora-store-postgres = { version = "0.2.0", path = "../aequora-store-postgres", optional = true }
+aequora-store-sqlite = { version = "0.2.0", path = "../aequora-store-sqlite", optional = true }
+aequora-store-stoolap = { version = "0.2.0", path = "../aequora-store-stoolap", optional = true }
 
 [[example]]
 name = "in_process"
@@ -78,14 +78,14 @@ required-features = ["macros"]
 [dev-dependencies]
 tracing.workspace = true
 tracing-subscriber.workspace = true
-aequora-codec = { version = "0.1.1", path = "../aequora-codec", features = ["json"] }
-aequora-diagnostics = { version = "0.1.1", path = "../aequora-diagnostics" }
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-testkit = { version = "0.1.1", path = "../aequora-testkit" }
-aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
-aequora-observability = { version = "0.1.1", path = "../aequora-observability" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
-aequora-store = { version = "0.1.1", path = "../aequora-store" }
+aequora-codec = { version = "0.2.0", path = "../aequora-codec", features = ["json"] }
+aequora-diagnostics = { version = "0.2.0", path = "../aequora-diagnostics" }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-testkit = { version = "0.2.0", path = "../aequora-testkit" }
+aequora-authority = { version = "0.2.0", path = "../aequora-authority" }
+aequora-observability = { version = "0.2.0", path = "../aequora-observability" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
+aequora-store = { version = "0.2.0", path = "../aequora-store" }
 async-trait.workspace = true
 axum.workspace = true
 blake3.workspace = true
