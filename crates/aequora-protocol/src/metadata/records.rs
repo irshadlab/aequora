@@ -38,38 +38,70 @@ macro_rules! uuid_id {
     };
 }
 
-uuid_id!(/// Durable subscription identity.
-    SubscriptionId);
-uuid_id!(/// Durable local conflict identity.
-    ConflictId);
-uuid_id!(/// Durable bootstrap attempt identity.
-    BootstrapJobId);
-uuid_id!(/// Durable snapshot lease identity.
-    SnapshotLeaseId);
-uuid_id!(/// Import workflow identity.
-    ImportJobId);
-uuid_id!(/// Export workflow identity.
-    ExportJobId);
-uuid_id!(/// Replay artifact identity.
-    ReplayArtifactId);
-uuid_id!(/// Legal hold identity.
-    LegalHoldId);
-uuid_id!(/// Erasure request identity.
-    ErasureRequestId);
-uuid_id!(/// Purge workflow identity.
-    PurgeJobId);
-uuid_id!(/// Client purge directive identity.
-    PurgeDirectiveId);
-uuid_id!(/// Durable side-effect intent identity.
-    SideEffectIntentId);
-uuid_id!(/// Opaque public key identity; private material is never represented here.
-    KeyId);
-uuid_id!(/// Stable metadata storage-surface identity.
-    StorageSurfaceId);
-uuid_id!(/// Replica identity for regional control-plane watermarks.
-    ReplicaId);
-uuid_id!(/// Worker identity for durable jobs.
-    WorkerId);
+uuid_id!(
+    /// Durable subscription identity.
+    SubscriptionId
+);
+uuid_id!(
+    /// Durable local conflict identity.
+    ConflictId
+);
+uuid_id!(
+    /// Durable bootstrap attempt identity.
+    BootstrapJobId
+);
+uuid_id!(
+    /// Durable snapshot lease identity.
+    SnapshotLeaseId
+);
+uuid_id!(
+    /// Import workflow identity.
+    ImportJobId
+);
+uuid_id!(
+    /// Export workflow identity.
+    ExportJobId
+);
+uuid_id!(
+    /// Replay artifact identity.
+    ReplayArtifactId
+);
+uuid_id!(
+    /// Legal hold identity.
+    LegalHoldId
+);
+uuid_id!(
+    /// Erasure request identity.
+    ErasureRequestId
+);
+uuid_id!(
+    /// Purge workflow identity.
+    PurgeJobId
+);
+uuid_id!(
+    /// Client purge directive identity.
+    PurgeDirectiveId
+);
+uuid_id!(
+    /// Durable side-effect intent identity.
+    SideEffectIntentId
+);
+uuid_id!(
+    /// Opaque public key identity; private material is never represented here.
+    KeyId
+);
+uuid_id!(
+    /// Stable metadata storage-surface identity.
+    StorageSurfaceId
+);
+uuid_id!(
+    /// Replica identity for regional control-plane watermarks.
+    ReplicaId
+);
+uuid_id!(
+    /// Worker identity for durable jobs.
+    WorkerId
+);
 
 /// Stable semantic digest used for immutable payload comparison.
 pub type Digest = [u8; 32];
