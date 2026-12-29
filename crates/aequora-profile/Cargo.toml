@@ -8,15 +8,15 @@ description = "Validated aggregate and operation consistency profiles for Aequor
 repository.workspace = true
 
 [dependencies]
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-store = { version = "0.1.1", path = "../aequora-store" }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-store = { version = "0.2.0", path = "../aequora-store" }
 blake3.workspace = true
 postcard.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-proptest = "=1.6.0"
+proptest = "=1.12.0"
 
 [lints]
 workspace = true
