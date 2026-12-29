@@ -219,6 +219,15 @@ offline attendance accepted and reconciled at sequence 1
 
 Read the [complete tutorial](TUTORIAL.md) to build the same vertical slice step by step.
 
+Additional runnable examples in `crates/aequora/examples/`:
+
+| Example | Required features | Purpose |
+|---|---|---|
+| `postgres_collector` | `postgres,axum` | PostgreSQL-backed collector service (loads managed credentials via `CREDENTIALS_DIRECTORY` / systemd `LoadCredential`) |
+| `postgres_workers` | `postgres,axum` | PostgreSQL-backed worker service (loads managed credentials) |
+| `realworld_server` | `axum,testkit` | Real-world HTTP sync server harness (supports `--require-clean-commits` when `AEQUORA_STRESS_POSTGRES_URL` is set) |
+| `realworld_stress` | `axum,http-client,stoolap,testkit` | Bounded-concurrency stress/load client (supports `--respect-admission` pacing) |
+
 Run the real-world distributed simulation and containerized chaos suites:
 
 ```bash
@@ -320,6 +329,10 @@ aequora = { version = "0.1", features = ["postgres", "axum"] }
 aequora = { version = "0.1", features = ["stoolap", "postgres", "axum", "http-client", "testkit"] }
 ```
 
+In `crates/aequora/Cargo.toml`, the `axum`, `http-client`, `postgres`, `sqlite`, and `stoolap`
+features are compatibility switches for integration examples; application code should prefer
+adding the owning adapter or integration crate directly.
+
 The database-neutrality gate compiles custom/custom, Stoolap/custom, SQLite/custom,
 custom/PostgreSQL, Stoolap/PostgreSQL, and SQLite/PostgreSQL profiles to prevent cross-adapter
 leakage.
@@ -398,17 +411,21 @@ let backend = SqlxPostgresBackend::connect_neon(
 ```
 
 The Neon constructor enforces certificate/hostname verification and scale-to-zero-friendly pooling.
+`aequora-store-postgres` retries `55P03` scope sequence upsert contention after rollback and emits
+correlated failed Tx B observability metrics.
 
 ### Axum/HTTP boundary
 
 The Axum integration exposes:
 
 ```text
-POST /sync/v1/exchange       bounded incremental push/pull
-POST /sync/v1/bootstrap      resumable snapshot bootstrap
-GET  /sync/v1/health         compatibility liveness alias
-GET  /sync/v1/health/live    process liveness
-GET  /sync/v1/health/ready   bounded dependency readiness
+POST /sync/v1/exchange            bounded incremental push/pull
+POST /sync/v1/bootstrap           resumable snapshot bootstrap
+POST /sync/v1/snapshot-installed  snapshot install confirmation (when recovery is enabled)
+GET  /sync/v1/health              compatibility liveness alias
+GET  /sync/v1/health/live         process liveness
+GET  /sync/v1/ready               readiness alias
+GET  /sync/v1/health/ready        bounded dependency readiness
 ```
 
 The host application must authenticate JWT/session/mTLS credentials and insert a verified
@@ -475,7 +492,8 @@ The Dioxus integration is archived under
 
 ### Configuration, Secrets, Policy & Feature Flags
 
-`aequora-config` pairs with `aequora-security` (via `Secret<T>`, `RuntimePolicy`, and Part 43 policy schemas) to enforce:
+`aequora-config` (via `Secret<T>` and Part 43 policy schemas) pairs with `aequora-security`
+(via `RuntimePolicy`) to enforce:
 - Secret-free RON configuration schemas validated at compile/boot time.
 - Isolated out-of-band secret resolution (environment, file, or cloud secret managers).
 - Dynamic tenant admission policies and feature flag evaluations without modifying application code.
@@ -489,7 +507,7 @@ The Dioxus integration is archived under
 ### Supply Chain Security & Deployment Topologies
 
 - **Supply Chain Governance (`aequora-supply-chain`)**: Automated SBOM generation (`RON` / CycloneDX), dependency license verification, capability-based risk scoring, and tamper-evident release provenance.
-- **Deployment Topologies (`aequora-deployment`)**: Production deployment manifests and topology profiles for single-node, high-availability, multi-region, edge, and air-gapped operations.
+- **Deployment Topologies (`aequora-deployment`)**: Production deployment manifests and topology profiles for single-node, high-availability, multi-region, edge, and air-gapped operations. The systemd service units under `deploy/systemd/` use `LoadCredential` for managed credential delivery.
 
 ## Workspace map
 
@@ -511,8 +529,12 @@ The CLI package provides both `aequora` and `aequora-registry`. Run registry ver
 `cargo run -p aequora-cli --bin aequora-registry -- verify .`. Test tools live under
 `aequora_testkit::{model, loadgen, benchkit, certification}`.
 
-Run `cargo run -q -p aequora-dev -- summary` for the live workspace graph or
-`cargo run -q -p aequora-dev -- graph aequora-client` for one crate's dependency direction.
+Run `cargo run -q -p aequora-dev -- summary` for the live workspace graph,
+`cargo run -q -p aequora-dev -- graph aequora-client` for one crate's dependency direction, or
+`cargo run -q -p aequora-dev -- architecture check` / `architecture map` for layer policy checks
+and the declared dependency map.
+Use `cargo run -q -p aequora-dev -- coordination|scheduler|scope|live explain` (and `status` where
+supported) for runtime contract diagnostics.
 Use `cargo run -q -p aequora-dev -- profile list`, `profile explain <kind>`, `profile verify
 <manifest.ron>`, or `profile compare <old.ron> <new.ron>` for profile governance.
 Use `cargo run -q -p aequora-dev -- replay explain`, `replay verify <bundle.ron>`, or `replay
@@ -526,10 +548,11 @@ Use `cargo run -q -p aequora-dev -- crypto policy` or `crypto registry-verify
 Use `cargo run -q -p aequora-dev -- performance explain`, `performance profile <name>`,
 `performance workload-verify <workload.ron>`, or `performance compare <baseline.ron>
 <candidate.ron>` for Part 19 memory budgets and reproducible regression diagnostics.
-Part 20 resource policy is available under `aequora::client_resources`; applications select a
+Part 20 resource policy is available under `aequora_client::resources` (and re-exported in
+`aequora_client::prelude`); applications select a
 `ClientResourceProfile`, feed coarse platform signals through `PlatformResourceMonitor`, and retain
 durable work while admission reduces or defers bounded units.
-Part 21 compatibility policy is available under `aequora::compatibility`; the runtime-neutral
+Part 21 compatibility policy is available under `aequora_protocol::compat`; the runtime-neutral
 negotiator selects a server-governed session profile, rejects security/semantic downgrades, and
 keeps protocol, authority epoch, operation schema, snapshot schema, and local-store versions
 independent. Use `aequora compat show`, `compat matrix`, `compat deprecated`, `compat check-client`,
@@ -605,7 +628,7 @@ AEQUORA_TEST_POSTGRES_URL='postgres://...' \
 Neon requires both `AEQUORA_TEST_NEON_POOLED_URL` and `AEQUORA_TEST_NEON_DIRECT_URL`. A test that
 skips because these variables are absent is not a current live-database proof.
 
-CI also builds all fuzz targets, the Criterion harness, both runnable examples, and every
+CI also builds all fuzz targets, the Criterion harness, all runnable examples, and every
 publishable package.
 
 ## Local retrieval-first developer workflow
