@@ -80,3 +80,9 @@ The paced six-client run rejected 11,280 of 11,280 adversarial attempts, drained
 `outstanding_work_is_bounded_before_pacing_and_drain_has_no_offer_deadline` covers saturation, deadline expiry, drain and permit release. `tenant_pacing_has_one_shared_deadline_and_no_backlog_burst` covers rate scheduling. In the eight-client unpaced control the admission counter and transport both recorded 187 rate denials. A retry-free qualification failed even though every offered operation eventually completed. See [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load) for the paced evidence and environment gates. Server policy and transaction semantics are independent of the optional client control.
 
 [Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
+
+## Scope locks and load qualification
+
+[realworld_stress](../crates/aequora/examples/realworld_stress.rs) accepts `--respect-admission` to pace a shared tenant at 56 exchanges/s with at most two outstanding exchanges, bounded by client count. Mixing this preset with either explicit control fails input validation. `TenantAdmission::acquire` holds a semaphore permit before consuming a single governor token. All legitimate clients share this budget through final drain. Missed slots expire. Adversarial offers use a distinct tenant.
+
+The 40-second eight-client [control pair](benchmarking-capacity-planning-completion.md#scope-locks-and-load-qualification) observed 220 rate denials in the raw case and zero under the preset. The server retains its rate and burst settings. Multiple generators sharing a tenant must divide its budget. Fleet capacity and production fairness remain open (AEQ-INV-LOAD001–009).
