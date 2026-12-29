@@ -28,7 +28,10 @@ use std::{
     time::{Duration, Instant},
 };
 use stress_auth::StressAuthKey;
-use tokio::{sync::Mutex, task::JoinHandle};
+use tokio::{
+    sync::{Mutex, Semaphore, SemaphorePermit},
+    task::JoinHandle,
+};
 
 type DynError = Box<dyn Error + Send + Sync>;
 type HarnessEngine = ClientSyncEngine<StoolapStore<StoolapDatabase>, HttpTransport>;
@@ -68,6 +71,7 @@ struct HarnessConfig {
     skip_functional: bool,
     interval_ms: Option<u16>,
     tenant_exchange_rate: Option<u32>,
+    max_in_flight: Option<usize>,
     qualification: Option<(u32, u32)>,
     max_conflict_bps: Option<u32>,
 }
@@ -84,6 +88,7 @@ impl HarnessConfig {
             skip_functional: false,
             interval_ms: None,
             tenant_exchange_rate: None,
+            max_in_flight: None,
             max_conflict_bps: None,
             qualification: None,
         })
@@ -103,6 +108,15 @@ impl HarnessConfig {
                         1,
                         MAX_CONCURRENCY,
                     )?;
+                }
+                "--max-in-flight" => {
+                    ensure(config.max_in_flight.is_none(), "duplicate in-flight limit")?;
+                    config.max_in_flight = Some(parse_bounded(
+                        &next_value(&mut arguments, "maximum in-flight exchanges")?,
+                        "maximum in-flight exchanges",
+                        1,
+                        MAX_CONCURRENCY,
+                    )?);
                 }
                 "--duration" => {
                     ensure(!duration_seen, "duration supplied twice")?;
@@ -184,6 +198,11 @@ impl HarnessConfig {
     }
 
     fn validate_soak(&self) -> Result<(), DynError> {
+        ensure(
+            self.max_in_flight
+                .is_none_or(|n| (1..=self.concurrency).contains(&n)),
+            "in-flight limit exceeds client count",
+        )?;
         ensure(
             self.max_conflict_bps.is_none() || self.qualification.is_some(),
             "a conflict budget requires qualification",
@@ -553,6 +572,7 @@ fn ensure(condition: bool, message: &'static str) -> Result<(), DynError> {
 
 #[derive(Default)]
 struct Counters {
+    participating_clients: AtomicU64,
     offered: AtomicU64,
     rejected: AtomicU64,
     operations: AtomicU64,
@@ -664,12 +684,11 @@ async fn run_legitimate_worker(
     );
 
     let mut sequence = 1_u64;
+    let mut participated = false;
     while Instant::now() < shared.stop_time {
-        if let Some(pacer) = &shared.pacer
-            && !pacer.admit(Some(shared.stop_time)).await
-        {
+        let Some(slot) = shared.admission.acquire(Some(shared.stop_time)).await else {
             break;
-        }
+        };
         let offered_at = Instant::now();
         // Retry queued intents before admitting another batch on this device.
         if pending_outbox(engine.store().backend()).map_err(|_| ())? == 0 {
@@ -683,12 +702,20 @@ async fn run_legitimate_worker(
                 &shared.counters,
             )?;
         }
-        exchange_once(&engine, &shared.counters, &shared.latencies).await;
+        // Always run the exchange, even after this device has contributed.
+        participated |= exchange_once(&engine, &shared.counters, &shared.latencies).await;
+        drop(slot);
         let pause = config.interval_ms.map_or(Duration::from_millis(3), |ms| {
             Duration::from_millis(u64::from(ms)).saturating_sub(offered_at.elapsed())
         });
         tokio::time::sleep(pause.min(shared.stop_time.saturating_duration_since(Instant::now())))
             .await;
+    }
+    if participated {
+        shared
+            .counters
+            .participating_clients
+            .fetch_add(1, Ordering::Relaxed);
     }
     // Keep the original IDs and let the SDK honor its retry scheduler. A
     // deferred response is not a drained outbox, even after the timer ends.
@@ -698,9 +725,7 @@ async fn run_legitimate_worker(
         }
         let backoff = 20_u64 << attempt.min(6);
         tokio::time::sleep(Duration::from_millis(backoff)).await;
-        if let Some(pacer) = &shared.pacer {
-            pacer.admit(None).await;
-        }
+        let _slot = shared.admission.acquire(None).await.ok_or(())?;
         exchange_once(&engine, &shared.counters, &shared.latencies).await;
     }
     if pending_outbox(engine.store().backend()).map_err(|_| ())? == 0 {
@@ -726,7 +751,7 @@ struct WorkerPopulation {
     entity_type: EntityType,
 }
 
-// Serialize only admission of a legitimate exchange, never the exchange itself.
+// Schedule exchange starts separately from the bound on outstanding work.
 // Do not spend missed slots after a slow response. All devices on this tenant
 // share a single schedule, including retries and final drains.
 struct TenantPacer {
@@ -757,9 +782,46 @@ impl TenantPacer {
     }
 }
 
+// Acquire capacity before reserving a rate slot. Otherwise a stalled writer
+// can release a queue of previously paced exchanges in one burst.
+struct TenantAdmission {
+    slots: Semaphore,
+    pacer: Option<TenantPacer>,
+}
+
+impl TenantAdmission {
+    fn new(config: &HarnessConfig, start: Instant) -> Self {
+        Self {
+            slots: Semaphore::new(config.max_in_flight.unwrap_or(config.concurrency)),
+            pacer: config
+                .tenant_exchange_rate
+                .map(|rate| TenantPacer::new(rate, start)),
+        }
+    }
+
+    async fn acquire(&self, end: Option<Instant>) -> Option<SemaphorePermit<'_>> {
+        let permit = match end {
+            Some(stop) => tokio::time::timeout_at(stop.into(), self.slots.acquire())
+                .await
+                .ok()?
+                .ok()?,
+            None => self.slots.acquire().await.ok()?,
+        };
+        if end.is_some_and(|stop| Instant::now() >= stop) {
+            return None;
+        }
+        if let Some(pacer) = &self.pacer
+            && !pacer.admit(end).await
+        {
+            return None;
+        }
+        Some(permit)
+    }
+}
+
 #[derive(Clone)]
 struct WorkerShared {
-    pacer: Option<Arc<TenantPacer>>,
+    admission: Arc<TenantAdmission>,
     population: WorkerPopulation,
     stop_time: Instant,
     hot_keys: Arc<Vec<EntityId>>,
@@ -821,7 +883,11 @@ fn offer_batch(
     Ok(())
 }
 
-async fn exchange_once(engine: &HarnessEngine, counters: &Counters, latencies: &Mutex<Vec<f64>>) {
+async fn exchange_once(
+    engine: &HarnessEngine,
+    counters: &Counters,
+    latencies: &Mutex<Vec<f64>>,
+) -> bool {
     engine.request_work_class(WorkClass::Interactive);
     let started = Instant::now();
     match engine.run_once().await {
@@ -847,13 +913,16 @@ async fn exchange_once(engine: &HarnessEngine, counters: &Counters, latencies: &
                     .dropped_latency_samples
                     .fetch_add(1, Ordering::Relaxed);
             }
+            true
         }
         Err(error) if error.is_transient() => {
             counters.record_transient(&error);
             tokio::time::sleep(Duration::from_millis(15)).await;
+            false
         }
         Err(error) => {
             record_unhandled(counters, "sync exchange", &error);
+            false
         }
     }
 }
@@ -959,9 +1028,7 @@ async fn run_stress(
         entity_type: EntityType::new(TASK_ENTITY_TYPE)?,
     };
     let shared = WorkerShared {
-        pacer: config
-            .tenant_exchange_rate
-            .map(|rate| Arc::new(TenantPacer::new(rate, started))),
+        admission: Arc::new(TenantAdmission::new(config, started)),
         population,
         stop_time,
         hot_keys,
@@ -1013,6 +1080,7 @@ async fn report_and_validate(
     let exchanges = counters.exchanges.load(Ordering::Relaxed);
     let errors = counters.unhandled_errors.load(Ordering::Relaxed);
     let transient = counters.transient_errors.load(Ordering::Relaxed);
+    let participating = counters.participating_clients.load(Ordering::Relaxed);
     let offered = counters.offered.load(Ordering::Relaxed);
     let rejected = counters.rejected.load(Ordering::Relaxed);
     let conflicts = counters.conflicts.load(Ordering::Relaxed);
@@ -1030,6 +1098,10 @@ async fn report_and_validate(
     let elapsed_seconds = elapsed.as_secs_f64();
 
     println!("==========================================================================");
+    println!(
+        "Clients completing an exchange before drain: {participating}/{}",
+        config.concurrency
+    );
     println!("Elapsed: {elapsed_seconds:.2}s; exchanges: {exchanges}; operations: {operations}");
     println!("Offered: {offered}; acknowledged: {operations}; rejected: {rejected}");
     println!("Errors: {errors}; expected transient faults: {transient}; conflicts: {conflicts}");
@@ -1048,6 +1120,7 @@ async fn report_and_validate(
         // Each offered ID must finish once. Retries and pull-only exchanges add no offers.
         let outcomes = u128::from(operations) + u128::from(conflicts) + u128::from(rejected);
         let qualified = operations > 0
+            && usize::try_from(participating) == Ok(config.concurrency)
             && outcomes == u128::from(offered)
             && rejected == 0
             && config.max_conflict_bps.is_none_or(|limit| {
@@ -1075,6 +1148,7 @@ async fn report_and_validate(
                 "maximum_conflict_bps":config.max_conflict_bps,
                 "errors":errors,"transient":transient,
                 "tenant_exchanges_per_second":config.tenant_exchange_rate,
+                "max_in_flight":config.max_in_flight, "participating_clients":participating,
                 "overloads":counters.overloads.load(Ordering::Relaxed),
                 "storage_faults":counters.storage_faults.load(Ordering::Relaxed),
                 "deadline_faults":counters.deadlines.load(Ordering::Relaxed),
@@ -1151,6 +1225,7 @@ mod tests {
             skip_functional: false,
             interval_ms: Some(125),
             tenant_exchange_rate: None,
+            max_in_flight: None,
             max_conflict_bps: None,
             qualification: Some((10, 4000)),
         };
@@ -1183,6 +1258,7 @@ mod tests {
             skip_functional: false,
             interval_ms: None,
             tenant_exchange_rate: None,
+            max_in_flight: None,
             max_conflict_bps: None,
             qualification: Some((1, 50)),
         };
@@ -1196,6 +1272,9 @@ mod tests {
         counters.attacks.store(1, Ordering::Relaxed);
         assert!(check().await.is_err());
         counters.blocked_attacks.store(1, Ordering::Relaxed);
+        // A successful drain or a different active client cannot qualify a starved worker.
+        assert!(check().await.is_err());
+        counters.participating_clients.store(1, Ordering::Relaxed);
         check().await?;
         counters.dropped_latency_samples.store(1, Ordering::Relaxed);
         assert!(check().await.is_err());
@@ -1207,6 +1286,26 @@ mod tests {
         assert!(check().await.is_err());
         samples.lock().await.clear();
         assert!(check().await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn outstanding_work_is_bounded_before_pacing_and_drain_has_no_offer_deadline()
+    -> Result<(), DynError> {
+        let mut config = HarnessConfig::defaults()?;
+        config.max_in_flight = Some(1);
+        config.tenant_exchange_rate = Some(1000);
+        let admission = TenantAdmission::new(&config, Instant::now());
+        let held = admission.acquire(None).await.ok_or("first exchange")?;
+        let deadline = Instant::now() + Duration::from_millis(10);
+        assert!(admission.acquire(Some(deadline)).await.is_none());
+        assert_eq!(admission.slots.available_permits(), 0);
+        drop(held);
+        assert!(admission.acquire(Some(deadline)).await.is_none());
+        assert!(admission.acquire(None).await.is_some());
+        assert_eq!(admission.slots.available_permits(), 1);
+        config.max_in_flight = Some(config.concurrency + 1);
+        assert!(config.validate_soak().is_err());
         Ok(())
     }
 
@@ -1234,11 +1333,13 @@ mod tests {
             skip_functional: false,
             interval_ms: None,
             tenant_exchange_rate: None,
+            max_in_flight: None,
             max_conflict_bps: Some(2500),
             qualification: Some((3, 50)),
         };
         let counters = Counters::default();
         counters.exchanges.store(1, Ordering::Relaxed);
+        counters.participating_clients.store(1, Ordering::Relaxed);
         let samples = Mutex::new(vec![10.0]);
         let check = || report_and_validate(&config, config.duration, &counters, &samples);
         counters.offered.store(4, Ordering::Relaxed);
