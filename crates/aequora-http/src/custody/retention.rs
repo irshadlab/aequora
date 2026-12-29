@@ -215,18 +215,31 @@ impl SignedRetentionSurface {
         let mut headers = credentials.headers().map_err(|_| DENIED)?;
         // Credentials may supply identity, but cannot redirect a read, override
         // create-only semantics, or turn readback into partial or cached evidence.
+        // Some gateways interpret these before conditional PUT reaches storage.
         for name in [
-            http::header::HOST,
-            http::header::RANGE,
-            http::header::CONTENT_LENGTH,
-            http::header::TRANSFER_ENCODING,
-            http::header::IF_MODIFIED_SINCE,
-            http::header::IF_UNMODIFIED_SINCE,
-            http::header::IF_MATCH,
-            http::header::IF_NONE_MATCH,
-            http::header::IF_RANGE,
-            http::header::CONTENT_RANGE,
-            http::header::CONTENT_ENCODING,
+            "x-http-method-override",
+            "x-method-override",
+            "x-http-method",
+            "x-original-url",
+            "x-rewrite-url",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "forwarded",
+            "connection",
+            "trailer",
+            "upgrade",
+            "proxy-authorization",
+            "host",
+            "range",
+            "content-length",
+            "transfer-encoding",
+            "if-modified-since",
+            "if-unmodified-since",
+            "if-match",
+            "if-none-match",
+            "if-range",
+            "content-range",
+            "content-encoding",
         ] {
             if headers.contains_key(name) {
                 return Err(DENIED);
