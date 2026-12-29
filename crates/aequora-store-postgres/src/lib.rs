@@ -1129,6 +1129,7 @@ pub struct SqlxPostgresBackend {
     transaction_pooling: bool,
     journal_config: PostgresJournalConfig,
     metrics: PostgresMetrics,
+    failure_observer: Option<Arc<dyn Fn(PostgresCommitFailure) + Send + Sync>>,
 }
 
 impl fmt::Debug for SqlxPostgresBackend {
@@ -1142,6 +1143,7 @@ impl fmt::Debug for SqlxPostgresBackend {
             .field("transaction_pooling", &self.transaction_pooling)
             .field("journal_config", &self.journal_config)
             .field("metrics", &self.metrics.snapshot())
+            .field("failure_observer", &self.failure_observer.is_some())
             .finish()
     }
 }
@@ -1447,6 +1449,7 @@ impl SqlxPostgresBackend {
             transaction_pooling: false,
             journal_config: PostgresJournalConfig::default(),
             metrics: PostgresMetrics::default(),
+            failure_observer: None,
         }
     }
 
@@ -1493,6 +1496,19 @@ impl SqlxPostgresBackend {
             .checked_div(capacity)
             .unwrap_or(1_000);
         u16::try_from(pressure.min(1_000)).unwrap_or(1_000)
+    }
+
+    /// Installs a payload-free observer on adapter-owned Tx B failures.
+    ///
+    /// These identifiers are high-cardinality. Restrict their use to authorized
+    /// diagnostic sinks, never metric labels. The callback must not block or panic.
+    #[must_use]
+    pub fn with_commit_failure_observer(
+        mut self,
+        observer: impl Fn(PostgresCommitFailure) + Send + Sync + 'static,
+    ) -> Self {
+        self.failure_observer = Some(Arc::new(observer));
+        self
     }
 
     /// Borrows the payload-free adapter metric recorder.
@@ -1698,6 +1714,7 @@ impl SqlxPostgresBackend {
         persist_commit_in_transaction(transaction, commit, authoritative_payload, &[])
             .await
             .map(CommitOutcome::Applied)
+            .map_err(|error| error.storage)
     }
 
     /// Publishes one server-originated entity change to every authorized scope atomically.
@@ -2290,6 +2307,7 @@ async fn connect_separate(
         transaction_pooling,
         journal_config: config.journal,
         metrics: PostgresMetrics::default(),
+        failure_observer: None,
     })
 }
 
@@ -2692,35 +2710,83 @@ async fn lock_authority_for_write(
     Ok(())
 }
 
+/// Diagnostic metadata for a failed adapter-owned authority attempt.
+/// Excludes statements, arguments, payloads, credentials and database messages.
+#[derive(Clone, Debug)]
+pub struct PostgresCommitFailure {
+    /// Stable identity across retries and duplicate delivery.
+    pub operation_id: OperationId,
+    /// Tenant owning the operation.
+    pub tenant_id: TenantId,
+    /// Journal scope of the operation.
+    pub scope_id: SyncScopeId,
+    /// Correlation carried in the original operation lineage.
+    pub correlation_id: CorrelationId,
+    /// Fixed phase label for the failing operation.
+    pub phase: &'static str,
+    /// Validated database code if the failing statement supplied one.
+    pub sqlstate: Option<String>,
+    /// One-based attempt within this adapter call.
+    pub attempt: u32,
+    /// Whether the adapter will replay the complete transaction.
+    pub retrying: bool,
+    /// Time spent on the failing attempt.
+    pub elapsed: Duration,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Contention {
+    Advisory,
+    ScopeSequence,
+}
+
 struct CommitAttemptError {
     storage: StoreError,
-    advisory_contention: bool,
+    sqlstate: Option<String>,
+    contention: Option<Contention>,
 }
 
 impl From<StoreError> for CommitAttemptError {
     fn from(storage: StoreError) -> Self {
         Self {
             storage,
-            advisory_contention: false,
+            sqlstate: None,
+            contention: None,
         }
     }
 }
 
 impl CommitAttemptError {
-    fn from_advisory_lock(error: sqlx::Error) -> Self {
-        // These blocking lock statements execute before the handler or any durable writes.
-        let advisory_contention = error
+    fn sql(error: sqlx::Error) -> Self {
+        let sqlstate = error
             .as_database_error()
             .and_then(sqlx::error::DatabaseError::code)
-            .is_some_and(|code| code == "55P03");
+            .filter(|code| {
+                code.len() == 5
+                    && code
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            })
+            .map(std::borrow::Cow::into_owned);
         Self {
             storage: postgres_error(error),
-            advisory_contention,
+            sqlstate,
+            contention: None,
         }
     }
 
+    // 55P03 also means NOWAIT refusal. Only these blocking statements in a
+    // backend-owned Tx B can opt in, after a confirmed full rollback.
+    fn lock(error: sqlx::Error, site: Contention) -> Self {
+        let mut result = Self::sql(error);
+        if result.sqlstate.as_deref() == Some("55P03") {
+            result.contention = Some(site);
+        }
+        result
+    }
+
     fn should_retry(&self) -> bool {
-        self.advisory_contention || self.storage.requires_transaction_retry()
+        self.contention.is_some() || self.storage.requires_transaction_retry()
     }
 }
 
@@ -2736,13 +2802,13 @@ async fn prepare_commit_in_transaction(
         sqlx::query("LOCK TABLE aequora_authority_state IN SHARE MODE")
             .execute(&mut **transaction)
             .await
-            .map_err(postgres_error)?;
+            .map_err(CommitAttemptError::sql)?;
         let initialized: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM aequora_authority_state WHERE singleton=TRUE)",
         )
         .fetch_one(&mut **transaction)
         .await
-        .map_err(postgres_error)?;
+        .map_err(CommitAttemptError::sql)?;
         if initialized {
             return Err(StoreError::leadership_lost(
                 "authoritative commit omitted the database authority fence",
@@ -2755,7 +2821,7 @@ async fn prepare_commit_in_transaction(
         .bind(operation_lock_key)
         .execute(&mut **transaction)
         .await
-        .map_err(CommitAttemptError::from_advisory_lock)?;
+        .map_err(|error| CommitAttemptError::lock(error, Contention::Advisory))?;
     let entity_lock_key = format!(
         "entity:{}:{}:{}",
         commit.tenant_id,
@@ -2766,7 +2832,7 @@ async fn prepare_commit_in_transaction(
         .bind(entity_lock_key)
         .execute(&mut **transaction)
         .await
-        .map_err(CommitAttemptError::from_advisory_lock)?;
+        .map_err(|error| CommitAttemptError::lock(error, Contention::Advisory))?;
     if let Some(row) = sqlx::query(
         "SELECT entity_version, server_sequence, event_id, correlation_id,
                 caused_by_kind, caused_by_id, payload_digest, operation_kind
@@ -2777,11 +2843,12 @@ async fn prepare_commit_in_transaction(
     .bind(commit.operation_id.as_uuid())
     .fetch_optional(&mut **transaction)
     .await
-    .map_err(postgres_error)?
+    .map_err(CommitAttemptError::sql)?
     {
         let stored_lineage = LineageContext {
             correlation_id: CorrelationId::from_uuid(
-                row.try_get("correlation_id").map_err(postgres_error)?,
+                row.try_get("correlation_id")
+                    .map_err(CommitAttemptError::sql)?,
             ),
             caused_by: lineage_ref_from_row(&row)?,
         };
@@ -2793,10 +2860,10 @@ async fn prepare_commit_in_transaction(
         }
         let payload_digest = row
             .try_get::<Vec<u8>, _>("payload_digest")
-            .map_err(postgres_error)?;
+            .map_err(CommitAttemptError::sql)?;
         let operation_kind = row
             .try_get::<i32, _>("operation_kind")
-            .map_err(postgres_error)?;
+            .map_err(CommitAttemptError::sql)?;
         if !ledger::same_payload(&payload_digest, &commit.command_digest)
             || operation_kind != i32::from(commit.operation_kind)
         {
@@ -2822,7 +2889,7 @@ async fn prepare_commit_in_transaction(
     .bind(commit.entity.entity_id.as_uuid())
     .fetch_optional(&mut **transaction)
     .await
-    .map_err(postgres_error)?
+    .map_err(CommitAttemptError::sql)?
     .map(|row| {
         row.try_get::<i64, _>("version")
             .map_err(postgres_error)
@@ -2842,7 +2909,7 @@ async fn persist_commit_in_transaction(
     commit: &CommitOperation,
     authoritative_payload: &[u8],
     side_effect_intents: &[PostgresSideEffectIntent],
-) -> Result<OperationAck, StoreError> {
+) -> Result<OperationAck, CommitAttemptError> {
     let next_version = to_i64(commit.next_version.get(), "next entity version")?;
     let (operation_cause_kind, operation_cause_id) = lineage_ref_columns(commit.operation_lineage);
     let event_lineage = commit.event_lineage();
@@ -2865,7 +2932,7 @@ async fn persist_commit_in_transaction(
     .bind(matches!(commit.change_kind, ChangeKind::Tombstone))
     .execute(&mut **transaction)
     .await
-    .map_err(postgres_error)?;
+    .map_err(CommitAttemptError::sql)?;
     sqlx::query(
         "INSERT INTO aequora_entity_scopes (tenant_id, scope_id, entity_type, entity_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
     )
@@ -2875,7 +2942,7 @@ async fn persist_commit_in_transaction(
     .bind(commit.entity.entity_id.as_uuid())
     .execute(&mut **transaction)
     .await
-    .map_err(postgres_error)?;
+    .map_err(CommitAttemptError::sql)?;
     let sequence: i64 = sqlx::query_scalar(
         "INSERT INTO aequora_scope_sequences (tenant_id, scope_id, sequence) VALUES ($1, $2, 1) ON CONFLICT (tenant_id, scope_id) DO UPDATE SET sequence = aequora_scope_sequences.sequence + 1 RETURNING sequence",
     )
@@ -2883,7 +2950,7 @@ async fn persist_commit_in_transaction(
     .bind(commit.scope_id.as_uuid())
     .fetch_one(&mut **transaction)
     .await
-    .map_err(postgres_error)?;
+    .map_err(|error| CommitAttemptError::lock(error, Contention::ScopeSequence))?;
     sqlx::query(
         "INSERT INTO aequora_sync_events (tenant_id, scope_id, sequence, operation_id, event_id, correlation_id, caused_by_kind, caused_by_id, entity_type, entity_id, entity_version, change_kind, payload, physical_ms, logical_clock, clock_node, authority_id, authority_epoch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
     )
@@ -2910,7 +2977,7 @@ async fn persist_commit_in_transaction(
     .bind(authority_epoch)
     .execute(&mut **transaction)
     .await
-    .map_err(postgres_error)?;
+    .map_err(CommitAttemptError::sql)?;
     sqlx::query(
         "INSERT INTO aequora_applied_operations
             (tenant_id, operation_id, event_id, correlation_id, caused_by_kind, caused_by_id,
@@ -2935,13 +3002,13 @@ async fn persist_commit_in_transaction(
     .bind(authoritative_payload)
     .execute(&mut **transaction)
     .await
-    .map_err(postgres_error)?;
+    .map_err(CommitAttemptError::sql)?;
     let mut unique_jobs = std::collections::BTreeSet::new();
     for intent in side_effect_intents {
         if !unique_jobs.insert(intent.job_id) {
-            return Err(corrupt(
-                "side-effect intent job IDs must be unique within one operation",
-            ));
+            return Err(
+                corrupt("side-effect intent job IDs must be unique within one operation").into(),
+            );
         }
         sqlx::query(
             "INSERT INTO aequora_side_effect_jobs
@@ -2955,7 +3022,7 @@ async fn persist_commit_in_transaction(
         .bind(&intent.payload)
         .execute(&mut **transaction)
         .await
-        .map_err(postgres_error)?;
+        .map_err(CommitAttemptError::sql)?;
     }
     sqlx::query(
         "INSERT INTO aequora_audit_log (tenant_id, operation_id, event_id, correlation_id, caused_by_kind, caused_by_id, actor_id, device_id, operation_kind, entity_type, entity_id, entity_version, command_digest, physical_ms, logical_clock, clock_node, authority_id, authority_epoch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
@@ -2983,7 +3050,7 @@ async fn persist_commit_in_transaction(
     .bind(authority_epoch)
     .execute(&mut **transaction)
     .await
-    .map_err(postgres_error)?;
+    .map_err(CommitAttemptError::sql)?;
     admin_store::record_domain_erasure_commit(transaction, commit).await?;
     Ok(OperationAck {
         operation_id: commit.operation_id,
@@ -3552,22 +3619,35 @@ impl PostgresBackend for SqlxPostgresBackend {
         let transaction_started = Instant::now();
         let mut attempt = 1_u32;
         loop {
+            let mut phase = "acquire";
+            let attempt_started = Instant::now();
             let result: Result<CommitOutcome, CommitAttemptError> = async {
                 let acquire_started = Instant::now();
                 let mut transaction = self.begin_authority_transaction("BEGIN").await?;
                 self.metrics.record_pool_wait(acquire_started.elapsed());
+                phase = "prepare";
                 match prepare_commit_in_transaction(&mut transaction, &commit).await {
                     Ok(Some(outcome)) => {
-                        transaction.commit().await.map_err(postgres_error)?;
+                        phase = "commit";
+                        transaction
+                            .commit()
+                            .await
+                            .map_err(CommitAttemptError::sql)?;
                         return Ok(outcome);
                     }
                     Ok(None) => {}
-                    Err(error) if error.advisory_contention => {
-                        transaction.rollback().await.map_err(postgres_error)?;
+                    Err(error) if error.contention.is_some() => {
+                        phase = "rollback";
+                        transaction
+                            .rollback()
+                            .await
+                            .map_err(CommitAttemptError::sql)?;
+                        phase = "advisory_lock";
                         return Err(error);
                     }
                     Err(error) => return Err(error),
                 }
+                phase = "domain_hook";
                 let outcome = match self.commit_hook.apply(&mut transaction, &commit).await {
                     Ok(outcome) => outcome,
                     Err(PostgresCommitHookError::Rejected(rejection)) => {
@@ -3576,31 +3656,66 @@ impl PostgresBackend for SqlxPostgresBackend {
                     }
                     Err(PostgresCommitHookError::Store(error)) => return Err(error.into()),
                 };
-                let acknowledgement = persist_commit_in_transaction(
+                phase = "persist";
+                let acknowledgement = match persist_commit_in_transaction(
                     &mut transaction,
                     &commit,
                     &outcome.authoritative_payload,
                     &outcome.side_effect_intents,
                 )
-                .await?;
+                .await
+                {
+                    Ok(ack) => ack,
+                    Err(error) if error.contention == Some(Contention::ScopeSequence) => {
+                        // Undo the hook, entity and membership before considering replay.
+                        phase = "rollback";
+                        transaction
+                            .rollback()
+                            .await
+                            .map_err(CommitAttemptError::sql)?;
+                        phase = "scope_sequence";
+                        return Err(error);
+                    }
+                    Err(error) => return Err(error),
+                };
+                phase = "typed_intents";
                 side_effect_store::stage_commit_intents(
                     &mut transaction,
                     &commit,
                     &outcome.typed_side_effect_intents,
                 )
                 .await?;
-                transaction.commit().await.map_err(postgres_error)?;
+                phase = "commit";
+                transaction
+                    .commit()
+                    .await
+                    .map_err(CommitAttemptError::sql)?;
                 Ok(CommitOutcome::Applied(acknowledgement))
             }
             .await;
+            let retrying = attempt < self.transaction_config.retry_limit
+                && result.as_ref().is_err_and(CommitAttemptError::should_retry);
+            if let (Err(error), Some(observe)) = (&result, &self.failure_observer) {
+                observe(PostgresCommitFailure {
+                    operation_id: commit.operation_id,
+                    tenant_id: commit.tenant_id,
+                    scope_id: commit.scope_id,
+                    correlation_id: commit.operation_lineage.correlation_id,
+                    phase,
+                    sqlstate: error.sqlstate.clone(),
+                    attempt,
+                    retrying,
+                    elapsed: attempt_started.elapsed(),
+                });
+            }
             match result {
-                Err(error)
-                    if attempt < self.transaction_config.retry_limit && error.should_retry() =>
-                {
-                    if error.advisory_contention {
-                        self.metrics.record_advisory_lock_retry();
-                    } else {
-                        self.metrics.retry(error.storage.reason);
+                Err(error) if retrying => {
+                    match error.contention {
+                        Some(Contention::Advisory) => self.metrics.record_advisory_lock_retry(),
+                        Some(Contention::ScopeSequence) => {
+                            self.metrics.record_scope_sequence_retry();
+                        }
+                        None => self.metrics.retry(error.storage.reason),
                     }
                     attempt = attempt.saturating_add(1);
                 }
@@ -4879,5 +4994,6 @@ mod tests {
             Some(StoreErrorReason::Deadlock)
         );
         assert_eq!(postgres_transaction_retry_reason("23505"), None);
+        assert_eq!(postgres_transaction_retry_reason("55P03"), None);
     }
 }
