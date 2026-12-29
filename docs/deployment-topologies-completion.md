@@ -157,3 +157,19 @@ For service-manager use, keep the trusted `policy.env`, pin and provider CA inde
 **Acceptance.** `AEQ-INV-DEPLOY001` through `DEPLOY010` still require target-image, boot, controller and rollout evidence. Drain each node before switching generations as described above. Record the fleet identity, pin generation, expiry and rollback outcome. Access to the deployed fleet is outstanding.
 
 [Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
+
+## ARM64 host qualification
+
+The supplied two-CPU ARM64 host accepted locally compiled GNU/Linux binaries. The local release build used Cargo's locked dependency graph, Zig, the installed Rust standard library sources, optimization level 2 and LTO disabled. SSH used first-connection trust and a private host-key pin. The host verified matching SHA-256 digests before running the test binaries. Credentials and workspace source stayed out of the archive.
+
+**Installed files.** The SSH account owns `~/.local/share/aequora/qualification/arm64-9c18a21e2d69`. Run `sha256sum -c SHA256SUMS` there. The twelve entries cover `realworld_server`, `realworld_stress`, `postgres_workers`, `postgres_collector`, `transit_review` and seven templates. Executable prefixes in the copied templates point to that directory. `systemd-analyze verify --man=no` passed for both services, both renewal services, both path triggers and the review template. This directory holds executable and unit bytes only, plus their manifest.
+
+**Isolation.** The synthetic HTTP workload, generator and PostgreSQL cluster ran inside a transient user unit on CPU 1 with nice 15 and a private working directory. Each run generated its own HTTP key and used loopback ports. A separate per-trial PostgreSQL credential authenticated TCP connections. The user manager reported unbounded CPU and memory controls during preflight. Direct affinity checks and a two-second resource and process guard supplied the trial limits. Existing API and worker processes stayed active with stable PIDs and zero restarts at all checks.
+
+**Grant replacement.** The host ran transient user services with `Type=notify`, a watchdog, private systemd credentials and a fixed time limit. The worker reached readiness, denied a substituted signature during renewal and accepted the corrected approval. The first shutdown controller lost access to the user bus when I applied the database-only environment to it. I corrected the controller and repeated the complete sequence for each role in a new private authority.
+
+Both the integrity worker and incident collector passed initial `--check` and `--run` with synthetic credentials. The active unit stayed ready through an invalid signature denial and the subsequent valid `--check-renewal`. Each role stopped and restarted with the replacement, reported readiness, stayed active through the observation interval and stopped cleanly. Test-only keys and the disposable authority existed solely for these units. Worker deployment and collector renewal use distinct registration inputs and signature domains. Deployed fleet renewal needs independent signer custody, approved routes, long-run delivery monitoring and host policy acceptance (AEQ-INV-DEPLOY001–010).
+
+The release manifest SHA-256 is `ce5505240dc903935bf93d987a50b98519ef0267e7193e380abff37951ee55d5`. The temporary test units, fixture credentials, four stopped PostgreSQL clusters and identities were removed. User-service runtime settings applied to the trials. Operator installation of the protected system templates and review of production credentials remain open.
+
+The public release still requires owner-controlled runtime grants, a dedicated application listener and approved routes. [Host results](benchmarking-capacity-planning-completion.md#arm64-host-qualification)
