@@ -12,7 +12,7 @@ default = []
 tracing = ["dep:tracing"]
 
 [dependencies]
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
 ron.workspace = true
 serde.workspace = true
 thiserror.workspace = true
