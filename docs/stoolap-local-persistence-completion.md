@@ -34,13 +34,12 @@ uses the device-authenticated receipt to clear an authority recovery fence.
 
 ## Verification contract
 
-The embedded adapter pins [Stoolap 0.5.1](https://github.com/stoolap/stoolap/releases/tag/v0.5.1)
-from crates.io and enables its parallel engine feature. This release makes Rust 1.88 the
-workspace minimum. Its stricter SQL and recovery rules are covered by the adapter's Tx A,
+The embedded adapter pins [Stoolap 0.5.2](https://github.com/stoolap/stoolap/releases/tag/v0.5.2)
+from crates.io and enables its parallel engine feature. The workspace requires Rust 1.100. Its stricter SQL and recovery rules are covered by the adapter's Tx A,
 Tx C, durable outbox replay, fencing, migration, and backup/restore checks.
 
 Engine files are upgraded in one direction. Keep a cold copy of the full database directory
-before opening existing files with 0.5.1. Preserve the upgraded directory during a rollback.
+before opening existing files with 0.5.2. Preserve the upgraded directory during a rollback.
 It holds any local intents written after the backup. Drain those intents through normal sync
 from the upgraded store before resuming writes from the cold copy. The Aequora schema migration
 ledger remains at revision 7. [Upstream on-disk upgrade notes](https://github.com/stoolap/stoolap/releases/tag/v0.5.0).
@@ -64,6 +63,10 @@ claims remain separate environment-bound certification artifacts; this repositor
 not claim unexecuted target certification or platform secure-key integration.
 
 ## Completed verification
+
+Stoolap 0.5.2 passed all 30 adapter library tests on Rust 1.100.1. The local PostgreSQL 18.7
+pairing also passed `stoolap_client_to_postgres_authority_over_http_is_real` with SQLx 0.9.1.
+The hosted Neon qualification below records the previous engine release.
 
 The PostgreSQL pairing suite uses a file-backed Stoolap client and replaces the first successful
 HTTP response with a transient failure. It checks that the original outbox item remains retryable
