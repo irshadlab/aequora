@@ -161,3 +161,9 @@ The ignored `stoolap_client_to_neon_authority_over_http_is_real` case completed 
 Release-profile, in-memory Stoolap clients exercised normal HTTP exchanges against PostgreSQL. A six-client paced workload drained 37,196 acknowledged operations. A shorter shared-key workload acknowledged 4,292 with 4,276 separate conflicts. Target-device endurance and production capacity remain outstanding. See [Part 47](benchmarking-capacity-planning-completion.md#signed-attendance-pages-receipt-rotation-and-release-trials).
 
 [Trial record and deployment gates](../plan.md#signed-attendance-pages-receipt-rotation-and-release-trials)
+
+## ARM64 host qualification
+
+[The ARM64 trial](benchmarking-capacity-planning-completion.md#arm64-host-qualification) used in-memory `StoolapDatabase` per legitimate device. A separate `database_neutrality_live` executable ran `stoolap_client_to_postgres_authority_over_http_is_real` with an explicit fresh authority URL on the supplied server. The test exercises reply loss, reopening the pending operation with the same ID and reconciliation after Tx C. This extends AEQ-INV-STOOLAP001–010 to a Linux ARM64 host. Physical device power-loss and target filesystem coverage remain open.
+
+The first ARM64 test executable attempted to create its client store under the compile host’s Cargo output tree. [The live test](../crates/aequora/tests/database_neutrality_live.rs) now creates its private temporary directory on the executing host. The locally rebuilt binary passed on the supplied host with the database URL explicitly assigned.
