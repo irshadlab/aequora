@@ -167,7 +167,7 @@ impl EncryptionKeyProvider for InMemoryEncryptionKeyProvider {
         }
         cipher(&key.key)
             .encrypt(
-                XNonce::from_slice(&nonce),
+                &XNonce::from(nonce),
                 Payload {
                     msg: plaintext,
                     aad,
@@ -197,7 +197,7 @@ impl EncryptionKeyProvider for InMemoryEncryptionKeyProvider {
         }
         cipher(&key.key)
             .decrypt(
-                XNonce::from_slice(&nonce),
+                &XNonce::from(nonce),
                 Payload {
                     msg: ciphertext,
                     aad,
