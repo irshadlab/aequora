@@ -8,27 +8,27 @@ description.workspace = true
 repository.workspace = true
 
 [dependencies]
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
 blake3.workspace = true
-aequora-adapter-sdk = { version = "0.1.1", path = "../aequora-adapter-sdk" }
-aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
-aequora-client = { version = "0.1.1", path = "../aequora-client" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
-aequora-config = { version = "0.1.1", path = "../aequora-config" }
-aequora-security = { version = "0.1.1", path = "../aequora-security", features = ["crypto"] }
-aequora-diagnostics = { version = "0.1.1", path = "../aequora-diagnostics" }
-aequora-deployment = { version = "0.1.1", path = "../aequora-deployment" }
-aequora-compute = { version = "0.1.1", path = "../aequora-compute" }
-aequora-live = { version = "0.1.1", path = "../aequora-live" }
-aequora-legacy-api = { version = "0.1.1", path = "../aequora-legacy-api" }
-aequora-observability = { version = "0.1.1", path = "../aequora-observability" }
-aequora-profile = { version = "0.1.1", path = "../aequora-profile" }
-aequora-release = { version = "0.1.1", path = "../aequora-release" }
-aequora-registry = { version = "0.1.1", path = "../aequora-registry" }
-aequora-server = { version = "0.1.1", path = "../aequora-server" }
-aequora-store = { version = "0.1.1", path = "../aequora-store" }
-aequora-supply-chain = { version = "0.1.1", path = "../aequora-supply-chain" }
-aequora-workload = { version = "0.1.1", path = "../aequora-workload" }
+aequora-adapter-sdk = { version = "0.2.0", path = "../aequora-adapter-sdk" }
+aequora-authority = { version = "0.2.0", path = "../aequora-authority" }
+aequora-client = { version = "0.2.0", path = "../aequora-client" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
+aequora-config = { version = "0.2.0", path = "../aequora-config" }
+aequora-security = { version = "0.2.0", path = "../aequora-security", features = ["crypto"] }
+aequora-diagnostics = { version = "0.2.0", path = "../aequora-diagnostics" }
+aequora-deployment = { version = "0.2.0", path = "../aequora-deployment" }
+aequora-compute = { version = "0.2.0", path = "../aequora-compute" }
+aequora-live = { version = "0.2.0", path = "../aequora-live" }
+aequora-legacy-api = { version = "0.2.0", path = "../aequora-legacy-api" }
+aequora-observability = { version = "0.2.0", path = "../aequora-observability" }
+aequora-profile = { version = "0.2.0", path = "../aequora-profile" }
+aequora-release = { version = "0.2.0", path = "../aequora-release" }
+aequora-registry = { version = "0.2.0", path = "../aequora-registry" }
+aequora-server = { version = "0.2.0", path = "../aequora-server" }
+aequora-store = { version = "0.2.0", path = "../aequora-store" }
+aequora-supply-chain = { version = "0.2.0", path = "../aequora-supply-chain" }
+aequora-workload = { version = "0.2.0", path = "../aequora-workload" }
 async-trait.workspace = true
 futures-util.workspace = true
 postcard.workspace = true
@@ -38,15 +38,15 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-desktop = { version = "0.1.1", path = "../aequora-desktop", features = ["platform-test-support"] }
-aequora-mobile = { version = "0.1.1", path = "../aequora-mobile", features = ["platform-test-support"] }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-desktop = { version = "0.2.0", path = "../aequora-desktop", features = ["platform-test-support"] }
+aequora-mobile = { version = "0.2.0", path = "../aequora-mobile", features = ["platform-test-support"] }
 ron.workspace = true
-aequora-codec = { version = "0.1.1", path = "../aequora-codec" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
-aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
+aequora-codec = { version = "0.2.0", path = "../aequora-codec" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
+aequora-authority = { version = "0.2.0", path = "../aequora-authority" }
 criterion.workspace = true
-proptest = "=1.6.0"
+proptest = "=1.12.0"
 tokio.workspace = true
 
 [[bench]]
