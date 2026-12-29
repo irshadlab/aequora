@@ -291,3 +291,9 @@ The static worker renewal unit checks the candidate registration, runtime and re
 The worker renewal watcher invokes only its role-specific staged check when the delivery controller updates the marker. The active job lease, job identity and receipt paths keep their original checks. The repository offers a preflight trigger. Operators own signing, promotion and active deadline monitoring. See [Part 45](deployment-topologies-completion.md#tenant-pacing-and-staged-approval-checks).
 
 [Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
+
+## Managed credentials and bounded load
+
+[postgres_workers](../crates/aequora/examples/postgres_workers.rs) uses the role-specific registration credential for both serving and renewal. The fixed worker route orders authority, instance, epoch and region independently of file order. It checks the active registration and authority before running the reviewed scan. `route_has_fixed_order_and_required_role_fields` and `registered_worker_claims_a_reviewed_scan_and_commits_its_receipt` cover metadata and job execution. The local user manager admitted the approved service. Invalid renewal evidence was rejected during a separate live check. See [Part 45](deployment-topologies-completion.md#managed-credentials-and-bounded-load) for credential staging. Production worker assignment, scheduling, credential refresh and fleet-wide supervision need deployment evidence.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
