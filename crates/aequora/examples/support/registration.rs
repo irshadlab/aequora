@@ -10,7 +10,7 @@ use std::{
 
 use super::Failure;
 
-fn bounded(path: &Path, max: u64) -> Result<Vec<u8>, Failure> {
+pub(super) fn bounded(path: &Path, max: u64) -> Result<Vec<u8>, Failure> {
     let mut bytes = Vec::new();
     File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
     if bytes.is_empty() || bytes.len() as u64 > max {
@@ -34,7 +34,7 @@ pub(super) fn runtime_url(variable: &str) -> Result<String, Failure> {
     Ok(env::var(variable)?)
 }
 
-fn now_ms() -> Result<u64, Failure> {
+pub(super) fn now_ms() -> Result<u64, Failure> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?
         .as_millis()
@@ -69,7 +69,7 @@ impl Registration {
         Self::create(role, route, input, issued, until)
     }
 
-    fn create(
+    pub(super) fn create(
         role: &str,
         route: &str,
         input: &[u8],
@@ -101,7 +101,7 @@ impl Registration {
         print!("{}", self.message);
     }
 
-    fn verify(&self, public: &[u8], signature: &[u8], now: u64) -> Result<(), Failure> {
+    pub(super) fn verify(&self, public: &[u8], signature: &[u8], now: u64) -> Result<(), Failure> {
         self.remaining_at(now)?;
         let key = VerifyingKey::from_bytes(public.try_into()?)?;
         key.verify_strict(self.message.as_bytes(), &Signature::from_slice(signature)?)
