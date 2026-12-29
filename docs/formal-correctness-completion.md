@@ -16,6 +16,13 @@ The governing specification is [Part 01](../sys-arch/01-formal-correctness.md).
 
 ## Executable evidence
 
+[`InvariantId::IdempotentAuthority`](../crates/aequora-types/src/invariants/mod.rs#L1318) is `AEQ-INV-001`.
+The [reference model](../crates/aequora-testkit/src/model.rs#L806) counts journal effects per committed operation.
+The [ambiguous-reply contract](../crates/aequora-testkit/tests/sync_invariants.rs#L1269)
+retries the original operation after a lost response. Parts 48 and 50 now cite this ID for
+retry safety. `AEQ-INV-003` independently requires complete Tx B publication. The run of `model_based`,
+`property_invariants`, `sync_invariants` and `verification_quality_gates` passed all 44 tests.
+
 - `aequora-testkit`: `model_based`, `property_invariants`, `sync_invariants`, and model unit tests.
 - `aequora-client`: `loom_single_flight_reservation_never_has_two_owners`.
 - Storage conformance IDs 1–4 cover local intent atomicity, authoritative publication atomicity,
