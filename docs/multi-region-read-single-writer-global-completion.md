@@ -60,3 +60,11 @@ those deployment-specific results without the target regions and credentials.
 ## December 26 shared host drain
 
 The Axum loopback fixture exercised coordinated worker and listener drain and refusal to claim on pre-drained and immediately stopped startup. Listener errors also begin draining and wait for admitted work. See [worker registration and verification](background-jobs-durable-workflows-side-effects-completion.md#coordinated-worker-and-http-deployment-lifecycle). Physical infrastructure switchover and production process registration remain deployment gates.
+
+## Managed credentials and bounded load
+
+A local PostgreSQL streaming standby caught up to the recorded writer WAL position. Both endpoints agreed on the authority tuple at epoch 7 and on two applied operations, two events and two audit entries. A fast stop cut the original session and refused fresh connections. A private libpq service route moved to the standby. Recovery mode was active and a read-write transaction failed. After stopping the standby, the read route failed closed and returned to the original node only after its identity and counts matched.
+
+**Boundary.** This one-host exercise checked read-route reversal and active-session loss. Writer promotion remains subject to [Part 16](authority-failover-timeline-epochs-fork-detection-completion.md#managed-credentials-and-bounded-load). Regional isolation, production router convergence, real replica lag budgets and independently verified traffic rollback still require the operating environment.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
