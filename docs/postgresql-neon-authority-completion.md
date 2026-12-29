@@ -91,10 +91,10 @@ failed at the same boundary. The independent
 `stoolap_client_to_neon_authority_over_http_is_real` test passed against a fresh disposable
 database migrated through revision 40.
 
-Tx B now treats SQLSTATE `55P03` from the operation or entity advisory lock as bounded
+The original advisory-lock policy treats SQLSTATE `55P03` from the operation or entity advisory lock as bounded
 contention. This occurs before handler invocation and durable writes. The adapter explicitly
 rolls back and retries with the original operation identity, reacquiring the authority fence
-and rechecking the ledger. Other lock timeouts retain their existing handling. Caller-owned
+and rechecking the ledger. The [scope sequence extension](#scope-locks-and-load-qualification) also covers the journal-head allocation statement. Caller-owned
 transactions propagate the storage error. Transaction timeouts and the configured attempt cap
 are preserved. `PostgresMetrics::advisory_lock_retries` exposes a payload-free counter;
 `postgres_live` holds an operation lock until that counter records a retry and verifies the
@@ -311,3 +311,11 @@ ORDER BY joined DESC
 **Failure evidence.** The earlier twelve-client run recorded four transport storage faults alongside four PostgreSQL `55P03` lock timeouts on `aequora_scope_sequences`. Only the new trial has this correlation. The separate capped ten-minute test observed zero storage faults. The benchmark applies client admission before offering work. No SQL sequence reservation, idempotency or transaction path changed. The earlier hosted recovery endpoint retest and production pool and failover acceptance still need authenticated target access.
 
 [Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
+
+## Scope locks and load qualification
+
+In [the PostgreSQL adapter](../crates/aequora-store-postgres/src/lib.rs), `SqlxPostgresBackend::commit_operation` recognizes SQLSTATE `55P03` at the blocking scope sequence upsert in `persist_commit_in_transaction`. This statement runs after the application hook. The adapter must successfully roll back the entire Tx B before replay. The next attempt rechecks the authority, operation digest, lineage and entity version under the same `OperationId`. The original three-attempt default includes the first attempt. `PostgresMetrics::scope_sequence_retries` counts actual replays at this site.
+
+Caller-owned transactions return the failure to their owner. The general SQLSTATE classifier still treats lock refusal as transient. Only the two existing advisory lock sites and the blocking sequence statement opt into this policy. An ambiguous commit still requires ledger resolution. The authority allocates the journal sequence inside Tx B. Hooks must keep durable effects in the supplied transaction.
+
+The live [PostgreSQL contract](../crates/aequora-store-postgres/tests/postgres_live.rs) forced contention at both lock sites. `verify_scope_sequence_retry` blocked a new scope key until the first rollback was observed. Replay returned sequence one. A duplicate returned the same event and sequence. SQL found one ledger entry, one event, one audit row, one side-effect job and a scope head of one. See [the failure events](observability-production-telemetry-completion.md#scope-locks-and-load-qualification) and [load profiles](benchmarking-capacity-planning-completion.md#scope-locks-and-load-qualification). This is local evidence for AEQ-INV-PG001–010. Hosted lock latency, pool behavior and regional failover require separate qualification.
