@@ -39,7 +39,7 @@ impl MobileSyncBudget {
     pub fn validate(self) -> Result<(), BudgetError> {
         const MAX_BYTES: u64 = 256 * 1_024 * 1_024;
         if self.max_duration.is_zero()
-            || self.max_duration > Duration::from_secs(15 * 60)
+            || self.max_duration > Duration::from_mins(15)
             || self.max_upload_bytes == 0
             || self.max_upload_bytes > MAX_BYTES
             || self.max_download_bytes == 0
