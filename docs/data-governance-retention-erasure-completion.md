@@ -306,3 +306,11 @@ The [attendance review commands](../crates/aequora/examples/support/attendance_r
 `task_authorization_follows_one_page_and_writer_generation` varies page contents, writer and cursor. The live disposable PostgreSQL test `reviewed_task_coverage_previews_then_publishes_exact_subjects` passed. It checks the classification adapter and subject inventory. The page authorization checks have separate example tests (AEQ-INV-GOV001–009). The two example domains use synthetic identities. Business owners must review actual fields, free text, historical schemas, appropriate actors, legal purpose and complete coverage before approving a customer inventory. See [Part 15](cryptographic-integrity-key-management-e2e-completion.md#tenant-pacing-and-staged-approval-checks) and [Part 48](testkit-verification-quality-gates-completion.md#tenant-pacing-and-staged-approval-checks).
 
 [Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
+
+## Managed credentials and bounded load
+
+The disposable PostgreSQL tests `reviewed_task_coverage_previews_then_publishes_exact_subjects` and `attendance_classification_publishes_real_journal_and_snapshot_coverage` exercised two example models. Each ran against its own generated database. Reviewers can use the [managed policy format](deployment-topologies-completion.md#managed-credentials-and-bounded-load) to bind a page request to its independently reviewed input. Receipt verification for an external incident copy uses [Part 25](diagnostics-forensics-reproducible-incident-bundles-completion.md#managed-credentials-and-bounded-load).
+
+**Owner gate.** For each deployed application, the authorized owner must associate the tenant, scope, schema version, journal and snapshot boundaries, reviewed subject mappings, legal holds and exact page route with an approval under its pinned role. Unreviewed records and external deletion without verified evidence remain blocked. The example inventories only exercise the repository path for `AEQ-INV-GOV001`–`GOV009`.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
