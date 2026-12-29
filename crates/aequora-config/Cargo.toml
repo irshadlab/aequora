@@ -17,19 +17,19 @@ test-facilities = []
 [dependencies]
 secrecy.workspace = true
 zeroize.workspace = true
-aequora-adapter-sdk = { version = "0.1.1", path = "../aequora-adapter-sdk" }
+aequora-adapter-sdk = { version = "0.2.0", path = "../aequora-adapter-sdk" }
 blake3.workspace = true
-aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
-aequora-security = { version = "0.1.1", path = "../aequora-security", features = ["crypto"] }
-aequora-axum = { version = "0.1.1", path = "../aequora-axum", optional = true }
-aequora-client = { version = "0.1.1", path = "../aequora-client" }
-aequora-compute = { version = "0.1.1", path = "../aequora-compute" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
-aequora-http = { version = "0.1.1", path = "../aequora-http", optional = true }
-aequora-observability = { version = "0.1.1", path = "../aequora-observability" }
-aequora-quic = { version = "0.1.1", path = "../aequora-quic", optional = true }
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-server = { version = "0.1.1", path = "../aequora-server" }
+aequora-authority = { version = "0.2.0", path = "../aequora-authority" }
+aequora-security = { version = "0.2.0", path = "../aequora-security", features = ["crypto"] }
+aequora-axum = { version = "0.2.0", path = "../aequora-axum", optional = true }
+aequora-client = { version = "0.2.0", path = "../aequora-client" }
+aequora-compute = { version = "0.2.0", path = "../aequora-compute" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
+aequora-http = { version = "0.2.0", path = "../aequora-http", optional = true }
+aequora-observability = { version = "0.2.0", path = "../aequora-observability" }
+aequora-quic = { version = "0.2.0", path = "../aequora-quic", optional = true }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-server = { version = "0.2.0", path = "../aequora-server" }
 postcard.workspace = true
 ron.workspace = true
 serde.workspace = true
