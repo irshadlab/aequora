@@ -124,3 +124,7 @@ The real hosted HTTP reply-loss regression also passed in 110.73 seconds at the 
 The [collector](../crates/aequora/examples/postgres_collector.rs) reads its signed listener and incident grant from a manager-provided snapshot. `live_external_collector_refuses_wrong_incident_and_marks_partial_coverage` passed on disposable PostgreSQL. `deployed_listener_and_worker_stop_together_on_regional_drain` passed in the Axum gate with a local socket. The capped workload in [Part 47](benchmarking-capacity-planning-completion.md#managed-credentials-and-bounded-load) blocked every synthetic adversarial attempt. Production collector access, transport authentication, network isolation and regional traffic admission need target testing.
 
 [Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
+
+## Scope locks and load qualification
+
+`aequora_axum::TenantExchangeBudget` uses the same governor quota calculation as `TenantRateBucket` with a single token for synthetic offers. `try_admit` returns the remaining wait on denial. HTTP overload handling remains authoritative. The [control pair](benchmarking-capacity-planning-completion.md#scope-locks-and-load-qualification) matched 220 client overloads to 220 tenant rate denials and separately observed zero on the bounded run. The listener gate includes the deployed listener and worker drain test. Production listener policy and fleet admission still require target measurements.
