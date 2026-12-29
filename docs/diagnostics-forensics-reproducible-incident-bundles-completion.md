@@ -308,3 +308,11 @@ Requests to the same pinned origin refuse ambiguous, repeated or empty bearer an
 `provider_credentials_cannot_substitute_method_preconditions_or_request_ranges` and the opt-in `receipt_writer_is_never_used_for_authority_readback` cover these paths. An isolated TLS endpoint refused a reader PUT with 403, accepted the dedicated conditional writer PUT with 201, returned 200 to the independent reader, refused replacement with 412 and returned the original on subsequent reads. The stored writer identity was refused GET with 403. The two-version and inventory drills in [Part 15](cryptographic-integrity-key-management-e2e-completion.md#tenant-pacing-and-staged-approval-checks) provide complementary checks. The provider must still establish actual object deletion and held-copy policy with independent review. The test ledger stored synthetic receipts (AEQ-INV-DIAG001–009).
 
 [Qualification results and open production work](../plan.md#tenant-pacing-and-staged-approval-checks)
+
+## Managed credentials and bounded load
+
+`SignedRetentionSurface::endpoint` in [the HTTP custody adapter](../crates/aequora-http/src/custody/retention.rs) rejects credential-supplied method tunneling, alternate URL and forwarding fields, connection negotiation and proxy credentials. Both the create-only request and the authority’s independent readback use this admission path. Existing lease, dispatch digest, conditional creation and signed readback checks remain mandatory.
+
+**Evidence.** `provider_credentials_cannot_substitute_method_preconditions_or_request_ranges` covers the twelve additional fields. The disposable TLS ledger exercises `two_independent_signed_receipts_gate_external_copy_acceptance`, `retired_writer_reconciles_an_immutable_receipt_without_creating_another` and `receipt_writer_is_never_used_for_authority_readback`. The live collector fixture also checks incident separation and partial diagnostic coverage. Production custodians still owe independent store identities, durable retention policy, physical deletion and audit evidence for `AEQ-INV-DIAG001`–`DIAG009`.
+
+[Qualification results and open production work](../plan.md#managed-credentials-and-bounded-load)
