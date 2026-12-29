@@ -10,6 +10,7 @@ The [signed coverage and release trials](../plan.md#signed-attendance-pages-rece
 The [provider and recovery record](../plan.md#december-27-provider-custody-and-recovery) links the signed approvals, receipt checks and restore drill.
 The [host admission and cutover record](../plan.md#december-27-signed-host-admission-and-cutover) records earlier deployments and capacity limits.
 The [implementation plan](../plan.md#implementation-status) maps every active part to its report
+The [scope contention and load record](../plan.md#scope-locks-and-load-qualification) tracks the PostgreSQL replay contract, shared tenant budget, correlated Tx B failures and local qualification results.
 The [managed credential and load results](../plan.md#managed-credentials-and-bounded-load) cover service admission, physical read-route reversal, CLI verification and PostgreSQL load with cold reconciliation.
 The [tenant pacing and staged approval results](../plan.md#tenant-pacing-and-staged-approval-checks) cover task review, provider credentials, credential delivery, witness checks and the original release profiles.
 and remaining work. Specification checklists describe acceptance criteria. The root specifications are [ACID](../ACID.md),
