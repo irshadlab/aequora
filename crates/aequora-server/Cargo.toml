@@ -11,15 +11,15 @@ repository.workspace = true
 prometheus = ["dep:prometheus-client"]
 
 [dependencies]
-aequora-protocol = { version = "0.1.1", path = "../aequora-protocol" }
-aequora-adapter-sdk = { version = "0.1.1", path = "../aequora-adapter-sdk" }
-aequora-authority = { version = "0.1.1", path = "../aequora-authority" }
-aequora-codec = { version = "0.1.1", path = "../aequora-codec", features = ["ron"] }
-aequora-compute = { version = "0.1.1", path = "../aequora-compute" }
-aequora-diagnostics = { version = "0.1.1", path = "../aequora-diagnostics" }
-aequora-observability = { version = "0.1.1", path = "../aequora-observability" }
-aequora-types = { version = "0.1.1", path = "../aequora-types" }
-aequora-store = { version = "0.1.1", path = "../aequora-store" }
+aequora-protocol = { version = "0.2.0", path = "../aequora-protocol" }
+aequora-adapter-sdk = { version = "0.2.0", path = "../aequora-adapter-sdk" }
+aequora-authority = { version = "0.2.0", path = "../aequora-authority" }
+aequora-codec = { version = "0.2.0", path = "../aequora-codec", features = ["ron"] }
+aequora-compute = { version = "0.2.0", path = "../aequora-compute" }
+aequora-diagnostics = { version = "0.2.0", path = "../aequora-diagnostics" }
+aequora-observability = { version = "0.2.0", path = "../aequora-observability" }
+aequora-types = { version = "0.2.0", path = "../aequora-types" }
+aequora-store = { version = "0.2.0", path = "../aequora-store" }
 async-trait.workspace = true
 blake3.workspace = true
 prometheus-client = { workspace = true, optional = true }
